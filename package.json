@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run",
+    "test:db": "TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://postgres@localhost:54329/postgres} vitest run tests/db",
+    "unipile:webhook": "node scripts/register-unipile-webhook.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.10",

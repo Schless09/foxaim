@@ -27,7 +27,10 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
 
   const nav = (patch: Record<string, string | null>) => {
     const sp = new URLSearchParams(params.toString());
-    for (const [k, v] of Object.entries(patch)) (v ? sp.set(k, v) : sp.delete(k));
+    for (const [k, v] of Object.entries(patch)) {
+      if (v) sp.set(k, v);
+      else sp.delete(k);
+    }
     router.push(`/prospects?${sp.toString()}`);
   };
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });

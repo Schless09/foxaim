@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { AlertTriangle, ArrowLeft, Check, Rocket, Shuffle, UserRoundCheck, Hand } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -71,7 +71,7 @@ export function CampaignBuilder(p: Props) {
 
   const selectedAccounts = p.accounts.filter((a) => senders.includes(a.id));
   const anyInmail = selectedAccounts.some((a) => a.can_send_inmail);
-  const issues = useMemo(() => validateSequence(steps, { anySenderCanInmail: anyInmail }), [steps, anyInmail]);
+  const issues = validateSequence(steps, { anySenderCanInmail: anyInmail });
   const locked = p.campaign.status !== "draft" && p.prospects.some((x) => !["pending", "unassigned"].includes(x.status));
   const firstSample: ProspectVariables = p.sample[0] ? { ...p.sample[0], custom: p.sample[0].custom } : SAMPLE_PROSPECT;
 

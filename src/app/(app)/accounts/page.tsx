@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { UserRoundCheck } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type AccountSettings, type DailyUsage, type LinkedInAccount } from "@/lib/db/types";
-import { localParts } from "@/lib/engine/window";
+import { daysAgoDate, localParts } from "@/lib/engine/window";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { ConnectAccountButton } from "./connect-button";
 import { AccountCard, type AccountView } from "./account-card";
@@ -17,7 +17,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
   const [{ data: accounts }, { data: settings }, { data: usage }, { data: senders }, { data: logs }] = await Promise.all([
     supabase.from("linkedin_accounts").select("*").eq("workspace_id", ws).is("deleted_at", null).order("created_at"),
     supabase.from("account_settings").select("*").eq("workspace_id", ws),
-    supabase.from("account_daily_usage").select("*").eq("workspace_id", ws).gte("usage_date", new Date(Date.now() - 2 * 86400_000).toISOString().slice(0, 10)),
+    supabase.from("account_daily_usage").select("*").eq("workspace_id", ws).gte("usage_date", daysAgoDate(2)),
     supabase.from("campaign_senders").select("account_id, is_paused, campaigns!inner(id, name, status)").eq("workspace_id", ws),
     supabase.from("sending_logs").select("id, account_id, action, outcome, created_at, detail").eq("workspace_id", ws).order("created_at", { ascending: false }).limit(300),
   ]);

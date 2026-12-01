@@ -1,0 +1,51 @@
+import type { Metadata } from "next";
+import { requirePageContext, getWorkspaces } from "@/lib/auth/context";
+import { hasRole, type Conversation } from "@/lib/db/types";
+import { Unibox } from "./unibox";
+
+export const metadata: Metadata = { title: "Unibox" };
+
+export default async function UniboxPage({ searchParams }: PageProps<"/unibox">) {
+  const { supabase, workspace, user } = await requirePageContext();
+  const sp = await searchParams;
+  const filter = typeof sp.f === "string" ? sp.f : "all";
+  const account = typeof sp.account === "string" ? sp.account : "";
+  const campaign = typeof sp.campaign === "string" ? sp.campaign : "";
+  const allWorkspaces = sp.ws === "all";
+  const workspaces = await getWorkspaces();
+
+  let q = supabase.from("conversations").select("*").order("last_activity_at", { ascending: false }).limit(200);
+  q = allWorkspaces ? q.in("workspace_id", workspaces.map((w) => w.id)) : q.eq("workspace_id", workspace.id);
+  if (filter === "unread") q = q.gt("unread_count", 0).neq("status", "archived");
+  else if (filter === "new") q = q.eq("is_new_connection", true).neq("status", "archived");
+  else if (filter === "needs_reply") q = q.eq("status", "needs_reply");
+  else if (filter === "archived") q = q.eq("status", "archived");
+  else q = q.neq("status", "archived");
+  if (account) q = q.eq("account_id", account);
+  if (campaign) q = q.eq("campaign_id", campaign);
+  const { data: conversations } = await q;
+
+  const wsIds = allWorkspaces ? workspaces.map((w) => w.id) : [workspace.id];
+  const [{ data: accounts }, { data: campaigns }, newCount] = await Promise.all([
+    supabase.from("linkedin_accounts").select("id, display_name, avatar_url, workspace_id, status").in("workspace_id", wsIds).is("deleted_at", null),
+    supabase.from("campaigns").select("id, name").in("workspace_id", wsIds).is("deleted_at", null).neq("status", "draft"),
+    supabase.from("conversations").select("id", { count: "exact", head: true }).in("workspace_id", wsIds).eq("is_new_connection", true).neq("status", "archived"),
+  ]);
+  const roles = Object.fromEntries(workspaces.map((w) => [w.id, w.role]));
+
+  return (
+    <Unibox
+      userId={user.id}
+      workspaceId={workspace.id}
+      workspaceNames={Object.fromEntries(workspaces.map((w) => [w.id, w.name]))}
+      canReplyIn={Object.fromEntries(Object.entries(roles).map(([id, r]) => [id, hasRole(r, "member")]))}
+      conversations={(conversations ?? []) as Conversation[]}
+      accounts={(accounts ?? []) as { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string }[]}
+      campaigns={(campaigns ?? []) as { id: string; name: string }[]}
+      newConnections={newCount.count ?? 0}
+      filters={{ f: filter, account, campaign, ws: allWorkspaces ? "all" : "" }}
+      selectedId={typeof sp.c === "string" ? sp.c : null}
+      multiWorkspace={workspaces.length > 1}
+    />
+  );
+}

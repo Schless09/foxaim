@@ -54,3 +54,8 @@ export const COMMON_TIMEZONES = [
   "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "America/Toronto", "America/Sao_Paulo",
   "Asia/Dubai", "Asia/Kolkata", "Asia/Singapore", "Asia/Tokyo", "Australia/Sydney",
 ];
+
+/** YYYY-MM-DD for N days ago (UTC). */
+export function daysAgoDate(n: number) {
+  return new Date(Date.now() - n * 86400_000).toISOString().slice(0, 10);
+}

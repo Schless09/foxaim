@@ -1,0 +1,47 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { action, check, UserFacingError } from "@/lib/actions";
+import { requireWorkspace } from "@/lib/auth/context";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { audit, notifyWorkspace } from "@/lib/audit";
+import { isValidTimeZone } from "@/lib/engine/window";
+import { hasRole } from "@/lib/db/types";
+
+export const updateWorkspaceSettings = action(
+  z.object({ test_mode: z.boolean(), default_timezone: z.string().refine(isValidTimeZone, "Unknown timezone"), webhook_retention_days: z.number().int().min(1).max(90) }),
+  async (input) => {
+    const { supabase, workspace, user } = await requireWorkspace("admin");
+    check(await supabase.from("workspace_settings").update(input).eq("workspace_id", workspace.id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "workspace.settings_updated", metadata: input });
+    revalidatePath("/", "layout");
+    return { ok: true };
+  },
+);
+
+/** Emergency stop: managers can engage it, only admins can release it. */
+export const setEmergencyStop = action(z.object({ on: z.boolean() }), async ({ on }) => {
+  const { workspace, user } = await requireWorkspace(on ? "manager" : "admin");
+  if (!on && !hasRole(workspace.role, "admin")) throw new UserFacingError("Only admins can release the emergency stop");
+  const admin = createAdminClient();
+  await admin
+    .from("workspace_settings")
+    .update(on ? { emergency_stop: true, emergency_stop_at: new Date().toISOString(), emergency_stop_by: user.id } : { emergency_stop: false, emergency_stop_at: null, emergency_stop_by: null })
+    .eq("workspace_id", workspace.id);
+  if (on) {
+    // Stop everything queued right now (the claim gate also blocks anything in flight).
+    const { data: accounts } = await admin.from("linkedin_accounts").select("id").eq("workspace_id", workspace.id);
+    for (const a of accounts ?? []) await admin.rpc("engine_cancel_account_jobs", { p_account_id: a.id, p_reason: "emergency_stop" });
+    await notifyWorkspace(workspace.id, { kind: "campaign_error", title: "Emergency stop engaged", body: "All LinkedIn actions in this workspace are blocked.", link: "/settings" });
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: on ? "emergency_stop.engaged" : "emergency_stop.released" });
+  revalidatePath("/", "layout");
+  return { ok: true };
+});
+
+export const updateProfile = action(z.object({ full_name: z.string().trim().min(1).max(100) }), async ({ full_name }) => {
+  const { supabase, user } = await requireWorkspace("viewer");
+  check(await supabase.from("profiles").update({ full_name }).eq("id", user.id));
+  revalidatePath("/", "layout");
+  return { ok: true };
+});

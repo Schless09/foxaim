@@ -1,0 +1,101 @@
+import type { Metadata } from "next";
+import { formatDistanceToNowStrict, subDays } from "date-fns";
+import { requirePageContext } from "@/lib/auth/context";
+import { hasRole } from "@/lib/db/types";
+import { env } from "@/lib/env";
+import { PageBody, PageHeader, Section } from "@/components/shell/page";
+import { Pill } from "@/components/status";
+import { EmergencyStop, ProfileForm, WorkspaceSettingsForm } from "./client";
+
+export const metadata: Metadata = { title: "Settings" };
+
+export default async function SettingsPage() {
+  const { supabase, workspace, user } = await requirePageContext();
+  const ws = workspace.id;
+  const since = subDays(new Date(), 1).toISOString();
+  const isAdmin = hasRole(workspace.role, "admin");
+  const [{ data: settings }, { data: profile }, { data: accounts }, jobsUnknown, jobsDead, jobsScheduled, { data: webhooks }, { data: lastWebhook }] = await Promise.all([
+    supabase.from("workspace_settings").select("*").eq("workspace_id", ws).single(),
+    supabase.from("profiles").select("full_name, email").eq("id", user.id).single(),
+    supabase.from("linkedin_accounts").select("id, display_name, status, last_relations_sync_at, last_success_at, last_error").eq("workspace_id", ws).is("deleted_at", null),
+    supabase.from("sending_jobs").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("status", "unknown"),
+    supabase.from("sending_jobs").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("status", "dead"),
+    supabase.from("sending_jobs").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("status", "scheduled"),
+    isAdmin ? supabase.from("webhook_events").select("id, event_type, status, error, attempts, received_at").eq("workspace_id", ws).gte("received_at", since).order("received_at", { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
+    isAdmin ? supabase.from("webhook_events").select("received_at").eq("workspace_id", ws).order("received_at", { ascending: false }).limit(1) : Promise.resolve({ data: [] }),
+  ]);
+  const e = env();
+  const wh = webhooks ?? [];
+  const byStatus = (s: string) => wh.filter((w) => w.status === s).length;
+
+  return (
+    <PageBody className="max-w-4xl">
+      <PageHeader title="Settings" description={`${workspace.name} · ${workspace.company_name}`} />
+      <div className="space-y-6">
+        <EmergencyStop active={Boolean(settings?.emergency_stop)} since={settings?.emergency_stop_at ?? null} canEngage={hasRole(workspace.role, "manager")} canRelease={isAdmin} />
+
+        <Section title="Workspace" description="Applies to everyone in this workspace">
+          <div className="p-5">
+            <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14 }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
+          </div>
+        </Section>
+
+        <Section title="Your profile">
+          <div className="p-5"><ProfileForm name={profile?.full_name ?? ""} email={profile?.email ?? user.email ?? ""} /></div>
+        </Section>
+
+        <Section title="Integration health" description="Unipile connection, webhooks and background processing">
+          <dl className="grid gap-x-6 gap-y-4 p-5 text-sm sm:grid-cols-3">
+            <Item label="Unipile mode">{e.UNIPILE_MODE === "live" ? <Pill tone="green">Live</Pill> : <Pill tone="amber">Mock (no real LinkedIn calls)</Pill>}</Item>
+            <Item label="Webhook signature">{e.UNIPILE_WEBHOOK_SECRET ? <Pill tone="green">Verified (HMAC)</Pill> : <Pill tone="amber">Not configured</Pill>}</Item>
+            <Item label="Cron authentication">{e.CRON_SECRET ? <Pill tone="green">Configured</Pill> : <Pill tone="amber">Not configured</Pill>}</Item>
+            <Item label="Last webhook">{lastWebhook?.[0] ? formatDistanceToNowStrict(new Date(lastWebhook[0].received_at as string), { addSuffix: true }) : isAdmin ? "None yet" : "—"}</Item>
+            <Item label="Webhooks (24h)">{isAdmin ? `${byStatus("processed")} processed · ${byStatus("failed") + byStatus("dead")} failed · ${byStatus("ignored")} ignored` : "Admins only"}</Item>
+            <Item label="Queue">{jobsScheduled.count ?? 0} scheduled · {jobsUnknown.count ?? 0} verifying · {jobsDead.count ?? 0} dead</Item>
+          </dl>
+          {(accounts ?? []).length > 0 && (
+            <div className="border-t">
+              <p className="px-5 pt-3 pb-1 text-xs font-medium text-muted-foreground">Account synchronization</p>
+              <ul className="divide-y text-sm">
+                {(accounts ?? []).map((a) => (
+                  <li key={a.id as string} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-2.5">
+                    <span className="flex-1 font-medium">{(a.display_name as string) ?? "Account"}</span>
+                    <span className="text-xs text-muted-foreground">status: {a.status as string}</span>
+                    <span className="text-xs text-muted-foreground">connections checked {a.last_relations_sync_at ? formatDistanceToNowStrict(new Date(a.last_relations_sync_at as string), { addSuffix: true }) : "never"}</span>
+                    <span className="text-xs text-muted-foreground">last success {a.last_success_at ? formatDistanceToNowStrict(new Date(a.last_success_at as string), { addSuffix: true }) : "never"}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {isAdmin && wh.some((w) => w.status === "failed" || w.status === "dead") && (
+            <div className="border-t">
+              <p className="px-5 pt-3 pb-1 text-xs font-medium text-destructive">Failed webhook events</p>
+              <ul className="divide-y text-xs">
+                {wh.filter((w) => w.status === "failed" || w.status === "dead").slice(0, 10).map((w) => (
+                  <li key={w.id as string} className="flex gap-3 px-5 py-2">
+                    <span className="font-mono">{w.event_type as string}</span>
+                    <span className="flex-1 truncate text-muted-foreground">{(w.error as string) ?? ""}</span>
+                    <span className="text-muted-foreground">{w.attempts as number} attempts · {w.status as string}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="border-t px-5 py-3 text-xs text-muted-foreground">
+            New connections are detected from Unipile&apos;s relation.new webhook (which LinkedIn can delay by up to 6 hours), from the chat LinkedIn opens when an invitation with a note is accepted, and from periodic reconciliation a few times a day.
+          </p>
+        </Section>
+      </div>
+    </PageBody>
+  );
+}
+
+function Item({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-1">{children}</dd>
+    </div>
+  );
+}

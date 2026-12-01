@@ -12,7 +12,8 @@ const make = (fetchImpl: (url: string, init?: RequestInit) => Promise<Response>)
 
 describe("Unipile client", () => {
   it("sends the API key header and the verified v2 invitation body", async () => {
-    const f = vi.fn(async (_u: string, _i?: RequestInit) => json(201, { object: "RelationRequest", type: "sent", id: "r1" }));
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const f = vi.fn(async (..._args: [string, RequestInit?]) => json(201, { object: "RelationRequest", type: "sent", id: "r1" }));
     await make(f).sendInvitation("acc_1", { userId: "ACoA1", message: "Hi" });
     const [url, init] = f.mock.calls[0];
     expect(url).toBe("https://api.unipile.com/v2/acc_1/users/me/relation-requests");
