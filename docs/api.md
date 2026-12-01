@@ -15,7 +15,7 @@ Authorization: Bearer fxa_...
 ```
 
 `X-API-Key: fxa_...` also works. OAuth access tokens (`fxat_...`) from apps
-connected through the MCP "Connect" flow work the same way (see [mcp.md](mcp.md)). Optionally send `X-FoxAim-Client: my-script`
+connected through the MCP "Connect" flow work the same way (see the [MCP docs](mcp.md)). Optionally send `X-FoxAim-Client: my-script`
 so the key's "last used by" shows something meaningful.
 
 A key acts on behalf of the person who created it, in one workspace. It stops

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, BookOpen } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type ApiKey, type ApiKeyScope } from "@/lib/db/types";
 import { env } from "@/lib/env";
@@ -58,6 +59,12 @@ export default async function ApiKeysPage() {
       <PageHeader
         title="API keys"
         description="Connect Claude, Cursor, Codex or your own scripts to this workspace to read campaigns and add prospects."
+        actions={
+          <div className="flex gap-2">
+            <Button asChild size="sm" variant="outline"><Link href="/docs/mcp" target="_blank"><BookOpen /> MCP docs</Link></Button>
+            <Button asChild size="sm" variant="outline"><Link href="/docs/api" target="_blank"><BookOpen /> API docs</Link></Button>
+          </div>
+        }
       />
       <ApiKeysManager keys={rows} apps={apps} baseUrl={env().NEXT_PUBLIC_APP_URL} isAdmin={isAdmin} />
     </PageBody>

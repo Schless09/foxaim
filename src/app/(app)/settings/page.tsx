@@ -54,7 +54,8 @@ export default async function SettingsPage() {
             actions={<Button asChild size="sm" variant="outline"><Link href="/settings/api-keys"><KeyRound /> Manage API keys</Link></Button>}
           >
             <p className="px-5 py-4 text-sm text-muted-foreground">
-              Create an API key, then connect it over MCP at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/mcp")}</code> or use the REST API at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/api/v1")}</code>.
+              Create an API key, then connect it over MCP at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/mcp")}</code> or use the REST API at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/api/v1")}</code>. See the{" "}
+              <Link href="/docs" target="_blank" className="font-medium text-foreground underline underline-offset-4">developer docs</Link>.
             </p>
           </Section>
         )}

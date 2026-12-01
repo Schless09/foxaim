@@ -8,9 +8,10 @@ const PUBLIC_PATHS = ["/login", "/signup", "/auth", "/api/webhooks", "/api/cron"
 export async function proxy(request: NextRequest) {
   // Public API, MCP and OAuth endpoints: authenticated per request with API keys,
   // OAuth tokens or client credentials (src/lib/api/auth.ts, src/lib/oauth),
-  // never with session cookies, so skip the session refresh entirely.
+  // never with session cookies, so skip the session refresh entirely. Public docs
+  // are static pages that need no session either.
   const p = request.nextUrl.pathname;
-  if (p === "/api/v1" || p.startsWith("/api/v1/") || p === "/mcp" || p.startsWith("/.well-known/") || p.startsWith("/api/oauth/")) {
+  if (p === "/api/v1" || p.startsWith("/api/v1/") || p === "/mcp" || p.startsWith("/.well-known/") || p.startsWith("/api/oauth/") || p === "/docs" || p.startsWith("/docs/")) {
     return NextResponse.next();
   }
   let response = NextResponse.next({ request });

@@ -21,7 +21,7 @@ up campaigns and add LinkedIn prospects for you.
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
 | `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems and a message preview without saving. The assistant is instructed to show you the preview and only add for real after you confirm. |
 
-Everything goes through the same code as the REST API ([api.md](api.md)):
+Everything goes through the same code as the [REST API](api.md):
 deduplication by LinkedIn URL, safe retries, audit logging with the key, and
 campaigns are never launched or resumed by the assistant.
 

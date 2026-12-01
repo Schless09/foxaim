@@ -207,7 +207,7 @@ Known limitations:
 
 ## Public API
 
-See [docs/api.md](docs/api.md) for the `/api/v1` reference (API keys, campaigns, adding prospects) and [docs/mcp.md](docs/mcp.md) for connecting Claude, Cursor and Codex via MCP.
+See [docs/api.md](docs/api.md) for the `/api/v1` reference (API keys, campaigns, adding prospects) and [docs/mcp.md](docs/mcp.md) for connecting Claude, Cursor and Codex via MCP. These files are also published as public pages at `/docs`, `/docs/api` and `/docs/mcp` (rendered at build time, so editing the Markdown updates the site on the next deploy).
 
 ## Testing
 

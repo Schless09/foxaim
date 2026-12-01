@@ -153,7 +153,7 @@ export function authorizationServerMetadata(base: string) {
     revocation_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
     scopes_supported: [...ADVERTISED_SCOPES],
     authorization_response_iss_parameter_supported: true,
-    service_documentation: `${b}/settings/api-keys`,
+    service_documentation: `${b}/docs/mcp`,
   };
 }
 
@@ -165,7 +165,7 @@ export function protectedResourceMetadata(base: string) {
     scopes_supported: [...ADVERTISED_SCOPES],
     bearer_methods_supported: ["header"],
     resource_name: "FoxAim",
-    resource_documentation: `${b}/settings/api-keys`,
+    resource_documentation: `${b}/docs/mcp`,
   };
 }
 
