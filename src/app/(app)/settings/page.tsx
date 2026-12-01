@@ -2,7 +2,10 @@ import type { Metadata } from "next";
 import { formatDistanceToNowStrict, subDays } from "date-fns";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole } from "@/lib/db/types";
-import { env } from "@/lib/env";
+import Link from "next/link";
+import { KeyRound } from "lucide-react";
+import { appUrl, env } from "@/lib/env";
+import { Button } from "@/components/ui/button";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Pill } from "@/components/status";
 import { EmergencyStop, ProfileForm, WorkspaceSettingsForm } from "./client";
@@ -43,6 +46,18 @@ export default async function SettingsPage() {
         <Section title="Your profile">
           <div className="p-5"><ProfileForm name={profile?.full_name ?? ""} email={profile?.email ?? user.email ?? ""} /></div>
         </Section>
+
+        {hasRole(workspace.role, "manager") && (
+          <Section
+            title="API & AI assistants"
+            description="Let Claude, Cursor, Codex or your own scripts read campaigns and add prospects"
+            actions={<Button asChild size="sm" variant="outline"><Link href="/settings/api-keys"><KeyRound /> Manage API keys</Link></Button>}
+          >
+            <p className="px-5 py-4 text-sm text-muted-foreground">
+              Create an API key, then connect it over MCP at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/mcp")}</code> or use the REST API at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/api/v1")}</code>.
+            </p>
+          </Section>
+        )}
 
         <Section title="Integration health" description="Unipile connection, webhooks and background processing">
           <dl className="grid gap-x-6 gap-y-4 p-5 text-sm sm:grid-cols-3">

@@ -1,0 +1,61 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { requirePageContext } from "@/lib/auth/context";
+import { hasRole, type ApiKey } from "@/lib/db/types";
+import { env } from "@/lib/env";
+import { PageBody, PageHeader } from "@/components/shell/page";
+import { ApiKeysManager, type KeyRow } from "./client";
+
+export const metadata: Metadata = { title: "API keys" };
+
+export default async function ApiKeysPage() {
+  const { supabase, workspace, user } = await requirePageContext("manager");
+  const isAdmin = hasRole(workspace.role, "admin");
+
+  // RLS: admins see every key in the workspace, managers only their own.
+  const { data } = await supabase
+    .from("api_keys")
+    .select("id, workspace_id, name, prefix, scopes, created_by, expires_at, last_used_at, last_used_client, revoked_at, revoked_by, created_at")
+    .eq("workspace_id", workspace.id)
+    .order("created_at", { ascending: false });
+  const keys = (data ?? []) as ApiKey[];
+
+  const creatorIds = [...new Set(keys.map((k) => k.created_by))];
+  const { data: profiles } = creatorIds.length
+    ? await supabase.from("profiles").select("id, full_name, email").in("id", creatorIds)
+    : { data: [] as { id: string; full_name: string | null; email: string }[] };
+  const nameOf = new Map((profiles ?? []).map((p) => [p.id as string, (p.full_name as string | null) || (p.email as string)]));
+
+  const rows = toRows(keys, { userId: user.id, isAdmin, nameOf });
+
+  return (
+    <PageBody className="max-w-4xl">
+      <Link href="/settings" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ArrowLeft className="size-4" /> Settings
+      </Link>
+      <PageHeader
+        title="API keys"
+        description="Connect Claude, Cursor, Codex or your own scripts to this workspace to read campaigns and add prospects."
+      />
+      <ApiKeysManager keys={rows} baseUrl={env().NEXT_PUBLIC_APP_URL} isAdmin={isAdmin} />
+    </PageBody>
+  );
+}
+
+function toRows(keys: ApiKey[], opts: { userId: string; isAdmin: boolean; nameOf: Map<string, string> }): KeyRow[] {
+  const now = Date.now();
+  return keys.map((k) => ({
+    id: k.id,
+    name: k.name,
+    prefix: k.prefix,
+    scopes: k.scopes,
+    createdAt: k.created_at,
+    createdBy: k.created_by === opts.userId ? "You" : (opts.nameOf.get(k.created_by) ?? "A teammate"),
+    lastUsedAt: k.last_used_at,
+    lastUsedClient: k.last_used_client,
+    expiresAt: k.expires_at,
+    status: k.revoked_at ? "revoked" : k.expires_at && new Date(k.expires_at).getTime() <= now ? "expired" : "active",
+    canRevoke: !k.revoked_at && (opts.isAdmin || k.created_by === opts.userId),
+  }));
+}
