@@ -166,7 +166,7 @@ Known limitations:
 
 ## Public API
 
-See [docs/api.md](docs/api.md) for the `/api/v1` reference (API keys, campaigns, adding prospects).
+See [docs/api.md](docs/api.md) for the `/api/v1` reference (API keys, campaigns, adding prospects) and [docs/mcp.md](docs/mcp.md) for connecting Claude, Cursor and Codex via MCP.
 
 ## Testing
 
