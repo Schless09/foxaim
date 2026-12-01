@@ -1,0 +1,126 @@
+/**
+ * Minimal in-memory stand-in for the supabase-js query builder, covering the
+ * calls made by src/lib/prospects/ingest.ts. Not a general emulator.
+ */
+import { randomUUID } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+type Row = Record<string, unknown>;
+type Filter = (r: Row) => boolean;
+
+export type FakeDb = { tables: Record<string, Row[]>; calls: { table: string; op: string }[]; client: SupabaseClient };
+
+const UNIQUE: Record<string, string[][]> = {
+  prospects: [["workspace_id", "linkedin_url_normalized"]],
+  campaign_prospects: [["campaign_id", "prospect_id"]],
+  prospect_custom_fields: [["prospect_id", "key"]],
+  prospect_tags: [["prospect_id", "tag_id"]],
+};
+
+export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
+  const tables: Record<string, Row[]> = {};
+  for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
+  const calls: FakeDb["calls"] = [];
+  const t = (name: string) => (tables[name] ??= []);
+
+  function builder(table: string) {
+    const filters: Filter[] = [];
+    let op: "select" | "insert" | "update" | "upsert" = "select";
+    let payload: Row[] = [];
+    let patch: Row = {};
+    let upsertOpts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
+    let cols: string[] | null = null;
+    let mode: "many" | "single" | "maybeSingle" = "many";
+
+    const project = (r: Row) => (cols ? Object.fromEntries(cols.map((c) => [c, r[c] ?? null])) : { ...r });
+
+    function run(): { data: unknown; error: { message: string; code?: string } | null } {
+      calls.push({ table, op });
+      let out: Row[] = [];
+      if (op === "select") out = t(table).filter((r) => filters.every((f) => f(r)));
+      else if (op === "update") {
+        out = t(table).filter((r) => filters.every((f) => f(r)));
+        for (const r of out) Object.assign(r, patch);
+      } else {
+        const keys = op === "upsert" && upsertOpts.onConflict ? [upsertOpts.onConflict.split(",")] : (UNIQUE[table] ?? []);
+        for (const raw of payload) {
+          const row: Row = { id: randomUUID(), deleted_at: null, ...raw };
+          const clash = t(table).find((e) => keys.some((k) => k.every((c) => e[c] === row[c])));
+          if (clash) {
+            if (op === "insert") return { data: null, error: { message: "duplicate key", code: "23505" } };
+            if (!upsertOpts.ignoreDuplicates) {
+              Object.assign(clash, raw);
+              out.push(clash);
+            }
+            continue;
+          }
+          t(table).push(row);
+          out.push(row);
+        }
+      }
+      const data = out.map(project);
+      if (mode === "many") return { data, error: null };
+      if (data.length > 1) return { data: null, error: { message: "multiple rows" } };
+      if (mode === "single" && data.length === 0) return { data: null, error: { message: "no rows" } };
+      return { data: data[0] ?? null, error: null };
+    }
+
+    const b = {
+      select(c?: string) {
+        cols = c ? c.split(",").map((s) => s.trim()) : null;
+        return b;
+      },
+      insert(rows: Row | Row[]) {
+        op = "insert";
+        payload = Array.isArray(rows) ? rows : [rows];
+        return b;
+      },
+      upsert(rows: Row | Row[], o: typeof upsertOpts = {}) {
+        op = "upsert";
+        payload = Array.isArray(rows) ? rows : [rows];
+        upsertOpts = o;
+        return b;
+      },
+      update(p: Row) {
+        op = "update";
+        patch = p;
+        return b;
+      },
+      eq(c: string, v: unknown) {
+        filters.push((r) => r[c] === v);
+        return b;
+      },
+      is(c: string, v: unknown) {
+        filters.push((r) => (r[c] ?? null) === v);
+        return b;
+      },
+      in(c: string, vs: unknown[]) {
+        filters.push((r) => vs.includes(r[c]));
+        return b;
+      },
+      ilike(c: string, v: string) {
+        filters.push((r) => String(r[c] ?? "").toLowerCase() === v.toLowerCase());
+        return b;
+      },
+      single() {
+        mode = "single";
+        return b;
+      },
+      maybeSingle() {
+        mode = "maybeSingle";
+        return b;
+      },
+      then<T>(resolve: (v: ReturnType<typeof run>) => T, reject?: (e: unknown) => T) {
+        try {
+          return Promise.resolve(resolve(run()));
+        } catch (e) {
+          return reject ? Promise.resolve(reject(e)) : Promise.reject(e);
+        }
+      },
+    };
+    return b;
+  }
+
+  const client = { from: (table: string) => builder(table) } as unknown as SupabaseClient;
+  return { tables, calls, client };
+}

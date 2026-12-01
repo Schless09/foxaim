@@ -6,6 +6,11 @@ const PUBLIC_PATHS = ["/login", "/signup", "/auth", "/api/webhooks", "/api/cron"
 
 /** Refreshes the Supabase session cookie and gates app routes behind auth. */
 export async function proxy(request: NextRequest) {
+  // Public API: authenticated per request with API keys (src/lib/api/auth.ts),
+  // never with session cookies, so skip the session refresh entirely.
+  if (request.nextUrl.pathname === "/api/v1" || request.nextUrl.pathname.startsWith("/api/v1/")) {
+    return NextResponse.next();
+  }
   let response = NextResponse.next({ request });
   const supabase = createServerClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY!, {
     cookies: {
