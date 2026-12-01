@@ -7,7 +7,7 @@ import { z } from "zod";
  */
 const schema = z.object({
   NEXT_PUBLIC_SUPABASE_URL: z.string().url(),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(10),
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY: z.string().min(10),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(10),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   UNIPILE_API_URL: z.string().url().default("https://api.unipile.com/v2"),
