@@ -14,7 +14,7 @@ export function getUnipile(): UnipileApi {
     e.UNIPILE_MODE === "live"
       ? new UnipileHttpClient({
           baseUrl: e.UNIPILE_API_URL,
-          apiKey: e.UNIPILE_API_KEY!,
+          apiKey: e.FOXAIM_UNIPILE_API_KEY!,
           logger: (entry) => logger.debug("unipile.request", entry),
         })
       : new MockUnipile(e.NEXT_PUBLIC_APP_URL);

@@ -4,7 +4,7 @@
  * whole application (all tenants). Unipile returns a signing secret: store it
  * as UNIPILE_WEBHOOK_SECRET in your deployment environment.
  *
- *   UNIPILE_API_KEY=... NEXT_PUBLIC_APP_URL=https://app.example.com node scripts/register-unipile-webhook.mjs
+ *   FOXAIM_UNIPILE_API_KEY=... NEXT_PUBLIC_APP_URL=https://app.example.com node scripts/register-unipile-webhook.mjs
  */
 const EVENTS = [
   "account.add", "account.reconnect", "account.remove", "account.locked", "account.unlocked",
@@ -12,10 +12,10 @@ const EVENTS = [
   "message.new", "message.update", "message.receipt.read", "message.receipt.delivery", "chat.update", "relation.new",
 ];
 const base = (process.env.UNIPILE_API_URL ?? "https://api.unipile.com/v2").replace(/\/+$/, "");
-const key = process.env.UNIPILE_API_KEY;
+const key = process.env.FOXAIM_UNIPILE_API_KEY;
 const app = process.env.NEXT_PUBLIC_APP_URL;
 if (!key || !app) {
-  console.error("Set UNIPILE_API_KEY and NEXT_PUBLIC_APP_URL");
+  console.error("Set FOXAIM_UNIPILE_API_KEY and NEXT_PUBLIC_APP_URL");
   process.exit(1);
 }
 const res = await fetch(`${base}/webhooks/endpoints/`, {

@@ -39,10 +39,10 @@ start in **test mode**, which simulates every LinkedIn action even when Unipile 
 
 ### Going live
 
-1. Set `UNIPILE_MODE=live`, `UNIPILE_API_KEY`, `APP_SECRET`, `CRON_SECRET`, and `NEXT_PUBLIC_APP_URL`.
+1. Set `UNIPILE_MODE=live`, `FOXAIM_UNIPILE_API_KEY`, `APP_SECRET`, `CRON_SECRET`, and `NEXT_PUBLIC_APP_URL`.
 2. Register the application-wide webhook once (platform operator, not per tenant):
    ```bash
-   UNIPILE_API_KEY=... NEXT_PUBLIC_APP_URL=https://your.app npm run unipile:webhook
+   FOXAIM_UNIPILE_API_KEY=... NEXT_PUBLIC_APP_URL=https://your.app npm run unipile:webhook
    ```
    Store the printed secret as `UNIPILE_WEBHOOK_SECRET`. In live mode, unsigned webhooks are rejected.
 3. Deploy to Vercel. `vercel.json` schedules `/api/cron/engine` every minute and `/api/cron/sync` hourly.
