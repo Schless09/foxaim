@@ -1,0 +1,262 @@
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { notifyWorkspace, recordActivity } from "@/lib/audit";
+import { logger } from "@/lib/logger";
+import { getUnipile } from "@/lib/unipile";
+import type { LinkedInAccount } from "@/lib/db/types";
+import type { UnipileUser } from "@/lib/unipile/types";
+import { attendeeFromUser, upsertConversation } from "./inbox";
+
+export type ConnectionSource = "webhook_relation" | "webhook_message" | "reconcile_relations" | "reconcile_profile";
+
+/**
+ * THE single path for "someone accepted a connection". Every detection method
+ * (relation.new webhook, invitation-note message heuristic, relations
+ * reconciliation, profile check) funnels here. Idempotent: the unique
+ * (account_id, provider_id) constraint on connection_events means each
+ * acceptance produces exactly one event and one notification.
+ */
+export async function recordNewConnection(args: {
+  account: LinkedInAccount;
+  user: UnipileUser;
+  source: ConnectionSource;
+  occurredAt?: string;
+  chatId?: string | null;
+}): Promise<{ created: boolean; conversationId?: string }> {
+  const admin = createAdminClient();
+  const { account, source } = args;
+  const attendee = attendeeFromUser(args.user);
+  if (!attendee) return { created: false };
+  const occurredAt = args.occurredAt ?? new Date().toISOString();
+
+  await admin
+    .from("linkedin_relations")
+    .upsert(
+      { account_id: account.id, workspace_id: account.workspace_id, provider_id: attendee.providerId, public_identifier: attendee.publicIdentifier ?? null },
+      { onConflict: "account_id,provider_id", ignoreDuplicates: true },
+    );
+
+  const conversation = await upsertConversation(account, attendee, args.chatId ?? null);
+
+  // Locate the campaign enrollment this acceptance belongs to (same sender account).
+  type CpRef = { id: string; campaign_id: string; status: string; current_step: number };
+  let cp: CpRef | null = null;
+  if (conversation.prospect_id) {
+    const { data } = await admin
+      .from("campaign_prospects")
+      .select("id, campaign_id, status, current_step")
+      .eq("prospect_id", conversation.prospect_id)
+      .eq("assigned_account_id", account.id)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    cp = (data?.[0] as CpRef | undefined) ?? null;
+  }
+
+  const { data: inserted, error } = await admin
+    .from("connection_events")
+    .upsert(
+      {
+        workspace_id: account.workspace_id,
+        account_id: account.id,
+        provider_id: attendee.providerId,
+        name: attendee.name ?? null,
+        profile_url: attendee.profileUrl ?? null,
+        avatar_url: attendee.avatarUrl ?? null,
+        prospect_id: conversation.prospect_id,
+        campaign_id: cp?.campaign_id ?? conversation.campaign_id,
+        campaign_prospect_id: cp?.id ?? null,
+        conversation_id: conversation.id,
+        source,
+        occurred_at: occurredAt,
+      },
+      { onConflict: "account_id,provider_id", ignoreDuplicates: true },
+    )
+    .select("id");
+  if (error) throw new Error(`connection event insert failed: ${error.message}`);
+  const created = (inserted?.length ?? 0) > 0;
+
+  // Campaign progression is idempotent and only moves forward.
+  if (cp) {
+    const { data: full } = await admin
+      .from("campaign_prospects")
+      .select("connection_status, status, current_step, campaign_id")
+      .eq("id", cp.id)
+      .single();
+    if (full && full.connection_status !== "connected") {
+      const patch: Record<string, unknown> = { connection_status: "connected", connected_at: occurredAt };
+      if (full.status === "waiting_connection") {
+        const { data: step } = await admin
+          .from("campaign_steps")
+          .select("delay_minutes")
+          .eq("campaign_id", full.campaign_id)
+          .eq("position", full.current_step)
+          .maybeSingle();
+        const delay = (step?.delay_minutes as number | undefined) ?? 0;
+        Object.assign(patch, { status: "in_progress", next_action_at: new Date(Date.parse(occurredAt) + delay * 60_000).toISOString() });
+      }
+      await admin.from("campaign_prospects").update(patch).eq("id", cp.id);
+    }
+  }
+
+  if (!created) return { created: false, conversationId: conversation.id };
+
+  await admin
+    .from("conversations")
+    .update({ is_new_connection: true, new_connection_at: occurredAt, last_activity_at: new Date(Math.max(Date.parse(occurredAt), Date.parse(conversation.last_activity_at ?? occurredAt))).toISOString(), campaign_id: conversation.campaign_id ?? cp?.campaign_id ?? null })
+    .eq("id", conversation.id);
+  await admin.from("inbox_events").insert({
+    workspace_id: account.workspace_id,
+    conversation_id: conversation.id,
+    kind: "new_connection",
+    detail: { account_id: account.id, account_name: account.display_name, campaign_id: cp?.campaign_id ?? null, source },
+    occurred_at: occurredAt,
+  });
+
+  let campaignName: string | null = null;
+  if (cp) {
+    const { data: camp } = await admin.from("campaigns").select("name").eq("id", cp.campaign_id).single();
+    campaignName = (camp?.name as string) ?? null;
+  }
+  const who = attendee.name ?? "Someone";
+  const via = account.display_name ?? "your LinkedIn account";
+  await notifyWorkspace(account.workspace_id, {
+    kind: "new_connection",
+    title: `${who} accepted your connection request`,
+    body: `On ${via}${campaignName ? ` · Campaign: ${campaignName}` : ""}`,
+    link: `/unibox?c=${conversation.id}`,
+  });
+  await recordActivity({
+    workspaceId: account.workspace_id,
+    kind: "new_connection",
+    title: `${who} connected with ${via}`,
+    accountId: account.id,
+    campaignId: cp?.campaign_id ?? null,
+    prospectId: conversation.prospect_id,
+    conversationId: conversation.id,
+  });
+  logger.info("connection.new", { account: account.id, source, campaign: cp?.campaign_id ?? null });
+  return { created: true, conversationId: conversation.id };
+}
+
+/**
+ * Detection path: when an invitation with a note is accepted, LinkedIn creates a
+ * chat containing only that note (sent by us). We match the message text
+ * against invitation jobs we actually sent to that person from that account.
+ */
+export async function detectAcceptanceFromMessage(account: LinkedInAccount, args: { chatId: string; text: string; attendeeProviderId: string; timestamp: string }) {
+  const admin = createAdminClient();
+  const { data: job } = await admin
+    .from("sending_jobs")
+    .select("id")
+    .eq("account_id", account.id)
+    .eq("action", "connection_request")
+    .eq("status", "succeeded")
+    .eq("target_provider_id", args.attendeeProviderId)
+    .eq("rendered_message", args.text.trim())
+    .limit(1)
+    .maybeSingle();
+  if (!job) return false;
+  const { data: conv } = await admin
+    .from("conversations")
+    .select("id, attendee_name, attendee_avatar_url, attendee_profile_url")
+    .eq("account_id", account.id)
+    .eq("attendee_provider_id", args.attendeeProviderId)
+    .maybeSingle();
+  await recordNewConnection({
+    account,
+    user: { id: args.attendeeProviderId, display_name: conv?.attendee_name ?? null, public_picture_url: conv?.attendee_avatar_url ?? null, profile_url: conv?.attendee_profile_url ?? null },
+    source: "webhook_message",
+    occurredAt: args.timestamp,
+    chatId: args.chatId,
+  });
+  return true;
+}
+
+/**
+ * Fallback path (cron, a few times a day): diff the newest relations against
+ * the set we already know. The first run only bootstraps the known set (no
+ * events), so pre-existing connections are never announced as new.
+ */
+export async function reconcileRelations(account: LinkedInAccount, opts: { maxPages?: number } = {}) {
+  const admin = createAdminClient();
+  const unipile = getUnipile();
+  const maxPages = opts.maxPages ?? 2;
+  let cursor: string | undefined;
+  let newCount = 0;
+  let knownStreak = 0;
+
+  for (let page = 0; page < maxPages; page++) {
+    const res = await unipile.listRelations(account.unipile_account_id, { cursor, limit: 50 });
+    const ids = res.data.map((r) => r.user?.id).filter(Boolean) as string[];
+    if (ids.length === 0) break;
+    const { data: known } = await admin.from("linkedin_relations").select("provider_id").eq("account_id", account.id).in("provider_id", ids);
+    const knownSet = new Set((known ?? []).map((k) => k.provider_id as string));
+    for (const rel of res.data) {
+      if (!rel.user?.id) continue;
+      if (knownSet.has(rel.user.id)) {
+        knownStreak++;
+        continue;
+      }
+      knownStreak = 0;
+      if (!account.relations_bootstrapped) {
+        await admin.from("linkedin_relations").upsert(
+          { account_id: account.id, workspace_id: account.workspace_id, provider_id: rel.user.id, public_identifier: rel.user.public_identifier ?? null },
+          { onConflict: "account_id,provider_id", ignoreDuplicates: true },
+        );
+      } else {
+        const r = await recordNewConnection({ account, user: rel.user, source: "reconcile_relations", occurredAt: rel.created_at });
+        if (r.created) newCount++;
+      }
+    }
+    // Relations are returned newest first; a run of known ones means we're caught up.
+    if (account.relations_bootstrapped && knownStreak >= 10) break;
+    cursor = res.next_cursor ?? undefined;
+    if (!cursor) break;
+  }
+  await admin
+    .from("linkedin_accounts")
+    .update({ relations_bootstrapped: true, last_relations_sync_at: new Date().toISOString() })
+    .eq("id", account.id);
+  return { newCount };
+}
+
+/**
+ * Fallback path: for invitations pending > 12h, check the profile's
+ * network_distance directly. Capped per run because profile reads are limited.
+ */
+export async function checkPendingInvitations(account: LinkedInAccount, limit = 8) {
+  const admin = createAdminClient();
+  const cutoff = new Date(Date.now() - 12 * 3600_000).toISOString();
+  const { data: cps } = await admin
+    .from("campaign_prospects")
+    .select("id, prospect_id, prospects(provider_id, public_identifier, first_name, last_name, avatar_url, linkedin_url)")
+    .eq("assigned_account_id", account.id)
+    .eq("connection_status", "pending")
+    .lt("invited_at", cutoff)
+    .order("invited_at", { ascending: true })
+    .limit(limit);
+  let found = 0;
+  for (const cp of cps ?? []) {
+    const p = cp.prospects as unknown as { provider_id: string | null; public_identifier: string | null; first_name: string | null; last_name: string | null; avatar_url: string | null; linkedin_url: string } | null;
+    const ident = p?.provider_id ?? p?.public_identifier;
+    if (!p || !ident) continue;
+    try {
+      const profile = await getUnipile().getUserProfile(account.unipile_account_id, ident);
+      const distance = profile.specifics?.network_distance;
+      if (distance === "FIRST_DEGREE") {
+        const r = await recordNewConnection({
+          account,
+          user: { id: profile.id, display_name: profile.display_name ?? [p.first_name, p.last_name].filter(Boolean).join(" "), public_identifier: profile.public_identifier ?? p.public_identifier, public_picture_url: profile.public_picture_url ?? p.avatar_url, profile_url: profile.profile_url ?? p.linkedin_url },
+          source: "reconcile_profile",
+        });
+        if (r.created) found++;
+      } else if (profile.specifics?.relation_request_status === "IGNORED" || profile.specifics?.relation_request_status === "WITHDRAWN") {
+        await admin.from("campaign_prospects").update({ connection_status: "not_connected", status: "completed", completed_at: new Date().toISOString(), last_error: `Invitation ${profile.specifics.relation_request_status.toLowerCase()}` }).eq("id", cp.id);
+      }
+    } catch (e) {
+      logger.warn("connections.profile_check_failed", { account: account.id, error: (e as Error).message });
+      break; // stop early on errors (likely rate limits)
+    }
+  }
+  return { found };
+}

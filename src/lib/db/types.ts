@@ -1,0 +1,232 @@
+/** Row types for the tables the app reads. Mirrors supabase/migrations. */
+
+export type WorkspaceRole = "viewer" | "member" | "manager" | "admin" | "owner";
+export type CompanyRole = "member" | "admin" | "owner";
+export const WORKSPACE_ROLES: WorkspaceRole[] = ["viewer", "member", "manager", "admin", "owner"];
+export const ROLE_RANK: Record<WorkspaceRole, number> = { viewer: 1, member: 2, manager: 3, admin: 4, owner: 5 };
+export const hasRole = (role: WorkspaceRole | null | undefined, min: WorkspaceRole) => !!role && ROLE_RANK[role] >= ROLE_RANK[min];
+
+export type AccountStatus = "pending" | "running" | "errored" | "disconnected" | "degraded" | "partial" | "removed";
+
+export type LinkedInAccount = {
+  id: string;
+  workspace_id: string;
+  unipile_account_id: string;
+  display_name: string | null;
+  provider_id: string | null;
+  public_identifier: string | null;
+  profile_url: string | null;
+  avatar_url: string | null;
+  headline: string | null;
+  status: AccountStatus;
+  status_reason: string | null;
+  status_changed_at: string | null;
+  is_locked: boolean;
+  products: Record<string, string>;
+  can_send_inmail: boolean;
+  is_paused: boolean;
+  paused_reason: string | null;
+  next_action_at: string | null;
+  last_action_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  last_chat_sync_at: string | null;
+  last_relations_sync_at: string | null;
+  relations_bootstrapped: boolean;
+  created_at: string;
+  deleted_at: string | null;
+};
+
+export type AccountSettings = {
+  account_id: string;
+  workspace_id: string;
+  daily_invite_limit: number;
+  daily_message_limit: number;
+  daily_inmail_limit: number;
+  daily_profile_visit_limit: number;
+  daily_action_limit: number;
+  timezone: string;
+  working_days: number[];
+  window_start: string;
+  window_end: string;
+  min_interval_seconds: number;
+  max_interval_seconds: number;
+  cooldown_after_actions: number;
+  cooldown_minutes: number;
+};
+
+export type DailyUsage = {
+  account_id: string;
+  usage_date: string;
+  invites: number;
+  messages: number;
+  inmails: number;
+  profile_visits: number;
+  total_actions: number;
+};
+
+export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail";
+
+export type Campaign = {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string | null;
+  status: CampaignStatus;
+  start_at: string | null;
+  end_at: string | null;
+  assignment_mode: "round_robin" | "manual";
+  timezone: string;
+  working_days: number[];
+  window_start: string;
+  window_end: string;
+  stop_on_reply: boolean;
+  missing_variable_policy: "skip" | "fallback";
+  variable_fallbacks: Record<string, string>;
+  launched_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CampaignStep = {
+  id: string;
+  workspace_id: string;
+  campaign_id: string;
+  position: number;
+  action: StepAction;
+  delay_minutes: number;
+  template_id: string | null;
+  subject: string | null;
+  body: string;
+};
+
+export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
+
+export type CpStatus = "pending" | "in_progress" | "waiting_connection" | "completed" | "replied" | "failed" | "skipped" | "paused" | "unassigned";
+export type ConnectionState = "unknown" | "not_connected" | "pending" | "connected";
+
+export type CampaignProspect = {
+  id: string;
+  workspace_id: string;
+  campaign_id: string;
+  prospect_id: string;
+  assigned_account_id: string | null;
+  status: CpStatus;
+  current_step: number;
+  next_action_at: string | null;
+  connection_status: ConnectionState;
+  invited_at: string | null;
+  connected_at: string | null;
+  replied_at: string | null;
+  last_error: string | null;
+};
+
+export type Prospect = {
+  id: string;
+  workspace_id: string;
+  first_name: string | null;
+  last_name: string | null;
+  linkedin_url: string;
+  linkedin_url_normalized: string;
+  public_identifier: string | null;
+  provider_id: string | null;
+  company: string | null;
+  job_title: string | null;
+  email: string | null;
+  avatar_url: string | null;
+  headline: string | null;
+  created_at: string;
+};
+
+export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message";
+export type JobStatus = "scheduled" | "executing" | "succeeded" | "failed" | "unknown" | "cancelled" | "dead";
+
+export type SendingJob = {
+  id: string;
+  workspace_id: string;
+  account_id: string;
+  action: JobAction;
+  status: JobStatus;
+  idempotency_key: string;
+  campaign_id: string | null;
+  campaign_prospect_id: string | null;
+  step_id: string | null;
+  prospect_id: string | null;
+  conversation_id: string | null;
+  target_provider_id: string | null;
+  template_body: string | null;
+  rendered_subject: string | null;
+  rendered_message: string | null;
+  scheduled_at: string;
+  claimed_at: string | null;
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  result: Record<string, unknown> | null;
+  created_by: string | null;
+};
+
+export type Conversation = {
+  id: string;
+  workspace_id: string;
+  account_id: string;
+  unipile_chat_id: string | null;
+  attendee_provider_id: string;
+  attendee_name: string | null;
+  attendee_avatar_url: string | null;
+  attendee_profile_url: string | null;
+  attendee_headline: string | null;
+  prospect_id: string | null;
+  campaign_id: string | null;
+  status: "open" | "needs_reply" | "archived";
+  unread_count: number;
+  last_message_at: string | null;
+  last_message_preview: string | null;
+  last_message_direction: "inbound" | "outbound" | null;
+  is_new_connection: boolean;
+  new_connection_at: string | null;
+  last_activity_at: string;
+  created_at: string;
+};
+
+export type Message = {
+  id: string;
+  conversation_id: string;
+  account_id: string;
+  unipile_message_id: string | null;
+  direction: "inbound" | "outbound";
+  body: string;
+  sent_at: string;
+  status: "pending" | "sent" | "delivered" | "seen" | "failed";
+  job_id: string | null;
+};
+
+export type TemplateKind = "connection_request" | "message" | "inmail" | "general";
+export type Template = {
+  id: string;
+  workspace_id: string;
+  folder_id: string | null;
+  name: string;
+  description: string | null;
+  kind: TemplateKind;
+  subject: string | null;
+  body: string;
+  variations: string[];
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type Notification = {
+  id: string;
+  workspace_id: string;
+  kind: string;
+  title: string;
+  body: string | null;
+  link: string | null;
+  read_at: string | null;
+  created_at: string;
+};

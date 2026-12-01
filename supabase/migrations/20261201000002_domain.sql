@@ -334,6 +334,8 @@ create table public.conversations (
   last_message_direction text check (last_message_direction in ('inbound', 'outbound')),
   is_new_connection boolean not null default false,
   new_connection_at timestamptz,
+  -- max(last message, new connection): drives Unibox ordering
+  last_activity_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (workspace_id, id),
@@ -342,8 +344,9 @@ create table public.conversations (
   foreign key (workspace_id, prospect_id) references public.prospects (workspace_id, id) on delete set null (prospect_id),
   foreign key (workspace_id, campaign_id) references public.campaigns (workspace_id, id) on delete set null (campaign_id)
 );
-create unique index conversations_chat_uniq on public.conversations (account_id, unipile_chat_id) where unipile_chat_id is not null;
-create index conversations_ws_activity_idx on public.conversations (workspace_id, last_message_at desc nulls last);
+-- NULL chat ids never collide (NULLs are distinct), so new-connection rows without a chat are fine.
+create unique index conversations_chat_uniq on public.conversations (account_id, unipile_chat_id);
+create index conversations_ws_activity_idx on public.conversations (workspace_id, last_activity_at desc);
 create index conversations_new_conn_idx on public.conversations (workspace_id, new_connection_at desc) where is_new_connection;
 create trigger conversations_updated_at before update on public.conversations
   for each row execute function public.set_updated_at();
@@ -363,7 +366,7 @@ create table public.messages (
   created_at timestamptz not null default now(),
   foreign key (workspace_id, conversation_id) references public.conversations (workspace_id, id) on delete cascade
 );
-create unique index messages_unipile_uniq on public.messages (account_id, unipile_message_id) where unipile_message_id is not null;
+create unique index messages_unipile_uniq on public.messages (account_id, unipile_message_id);
 create index messages_conv_idx on public.messages (conversation_id, sent_at);
 
 create table public.connection_events (

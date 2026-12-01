@@ -282,20 +282,44 @@ returns int language sql security definer set search_path = public as $$
   ) select count(*)::int from s
 $$;
 
--- Cancels every pending job for an account (disconnect / removal / pause).
+-- Cancels pending jobs for an account and/or campaign (disconnect, pause,
+-- sender removal). Affected prospects get next_action_at = now() so that, once
+-- the account/campaign is eligible again, the scheduler revives the SAME job
+-- (same idempotency key, same stored message) instead of generating a new one.
+create or replace function public.engine_cancel_jobs(p_account_id uuid, p_campaign_id uuid, p_reason text)
+returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if p_account_id is null and p_campaign_id is null then
+    raise exception 'account or campaign required';
+  end if;
+  with c as (
+    update sending_jobs set status = 'cancelled', last_error = p_reason, completed_at = now()
+     where status = 'scheduled'
+       and action <> 'manual_message'
+       and (p_account_id is null or account_id = p_account_id)
+       and (p_campaign_id is null or campaign_id = p_campaign_id)
+    returning campaign_prospect_id
+  ), r as (
+    update campaign_prospects cp set next_action_at = now()
+      from c where cp.id = c.campaign_prospect_id and cp.status in ('pending', 'in_progress')
+    returning 1
+  )
+  select count(*) into n from c;
+  return n;
+end $$;
+
 create or replace function public.engine_cancel_account_jobs(p_account_id uuid, p_reason text)
 returns int language sql security definer set search_path = public as $$
-  with s as (
-    update sending_jobs set status = 'cancelled', last_error = p_reason, completed_at = now()
-     where account_id = p_account_id and status = 'scheduled'
-    returning 1
-  ) select count(*)::int from s
+  select public.engine_cancel_jobs(p_account_id, null, p_reason)
 $$;
 
 -- Engine functions are callable only by the service role (server-side workers).
 revoke execute on function public.engine_claim_job(uuid, timestamptz) from public, anon, authenticated;
 revoke execute on function public.engine_mark_stale_jobs(interval) from public, anon, authenticated;
 revoke execute on function public.engine_cancel_account_jobs(uuid, text) from public, anon, authenticated;
+revoke execute on function public.engine_cancel_jobs(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.engine_cancel_jobs(uuid, uuid, text) to service_role;
 revoke execute on function public.check_rate_limit(text, int, int) from public, anon, authenticated;
 grant execute on function public.engine_claim_job(uuid, timestamptz) to service_role;
 grant execute on function public.engine_mark_stale_jobs(interval) to service_role;

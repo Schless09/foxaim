@@ -1,0 +1,263 @@
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { notifyWorkspace, recordActivity } from "@/lib/audit";
+import { logger } from "@/lib/logger";
+import type { Conversation, LinkedInAccount } from "@/lib/db/types";
+import type { UnipileMessage, UnipileUser } from "@/lib/unipile/types";
+import { getUnipile } from "@/lib/unipile";
+
+type Attendee = {
+  providerId: string;
+  name?: string | null;
+  avatarUrl?: string | null;
+  profileUrl?: string | null;
+  headline?: string | null;
+  publicIdentifier?: string | null;
+};
+
+export function attendeeFromUser(u: UnipileUser | null | undefined): Attendee | null {
+  if (!u?.id) return null;
+  const name = u.display_name || [u.first_name, u.last_name].filter(Boolean).join(" ") || null;
+  return {
+    providerId: u.id,
+    name,
+    avatarUrl: u.public_picture_url ?? null,
+    profileUrl: u.profile_url ?? (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null),
+    headline: (u.headline as string | undefined) ?? null,
+    publicIdentifier: u.public_identifier ?? null,
+  };
+}
+
+/** Links a conversation to a known prospect (and its campaign) when possible. */
+async function matchProspect(account: Pick<LinkedInAccount, "id" | "workspace_id">, a: Attendee) {
+  const admin = createAdminClient();
+  // Separate parameterized queries (no filter-string interpolation of external values).
+  const base = () => admin.from("prospects").select("id, provider_id").eq("workspace_id", account.workspace_id).is("deleted_at", null);
+  let prospect = (await base().eq("provider_id", a.providerId).limit(1)).data?.[0];
+  if (!prospect && a.publicIdentifier) {
+    prospect = (await base().eq("public_identifier", a.publicIdentifier.toLowerCase()).limit(1)).data?.[0];
+  }
+  if (!prospect) return { prospectId: null, campaignId: null, campaignProspectId: null };
+  if (!prospect.provider_id) await admin.from("prospects").update({ provider_id: a.providerId }).eq("id", prospect.id);
+  const { data: cps } = await admin
+    .from("campaign_prospects")
+    .select("id, campaign_id, status")
+    .eq("prospect_id", prospect.id)
+    .eq("assigned_account_id", account.id)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  return { prospectId: prospect.id as string, campaignId: (cps?.[0]?.campaign_id as string) ?? null, campaignProspectId: (cps?.[0]?.id as string) ?? null };
+}
+
+/** Find-or-create the conversation for (account, attendee). Never duplicates. */
+export async function upsertConversation(
+  account: Pick<LinkedInAccount, "id" | "workspace_id">,
+  attendee: Attendee,
+  chatId?: string | null,
+): Promise<Conversation> {
+  const admin = createAdminClient();
+  let existing = (await admin.from("conversations").select("*").eq("account_id", account.id).eq("attendee_provider_id", attendee.providerId).limit(1)).data;
+  if (!existing?.[0] && chatId) {
+    existing = (await admin.from("conversations").select("*").eq("account_id", account.id).eq("unipile_chat_id", chatId).limit(1)).data;
+  }
+  if (existing?.[0]) {
+    const c = existing[0] as Conversation;
+    const patch: Record<string, unknown> = {};
+    if (chatId && !c.unipile_chat_id) patch.unipile_chat_id = chatId;
+    if (attendee.name && !c.attendee_name) patch.attendee_name = attendee.name;
+    if (attendee.avatarUrl && attendee.avatarUrl !== c.attendee_avatar_url) patch.attendee_avatar_url = attendee.avatarUrl;
+    if (attendee.profileUrl && !c.attendee_profile_url) patch.attendee_profile_url = attendee.profileUrl;
+    if (attendee.headline && !c.attendee_headline) patch.attendee_headline = attendee.headline;
+    if (!c.prospect_id) {
+      const m = await matchProspect(account, attendee);
+      if (m.prospectId) Object.assign(patch, { prospect_id: m.prospectId, campaign_id: m.campaignId });
+    }
+    if (Object.keys(patch).length) {
+      const { data } = await admin.from("conversations").update(patch).eq("id", c.id).select("*").single();
+      return (data as Conversation) ?? c;
+    }
+    return c;
+  }
+
+  const m = await matchProspect(account, attendee);
+  const { data, error } = await admin
+    .from("conversations")
+    .upsert(
+      {
+        workspace_id: account.workspace_id,
+        account_id: account.id,
+        unipile_chat_id: chatId ?? null,
+        attendee_provider_id: attendee.providerId,
+        attendee_name: attendee.name ?? null,
+        attendee_avatar_url: attendee.avatarUrl ?? null,
+        attendee_profile_url: attendee.profileUrl ?? null,
+        attendee_headline: attendee.headline ?? null,
+        prospect_id: m.prospectId,
+        campaign_id: m.campaignId,
+      },
+      { onConflict: "account_id,attendee_provider_id" },
+    )
+    .select("*")
+    .single();
+  if (error) throw new Error(`conversation upsert failed: ${error.message}`);
+  return data as Conversation;
+}
+
+/**
+ * Stores a message once (dedupe on account + Unipile message id). If the engine
+ * already stored the outbound message without an id, the webhook copy is merged
+ * into it instead of creating a duplicate.
+ */
+export async function storeMessage(args: {
+  account: Pick<LinkedInAccount, "id" | "workspace_id">;
+  conversation: Conversation;
+  unipileMessageId: string | null;
+  direction: "inbound" | "outbound";
+  body: string;
+  sentAt: string;
+  senderProviderId?: string | null;
+  jobId?: string | null;
+  status?: "sent" | "delivered" | "seen";
+}): Promise<{ inserted: boolean }> {
+  const admin = createAdminClient();
+  if (args.unipileMessageId) {
+    const { data: dup } = await admin
+      .from("messages")
+      .select("id")
+      .eq("account_id", args.account.id)
+      .eq("unipile_message_id", args.unipileMessageId)
+      .maybeSingle();
+    if (dup) return { inserted: false };
+    if (args.direction === "outbound") {
+      const since = new Date(Date.parse(args.sentAt) - 15 * 60_000).toISOString();
+      const { data: pending } = await admin
+        .from("messages")
+        .select("id")
+        .eq("conversation_id", args.conversation.id)
+        .eq("direction", "outbound")
+        .is("unipile_message_id", null)
+        .eq("body", args.body)
+        .gte("sent_at", since)
+        .limit(1);
+      if (pending?.[0]) {
+        await admin.from("messages").update({ unipile_message_id: args.unipileMessageId }).eq("id", pending[0].id);
+        return { inserted: false };
+      }
+    }
+  }
+  const { error } = await admin.from("messages").insert({
+    workspace_id: args.account.workspace_id,
+    conversation_id: args.conversation.id,
+    account_id: args.account.id,
+    unipile_message_id: args.unipileMessageId,
+    direction: args.direction,
+    body: args.body,
+    sent_at: args.sentAt,
+    sender_provider_id: args.senderProviderId ?? null,
+    job_id: args.jobId ?? null,
+    status: args.status ?? "sent",
+  });
+  if (error) {
+    if (error.code === "23505") return { inserted: false };
+    throw new Error(`message insert failed: ${error.message}`);
+  }
+
+  const c = args.conversation;
+  const isNewer = !c.last_message_at || Date.parse(args.sentAt) >= Date.parse(c.last_message_at);
+  const patch: Record<string, unknown> = {};
+  if (isNewer) {
+    Object.assign(patch, {
+      last_message_at: args.sentAt,
+      last_message_preview: args.body.slice(0, 160),
+      last_message_direction: args.direction,
+      last_activity_at: args.sentAt,
+    });
+  }
+  if (args.direction === "inbound") {
+    patch.unread_count = (c.unread_count ?? 0) + 1;
+    if (c.status !== "archived") patch.status = "needs_reply";
+  } else if (isNewer && c.status === "needs_reply") {
+    patch.status = "open";
+  }
+  if (Object.keys(patch).length) await admin.from("conversations").update(patch).eq("id", c.id);
+  return { inserted: true };
+}
+
+/** Prospect replied: stop the campaign sequence for them if configured. */
+async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">, conversation: Conversation) {
+  if (!conversation.prospect_id) return;
+  const admin = createAdminClient();
+  const { data: cps } = await admin
+    .from("campaign_prospects")
+    .select("id, campaign_id, status, campaigns(stop_on_reply, name)")
+    .eq("prospect_id", conversation.prospect_id)
+    .eq("assigned_account_id", account.id)
+    .in("status", ["pending", "in_progress", "waiting_connection"]);
+  for (const cp of cps ?? []) {
+    const camp = cp.campaigns as unknown as { stop_on_reply: boolean; name: string } | null;
+    if (!camp?.stop_on_reply) continue;
+    await admin.from("campaign_prospects").update({ status: "replied", replied_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
+    await admin
+      .from("sending_jobs")
+      .update({ status: "cancelled", last_error: "prospect_replied", completed_at: new Date().toISOString() })
+      .eq("campaign_prospect_id", cp.id)
+      .eq("status", "scheduled");
+  }
+}
+
+/** Entry point for message.new webhooks and reconciliation. */
+export async function ingestUnipileMessage(account: LinkedInAccount, msg: UnipileMessage): Promise<{ stored: boolean; conversation?: Conversation }> {
+  if (msg.is_event || msg.is_deleted) return { stored: false };
+  const admin = createAdminClient();
+  const outbound = Boolean(msg.is_sender) || (account.provider_id != null && msg.sender_id === account.provider_id);
+
+  let attendee: Attendee | null = null;
+  if (!outbound) {
+    attendee = attendeeFromUser(msg.sender ?? (msg.sender_id ? { id: msg.sender_id } : null));
+  } else {
+    const { data: conv } = await admin
+      .from("conversations")
+      .select("attendee_provider_id")
+      .eq("account_id", account.id)
+      .eq("unipile_chat_id", msg.chat_id)
+      .maybeSingle();
+    if (conv) attendee = { providerId: conv.attendee_provider_id as string };
+    else {
+      try {
+        const chat = await getUnipile().getChat(account.unipile_account_id, msg.chat_id);
+        if (chat.user_id && chat.is_1to1 !== false) attendee = { providerId: chat.user_id, name: chat.name, avatarUrl: chat.public_picture_url };
+      } catch (e) {
+        logger.warn("inbox.chat_lookup_failed", { account: account.id, error: (e as Error).message });
+      }
+    }
+  }
+  if (!attendee) {
+    logger.warn("inbox.unknown_attendee", { account: account.id, chat: msg.chat_id });
+    return { stored: false };
+  }
+
+  const conversation = await upsertConversation(account, attendee, msg.chat_id);
+  const { inserted } = await storeMessage({
+    account,
+    conversation,
+    unipileMessageId: msg.id,
+    direction: outbound ? "outbound" : "inbound",
+    body: msg.text ?? "",
+    sentAt: msg.timestamp ?? new Date().toISOString(),
+    senderProviderId: msg.sender_id ?? null,
+    status: msg.is_seen ? "seen" : msg.is_delivered ? "delivered" : "sent",
+  });
+
+  if (inserted && !outbound) {
+    await handleReply(account, conversation);
+    const who = conversation.attendee_name ?? attendee.name ?? "A contact";
+    await notifyWorkspace(account.workspace_id, {
+      kind: "message_received",
+      title: `New message from ${who}`,
+      body: (msg.text ?? "").slice(0, 140),
+      link: `/unibox?c=${conversation.id}`,
+    });
+    await recordActivity({ workspaceId: account.workspace_id, kind: "message_received", title: `Message received from ${who}`, accountId: account.id, conversationId: conversation.id, prospectId: conversation.prospect_id });
+  }
+  return { stored: inserted, conversation };
+}
