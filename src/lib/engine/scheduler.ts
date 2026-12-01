@@ -10,11 +10,14 @@ import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
+import { WAITS_FOR_CONNECTION } from "@/lib/campaigns/sequence";
+import { normalizeEmail } from "@/lib/email/address";
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 
 const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
 export const INVITE_EXPIRY_DAYS = 30;
+export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
 
 export async function scheduleCampaigns(now = new Date()) {
   const admin = createAdminClient();
@@ -134,8 +137,12 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     await admin.from("campaign_prospects").update({ status: "completed", completed_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
     return false;
   }
-  if (step.action === "message" && cp.connection_status === "pending") {
+  if (WAITS_FOR_CONNECTION.includes(step.action) && cp.connection_status === "pending") {
     await admin.from("campaign_prospects").update({ status: "waiting_connection", next_action_at: null }).eq("id", cp.id);
+    return false;
+  }
+  if (step.action === "email" && !c.email_account_id) {
+    await admin.from("campaign_prospects").update({ status: "paused", last_error: NO_EMAIL_ACCOUNT, next_action_at: null }).eq("id", cp.id);
     return false;
   }
 
@@ -145,7 +152,9 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   if (existing) {
     if (existing.status === "cancelled") {
       // Revive: same job, same stored message (never regenerated).
-      await admin.from("sending_jobs").update({ status: "scheduled", scheduled_at: new Date().toISOString(), last_error: null, completed_at: null }).eq("id", existing.id).eq("status", "cancelled");
+      // Email jobs follow the campaign's current mailbox (it may have been switched).
+      const revive = { status: "scheduled", scheduled_at: new Date().toISOString(), last_error: null, completed_at: null, ...(step.action === "email" ? { email_account_id: c.email_account_id } : {}) };
+      await admin.from("sending_jobs").update(revive).eq("id", existing.id).eq("status", "cancelled");
       await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null }).eq("id", cp.id);
       return true;
     }
@@ -176,6 +185,7 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     step_id: step.id,
     prospect_id: cp.prospect_id,
     target_provider_id: (prospect as Prospect).provider_id,
+    ...(step.action === "email" ? { email_account_id: c.email_account_id, target_email: normalizeEmail((prospect as Prospect).email) } : {}),
     template_body: step.body,
     rendered_message: rendered.message,
     rendered_subject: rendered.subject,

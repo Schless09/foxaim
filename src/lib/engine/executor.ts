@@ -1,7 +1,7 @@
 import "server-only";
 /**
- * Job executor — the ONLY module allowed to call LinkedIn-mutating Unipile
- * methods (sendInvitation, startChat, sendMessage, visitProfile). A test
+ * Job executor — the ONLY module allowed to call mutating Unipile methods
+ * (sendInvitation, startChat, sendMessage, visitProfile, sendEmail). A test
  * (tests/unit/architecture.test.ts) fails the build if any other module does.
  *
  * Flow for every job:
@@ -15,24 +15,40 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getUnipile, UnipileError, describeUnipileError } from "@/lib/unipile";
 import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
-import type { CampaignProspect, CampaignStep, LinkedInAccount, Prospect, SendingJob } from "@/lib/db/types";
+import type { CampaignProspect, CampaignStep, EmailAccount, LinkedInAccount, Prospect, SendingJob } from "@/lib/db/types";
+import { WAITS_FOR_CONNECTION } from "@/lib/campaigns/sequence";
+import { normalizeEmail } from "@/lib/email/address";
 import { claimJob } from "./safety";
+import { emailHtmlFromText } from "./render";
+import { NO_EMAIL_ACCOUNT } from "./scheduler";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
 import { recordNewConnection } from "@/lib/sync/connections";
 
 export type ExecResult = { jobId: string; outcome: "succeeded" | "simulated" | "failed" | "unknown" | "deferred" | "blocked"; detail?: string };
 
-type Ctx = { job: SendingJob; account: LinkedInAccount; prospect: Prospect | null; testMode: boolean };
+type Ctx = { job: SendingJob; account: LinkedInAccount; emailAccount: EmailAccount | null; prospect: Prospect | null; testMode: boolean };
 
+/** The prospect can't continue the sequence (ends it for them). */
 class SkipProspect extends Error {}
+/** Only this step can't run for the prospect (e.g. no email address): move on to the next step. */
+class SkipStep extends Error {}
 
 export async function executeJob(jobId: string): Promise<ExecResult> {
-  const claim = await claimJob(jobId);
+  const admin = createAdminClient();
+  const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id").eq("id", jobId).maybeSingle();
+  const claim = await claimJob(jobId, pre?.action as string | undefined);
   if (!claim.ok) {
+    if (claim.final && pre?.action === "email" && pre.campaign_prospect_id) {
+      // The mailbox is gone: hold the prospect until a new email account is chosen.
+      await admin
+        .from("campaign_prospects")
+        .update({ status: "paused", last_error: NO_EMAIL_ACCOUNT, next_action_at: null })
+        .eq("id", pre.campaign_prospect_id)
+        .in("status", ["pending", "in_progress"]);
+    }
     return { jobId, outcome: claim.final ? "blocked" : "deferred", detail: claim.reason };
   }
 
-  const admin = createAdminClient();
   const { data: job } = await admin.from("sending_jobs").select("*").eq("id", jobId).single();
   const { data: account } = await admin.from("linkedin_accounts").select("*").eq("id", job.account_id).single();
   const { data: settings } = await admin.from("workspace_settings").select("test_mode").eq("workspace_id", job.workspace_id).single();
@@ -41,7 +57,12 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
     const { data } = await admin.from("prospects").select("*").eq("id", job.prospect_id).eq("workspace_id", job.workspace_id).single();
     prospect = data as Prospect;
   }
-  const ctx: Ctx = { job: job as SendingJob, account: account as LinkedInAccount, prospect, testMode: Boolean(settings?.test_mode) };
+  let emailAccount: EmailAccount | null = null;
+  if (job.email_account_id) {
+    const { data } = await admin.from("email_accounts").select("*").eq("id", job.email_account_id).eq("workspace_id", job.workspace_id).single();
+    emailAccount = data as EmailAccount;
+  }
+  const ctx: Ctx = { job: job as SendingJob, account: account as LinkedInAccount, emailAccount, prospect, testMode: Boolean(settings?.test_mode) };
 
   try {
     const result = ctx.testMode ? await simulate(ctx) : await perform(ctx);
@@ -54,7 +75,18 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
 
 // ----------------------------------------------------------------------------- actions
 
-type ActionResult = { chatId?: string | null; messageId?: string | null; invitationId?: string | null; alreadyConnected?: boolean; alreadyInvited?: boolean; providerId?: string | null; note?: string };
+type ActionResult = {
+  chatId?: string | null;
+  messageId?: string | null;
+  invitationId?: string | null;
+  alreadyConnected?: boolean;
+  alreadyInvited?: boolean;
+  providerId?: string | null;
+  note?: string;
+  emailId?: string | null;
+  emailMessageId?: string | null;
+  to?: string;
+};
 
 async function resolveTarget(ctx: Ctx) {
   const unipile = getUnipile();
@@ -115,6 +147,19 @@ async function perform(ctx: Ctx): Promise<ActionResult> {
       const r = await unipile.startChat(acc, { userId: profile.id, text: body, inmail: ctx.job.action === "inmail" });
       return { chatId: r.chat_id, messageId: r.message_id, providerId: profile.id };
     }
+    case "email": {
+      if (!ctx.emailAccount) throw new SkipStep("No email account for this job");
+      const to = await resolveRecipientEmail(ctx, { allowLinkedInLookup: true });
+      if (!to) throw new SkipStep("No email address for this prospect");
+      const name = prospectName(ctx);
+      const r = await unipile.sendEmail(ctx.emailAccount.unipile_account_id, {
+        to: [{ email: to, display_name: name }],
+        subject: ctx.job.rendered_subject ?? "",
+        plainText: text,
+        html: emailHtmlFromText(text),
+      });
+      return { emailId: r.id, emailMessageId: r.message_id, to, providerId: ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? null };
+    }
     case "manual_message": {
       const admin = createAdminClient();
       const { data: conv } = await admin.from("conversations").select("unipile_chat_id, attendee_provider_id").eq("id", ctx.job.conversation_id).single();
@@ -126,6 +171,47 @@ async function perform(ctx: Ctx): Promise<ActionResult> {
       return { chatId: r.chat_id, messageId: r.message_id, providerId: conv!.attendee_provider_id };
     }
   }
+}
+
+const prospectName = (ctx: Pick<Ctx, "prospect">) => (ctx.prospect ? [ctx.prospect.first_name, ctx.prospect.last_name].filter(Boolean).join(" ") || null : null);
+
+/**
+ * Recipient for an email step: the address stored on the job, then the
+ * prospect's, then (live mode only, best effort) the email a 1st-degree
+ * connection shares on LinkedIn, read through the prospect's LinkedIn sender.
+ * A found address is saved on the prospect so it's only looked up once.
+ */
+async function resolveRecipientEmail(ctx: Ctx, opts: { allowLinkedInLookup: boolean }): Promise<string | null> {
+  const known = normalizeEmail(ctx.job.target_email) ?? normalizeEmail(ctx.prospect?.email);
+  if (known) return known;
+  if (!opts.allowLinkedInLookup || !ctx.prospect || ctx.account.status !== "running") return null;
+  const ident = ctx.prospect.provider_id ?? ctx.prospect.public_identifier;
+  if (!ident) return null;
+  try {
+    const profile = await getUnipile().getUserProfile(ctx.account.unipile_account_id, ident);
+    const found = linkedInContactEmail(profile);
+    if (!found) return null;
+    const admin = createAdminClient();
+    await admin.from("prospects").update({ email: found }).eq("id", ctx.prospect.id).is("email", null);
+    await admin.from("sending_jobs").update({ target_email: found }).eq("id", ctx.job.id);
+    return found;
+  } catch (e) {
+    logger.warn("executor.contact_email_lookup_failed", { job: ctx.job.id, error: describeUnipileError(e) });
+    return null;
+  }
+}
+
+/** LinkedIn only exposes contact info to 1st-degree connections who chose to share it. Field names vary, so read defensively. */
+export function linkedInContactEmail(profile: unknown): string | null {
+  const ci = (profile as { contact_info?: { emails?: unknown; email?: unknown } } | null)?.contact_info;
+  if (!ci) return null;
+  const list = Array.isArray(ci.emails) ? ci.emails : ci.email ? [ci.email] : [];
+  for (const item of list) {
+    const v = typeof item === "string" ? item : (item as { email?: unknown; address?: unknown })?.email ?? (item as { address?: unknown })?.address;
+    const n = typeof v === "string" ? normalizeEmail(v) : null;
+    if (n) return n;
+  }
+  return null;
 }
 
 async function findChat(ctx: Ctx, providerId: string): Promise<string | null> {
@@ -142,6 +228,12 @@ async function findChat(ctx: Ctx, providerId: string): Promise<string | null> {
 
 /** Test mode: no Unipile calls at all; state transitions mirror real sends. */
 async function simulate(ctx: Ctx): Promise<ActionResult> {
+  if (ctx.job.action === "email") {
+    // Mirrors the real send: without an address the step is skipped. Test mode never reads LinkedIn.
+    const to = await resolveRecipientEmail(ctx, { allowLinkedInLookup: false });
+    if (!to) throw new SkipStep("No email address for this prospect");
+    return { to, providerId: ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? null, note: "simulated (test mode)" };
+  }
   const providerId = ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? `sim_${ctx.prospect?.public_identifier ?? ctx.job.id}`;
   if (!ctx.job.target_provider_id) {
     await createAdminClient().from("sending_jobs").update({ target_provider_id: providerId }).eq("id", ctx.job.id);
@@ -157,12 +249,13 @@ async function log(ctx: Ctx, outcome: "success" | "failure" | "unknown" | "block
     workspace_id: ctx.job.workspace_id,
     job_id: ctx.job.id,
     account_id: ctx.job.account_id,
+    email_account_id: ctx.job.email_account_id ?? null,
     campaign_id: ctx.job.campaign_id,
     prospect_id: ctx.job.prospect_id,
     action: ctx.job.action,
     outcome,
     message: ctx.job.rendered_message,
-    detail,
+    detail: ctx.job.action === "email" ? { ...detail, subject: ctx.job.rendered_subject } : detail,
   });
 }
 
@@ -173,8 +266,13 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
     .from("sending_jobs")
     .update({ status: "succeeded", completed_at: now, last_error: null, result: { ...r, simulated: ctx.testMode } })
     .eq("id", ctx.job.id);
-  await admin.from("linkedin_accounts").update({ last_success_at: now }).eq("id", ctx.account.id);
+  if (ctx.job.action === "email" && ctx.emailAccount) {
+    await admin.from("email_accounts").update({ last_success_at: now, last_error: null }).eq("id", ctx.emailAccount.id);
+  } else {
+    await admin.from("linkedin_accounts").update({ last_success_at: now }).eq("id", ctx.account.id);
+  }
   await log(ctx, ctx.testMode ? "simulated" : "success", { ...r });
+  if (ctx.job.action === "email") await recordEmailTimeline(ctx, r, now);
 
   const isMessage = ["message", "inmail", "manual_message"].includes(ctx.job.action);
   if (isMessage && r.providerId) {
@@ -205,6 +303,22 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
   }
 }
 
+/** Shows the sent email in the prospect's Unibox conversation (when one exists for the LinkedIn sender). */
+async function recordEmailTimeline(ctx: Ctx, r: ActionResult, at: string) {
+  const providerId = r.providerId ?? ctx.job.target_provider_id;
+  if (!providerId) return;
+  const admin = createAdminClient();
+  const { data: conv } = await admin.from("conversations").select("id").eq("account_id", ctx.account.id).eq("attendee_provider_id", providerId).maybeSingle();
+  if (!conv) return;
+  await admin.from("inbox_events").insert({
+    workspace_id: ctx.job.workspace_id,
+    conversation_id: conv.id,
+    kind: "email_sent",
+    detail: { to: r.to, subject: ctx.job.rendered_subject, from: ctx.emailAccount?.email_address ?? null, job_id: ctx.job.id, simulated: ctx.testMode },
+    occurred_at: at,
+  });
+}
+
 /** Moves a prospect to its next step after a successful action. */
 export async function advanceCampaignProspect(ctx: Pick<Ctx, "job">, r: ActionResult) {
   const admin = createAdminClient();
@@ -227,7 +341,7 @@ export async function advanceCampaignProspect(ctx: Pick<Ctx, "job">, r: ActionRe
 
   if (!next) {
     Object.assign(patch, { status: "completed", completed_at: now.toISOString(), next_action_at: null });
-  } else if (next.action === "message" && connection !== "connected") {
+  } else if (WAITS_FOR_CONNECTION.includes(next.action) && connection !== "connected") {
     Object.assign(patch, { status: connection === "pending" ? "waiting_connection" : "in_progress", next_action_at: connection === "pending" ? null : new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() });
   } else {
     Object.assign(patch, { status: "in_progress", next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() });
@@ -241,6 +355,13 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
   const now = new Date();
   const message = describeUnipileError(e);
   const jobId = ctx.job.id;
+
+  if (e instanceof SkipStep) {
+    await admin.from("sending_jobs").update({ status: "failed", last_error: e.message, completed_at: now.toISOString() }).eq("id", jobId);
+    await log(ctx, "failure", { error: e.message, skipped_step: true });
+    if (ctx.job.campaign_prospect_id) await advanceCampaignProspect(ctx, {});
+    return { jobId, outcome: "failed", detail: e.message };
+  }
 
   if (e instanceof SkipProspect) {
     await admin.from("sending_jobs").update({ status: "failed", last_error: e.message, completed_at: now.toISOString() }).eq("id", jobId);
@@ -267,6 +388,7 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
 
   // From here the action definitely did NOT happen.
   await log(ctx, "failure", { error: message, type: e.type, status: e.status });
+  if (ctx.job.action === "email") return handleEmailFailure(ctx, e, message);
 
   if (e.isAuthError || e.isAccountBlocked) {
     const status = e.isAuthError ? "disconnected" : "errored";
@@ -325,6 +447,55 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
   }
   if (ctx.job.campaign_id) {
     await notifyWorkspace(ctx.account.workspace_id, { kind: "campaign_error", title: "A campaign action failed", body: message.slice(0, 200), link: `/campaigns/${ctx.job.campaign_id}` }, "manager");
+  }
+  return { jobId, outcome: "failed", detail: message };
+}
+
+/** Definite (not-sent) email failures: problems are attributed to the MAILBOX, never to the LinkedIn account. */
+async function handleEmailFailure(ctx: Ctx, e: UnipileError, message: string): Promise<ExecResult> {
+  const admin = createAdminClient();
+  const now = new Date().toISOString();
+  const jobId = ctx.job.id;
+  const mailbox = ctx.emailAccount;
+  const label = mailbox?.email_address ?? mailbox?.display_name ?? "Email account";
+
+  if (mailbox && (e.isAuthError || e.isAccountBlocked)) {
+    const status = e.isAuthError ? "disconnected" : "errored";
+    await admin.from("email_accounts").update({ status, status_reason: e.type, status_changed_at: now, last_error: message, last_error_at: now }).eq("id", mailbox.id);
+    await requeue(ctx, 60 * 60, message);
+    await notifyWorkspace(ctx.job.workspace_id, {
+      kind: "auth_issue",
+      title: `${label} needs attention`,
+      body: e.isAuthError ? "Authentication expired. Reconnect the mailbox to resume campaign emails." : `Unipile reported: ${e.type}`,
+      link: "/accounts",
+    }, "manager");
+    return { jobId, outcome: "failed", detail: message };
+  }
+
+  if (e.isUnipileThrottle || e.type === "provider/too_many_requests") {
+    if (mailbox) await admin.from("email_accounts").update({ last_error: message, last_error_at: now }).eq("id", mailbox.id);
+    await requeue(ctx, e.retryAfterSeconds ?? (e.isUnipileThrottle ? 120 : 3600), message);
+    return { jobId, outcome: "deferred", detail: message };
+  }
+
+  if (mailbox) await admin.from("email_accounts").update({ last_error: message, last_error_at: now }).eq("id", mailbox.id);
+
+  // Rejected request (bad recipient, content refused...): skip this step only, the LinkedIn sequence goes on.
+  if (e.status >= 400 && e.status < 500) {
+    await admin.from("sending_jobs").update({ status: "failed", last_error: message, completed_at: now }).eq("id", jobId);
+    if (ctx.job.campaign_prospect_id) await advanceCampaignProspect(ctx, {});
+    return { jobId, outcome: "failed", detail: message };
+  }
+
+  const attempts = ctx.job.attempts + 1;
+  if (attempts < ctx.job.max_attempts) {
+    await requeue(ctx, 10 * 60 * attempts, message);
+    return { jobId, outcome: "deferred", detail: message };
+  }
+  await admin.from("sending_jobs").update({ status: "dead", last_error: message, completed_at: now }).eq("id", jobId);
+  if (ctx.job.campaign_prospect_id) await advanceCampaignProspect(ctx, {});
+  if (ctx.job.campaign_id) {
+    await notifyWorkspace(ctx.job.workspace_id, { kind: "campaign_error", title: "A campaign email failed", body: message.slice(0, 200), link: `/campaigns/${ctx.job.campaign_id}` }, "manager");
   }
   return { jobId, outcome: "failed", detail: message };
 }

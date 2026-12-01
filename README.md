@@ -7,7 +7,8 @@ A multi-tenant LinkedIn outreach platform (an Aimfox / HeyReach alternative) bui
 - LinkedIn accounts connected with Unipile Hosted Auth (no passwords stored, ever)
 - Campaigns that only use the sender accounts you explicitly select, with round-robin or manual assignment
 - Aimfox-style spintax (`{SPIN}Hi|Hey{ENDSPIN}`) plus `{{variables}}`, with live and variation previews
-- Sequences: connection request, message after acceptance, follow-ups, profile visit, InMail
+- Sequences: connection request, message after acceptance, follow-ups, profile visit, InMail, and **email** from your
+  own mailbox (Google, Microsoft or IMAP via Unipile), e.g. the moment a prospect accepts your invitation
 - A single transactional **safety gate** that every outbound action passes through
 - **Unibox**: three-column unified inbox with real-time updates and first-class **new connection** events
 - Test mode (simulated sends), emergency stop, audit logs, in-app notifications
@@ -86,6 +87,8 @@ start in **test mode**, which simulates every LinkedIn action even when Unipile 
    FOXAIM_UNIPILE_API_KEY=... FOXAIM_APP_URL=https://your.app npm run unipile:webhook
    ```
    Store the printed secret as `UNIPILE_WEBHOOK_SECRET`. In live mode, unsigned webhooks are rejected.
+   The endpoint must include the `email.new` and `email.new.bounce` events (email replies and bounces). If you
+   registered it before email support, add those two events to the existing endpoint in the Unipile dashboard.
 3. Deploy to Vercel. `vercel.json` schedules `/api/cron/engine` every minute and `/api/cron/sync` hourly.
    Per-minute crons need a Vercel Pro plan. Otherwise, call those endpoints from any scheduler (for
    example Supabase `pg_cron` + `pg_net`) with `Authorization: Bearer $CRON_SECRET`.
@@ -153,7 +156,7 @@ scheduler ──creates──▶ sending_jobs ──▶ executor ──▶ engin
   - `api/too_many_requests` honors `Retry-After`.
   - Repeated failures go to a dead letter.
 - Every attempt is appended to `sending_logs`: account, prospect, campaign, final text and result.
-- Only `lib/engine/executor.ts` may call LinkedIn-mutating Unipile methods (enforced by a test).
+- Only `lib/engine/executor.ts` may call mutating Unipile methods, LinkedIn or email (enforced by a test).
 
 ### New connection detection
 
@@ -171,6 +174,29 @@ Each acceptance creates a `connection_event`, a NEW CONNECTION timeline entry in
 even with no messages), a notification naming the receiving account and the campaign, and advances the
 prospect's sequence. The next step is still scheduled through the safety gate.
 
+### Email steps
+
+Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn
+(`providers: ["google", "outlook", "imap"]`); Foxaim never sees the password. In the campaign builder, pick the
+**Email sender** on the Senders step, then add **Email** steps (subject + body, both with spintax and `{{variables}}`).
+
+- **Send on acceptance.** An email step placed after the connection request waits for the invitation to be accepted,
+  like a LinkedIn message. With a wait of 0 it is scheduled as soon as any of the acceptance signals above fires, and
+  sent inside the campaign's sending window.
+- **Recipient.** The prospect's `email` (CSV import or API). If it's empty, Foxaim asks LinkedIn once, in live mode, for
+  the address a 1st-degree connection chose to share (best effort) and saves it. Prospects without an address skip the
+  email step and continue the sequence; they are never dropped from the campaign.
+- **Own safety gate.** Email jobs live in `sending_jobs` but are claimed by `engine_claim_email_job`, which locks the
+  mailbox and enforces its own daily ceiling, randomized pacing, health and the emergency stop. Emails never consume
+  LinkedIn quotas, and mailbox errors (expired auth, throttling) pause the mailbox, not the LinkedIn account.
+- **Never resent blindly.** A timeout or 5xx on send is an unknown outcome. There is no reliable way to look the email up,
+  so it is not retried: after a few checks it is marked dead, managers are notified, and the sequence moves on.
+- **Replies and bounces.** `email.new` from a prospect's address to the campaign mailbox marks them replied (when *stop on
+  reply* is on), cancels their pending steps and shows **EMAIL REPLY** in their Unibox conversation. `email.new.bounce`
+  is matched to the sent job and shown as **EMAIL BOUNCED**. Email bodies are not stored.
+- Removing a mailbox, or clearing a campaign's email sender, puts prospects waiting for an email on hold; choosing a
+  mailbox again resumes them with the same stored subject and body.
+
 ---
 
 ## Unipile v2 integration notes and limitations
@@ -187,6 +213,8 @@ All endpoints were checked against https://developer.unipile.com/v2.0 (Dec 2026)
 | New chat / InMail | `POST /v2/{acc}/chats/send` `{text, users_ids, specifics.linkedin.classic.inmail}` |
 | Reply | `POST /v2/{acc}/chats/{chat}/messages/send` |
 | Relations | `GET /v2/{acc}/users/me/relations` (cursor) |
+| Send email | `POST /v2/{acc}/emails/send` `{to, subject, plain_text, html}` |
+| Mailbox address | `GET /v2/{acc}/email-senders` (primary sender; falls back to the account `name`) |
 | Webhooks | `POST /v2/webhooks/endpoints/`, verified with `unipile-signature` (HMAC-SHA256 of `t.body`) |
 
 Known limitations:
@@ -202,6 +230,9 @@ Known limitations:
 - The exact error type for LinkedIn's weekly invitation limit (documented as 422 `cannot_resend_yet`)
   is matched on both type and detail.
 - Limits in Foxaim are conservative application safeguards, **not** LinkedIn-approved thresholds.
+- LinkedIn contact emails: the `contact_info` field on profiles is read defensively. Unipile documents it in guides,
+  not in the v2 reference, so if it isn't returned, prospects simply need an email from your import.
+- Email open/click tracking (`tracking_options`) is not enabled yet.
 
 ---
 

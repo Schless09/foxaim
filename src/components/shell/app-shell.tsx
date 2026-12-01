@@ -20,7 +20,7 @@ const NAV = [
   { href: "/campaigns", label: "Campaigns", icon: Send },
   { href: "/prospects", label: "Prospects", icon: Users },
   { href: "/unibox", label: "Unibox", icon: Inbox, badge: "inbox" as const },
-  { href: "/accounts", label: "LinkedIn Accounts", icon: UserRoundCheck },
+  { href: "/accounts", label: "Accounts", icon: UserRoundCheck },
   { href: "/templates", label: "Templates", icon: FileText },
   { href: "/workspaces", label: "Workspaces", icon: Building2 },
   { href: "/settings", label: "Settings", icon: Settings },

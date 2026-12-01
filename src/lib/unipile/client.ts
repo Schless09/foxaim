@@ -14,6 +14,9 @@ import type {
   Page,
   UnipileAccount,
   UnipileChat,
+  UnipileEmailAttendee,
+  UnipileEmailSender,
+  UnipileEmailSent,
   UnipileMessage,
   UnipileRelation,
   UnipileRelationRequest,
@@ -33,7 +36,7 @@ export type UnipileClientOptions = {
 };
 
 export interface UnipileApi {
-  createHostedAuthLink(args: { redirectUri: string; state: string; expiresOn: Date; reconnectAccountId?: string }): Promise<{ link: string }>;
+  createHostedAuthLink(args: HostedAuthArgs): Promise<{ link: string }>;
   getAccount(accountId: string): Promise<UnipileAccount>;
   getUserProfile(accountId: string, identifier: string): Promise<UnipileUserProfile>;
   sendInvitation(accountId: string, args: { userId: string; message?: string }): Promise<UnipileRelationRequest>;
@@ -47,7 +50,27 @@ export interface UnipileApi {
   listSentInvitations(accountId: string, args?: { offset?: number; limit?: number }): Promise<Page<UnipileRelationRequest>>;
   getInmailCredits(accountId: string): Promise<{ classic?: number; recruiter?: number; sales_navigator?: number }>;
   createWebhookEndpoint(args: { url: string; events: readonly string[]; description?: string }): Promise<{ id: string; secret?: string }>;
+  sendEmail(accountId: string, args: SendEmailArgs): Promise<{ id: string | null; message_id: string | null }>;
+  listEmailSenders(accountId: string): Promise<UnipileEmailSender[]>;
 }
+
+export type HostedAuthArgs = {
+  redirectUri: string;
+  state: string;
+  expiresOn: Date;
+  reconnectAccountId?: string;
+  /** Providers offered on the hosted page for a NEW account. Defaults to LinkedIn. */
+  providers?: readonly string[];
+};
+
+export type SendEmailArgs = {
+  to: UnipileEmailAttendee[];
+  subject: string;
+  plainText: string;
+  html?: string;
+  replyToProviderId?: string;
+  customHeaders?: { name: string; value: string }[];
+};
 
 const enc = encodeURIComponent;
 
@@ -127,11 +150,11 @@ export class UnipileHttpClient implements UnipileApi {
   }
 
   // ---------------------------------------------------------------- accounts
-  createHostedAuthLink(args: { redirectUri: string; state: string; expiresOn: Date; reconnectAccountId?: string }) {
+  createHostedAuthLink(args: HostedAuthArgs) {
     const base = { expires_on: args.expiresOn.toISOString(), redirect_uri: args.redirectUri, state: args.state };
     const body = args.reconnectAccountId
       ? { ...base, account_id: args.reconnectAccountId }
-      : { ...base, providers: ["linkedin"] };
+      : { ...base, providers: args.providers?.length ? [...args.providers] : ["linkedin"] };
     return this.request<{ object: string; link: string }>("POST", "/auth/link", body);
   }
 
@@ -211,6 +234,25 @@ export class UnipileHttpClient implements UnipileApi {
       limit: args.limit ?? 30,
       ...(args.cursor ? {} : { after: args.after }),
     });
+  }
+
+  // ---------------------------------------------------------------- email
+  /** POST /v2/{acc}/emails/send. Mutating: never retried (outcome classified like other sends). */
+  async sendEmail(accountId: string, args: SendEmailArgs) {
+    const r = await this.request<UnipileEmailSent>("POST", `/${enc(accountId)}/emails/send`, {
+      to: args.to.map((a) => ({ email: a.email, ...(a.display_name ? { display_name: a.display_name } : {}) })),
+      subject: args.subject,
+      plain_text: args.plainText,
+      ...(args.html ? { html: args.html } : {}),
+      ...(args.replyToProviderId ? { reply_to_provider_id: args.replyToProviderId } : {}),
+      ...(args.customHeaders?.length ? { custom_headers: args.customHeaders } : {}),
+    });
+    return { id: r?.id || null, message_id: r?.message_id ?? null };
+  }
+
+  async listEmailSenders(accountId: string) {
+    const r = await this.request<{ data?: UnipileEmailSender[] }>("GET", `/${enc(accountId)}/email-senders`);
+    return r?.data ?? [];
   }
 
   // ---------------------------------------------------------------- webhooks

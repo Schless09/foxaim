@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { AlertTriangle, ArrowLeft, Check, Rocket, Shuffle, UserRoundCheck, Hand } from "lucide-react";
+import { AlertTriangle, ArrowLeft, AtSign, Check, Rocket, Shuffle, UserRoundCheck, Hand } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -21,12 +21,12 @@ import { COMMON_TIMEZONES } from "@/lib/engine/window";
 import { validateSequence, STEP_LABEL, type StepInput } from "@/lib/campaigns/sequence";
 import { estimateWorkload } from "@/lib/campaigns/assignment";
 import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIABLES, type ProspectVariables } from "@/lib/personalization";
-import type { AccountSettings, Campaign, CampaignStep, LinkedInAccount, Template } from "@/lib/db/types";
-import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignSenders } from "@/app/(app)/campaigns/actions";
+import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
+import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignEmailAccount, setCampaignSenders } from "@/app/(app)/campaigns/actions";
 
 const STEPS = ["Details", "Senders", "Prospects", "Sequence", "Review & launch"];
 
-type SampleProspect = { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; linkedin_url: string; custom: Record<string, string> };
+type SampleProspect = { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; linkedin_url: string; email?: string | null; custom: Record<string, string> };
 
 type Props = {
   initialStep: number;
@@ -34,6 +34,7 @@ type Props = {
   steps: CampaignStep[];
   senderIds: string[];
   accounts: LinkedInAccount[];
+  emailAccounts: EmailAccount[];
   settings: AccountSettings[];
   templates: Template[];
   tags: { id: string; name: string }[];
@@ -66,12 +67,15 @@ export function CampaignBuilder(p: Props) {
     variable_fallbacks: p.campaign.variable_fallbacks ?? {},
   });
   const [senders, setSenders] = useState<string[]>(p.senderIds);
+  const [emailAccountId, setEmailAccountId] = useState<string | null>(p.campaign.email_account_id ?? null);
   const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id })));
   const [existingTag, setExistingTag] = useState<string>("all");
 
   const selectedAccounts = p.accounts.filter((a) => senders.includes(a.id));
   const anyInmail = selectedAccounts.some((a) => a.can_send_inmail);
-  const issues = validateSequence(steps, { anySenderCanInmail: anyInmail });
+  const issues = validateSequence(steps, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId) });
+  const hasEmailStep = steps.some((s) => s.action === "email");
+  const mailbox = p.emailAccounts.find((m) => m.id === emailAccountId) ?? null;
   const locked = p.campaign.status !== "draft" && p.prospects.some((x) => !["pending", "unassigned"].includes(x.status));
   const firstSample: ProspectVariables = p.sample[0] ? { ...p.sample[0], custom: p.sample[0].custom } : SAMPLE_PROSPECT;
 
@@ -83,6 +87,7 @@ export function CampaignBuilder(p: Props) {
     }
     if (r.ok && which === 2) {
       r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
+      if (r.ok) r = await setCampaignEmailAccount({ id: p.campaign.id, emailAccountId });
     } else if (which === 4) {
       r = await saveSteps({ id: p.campaign.id, steps });
     }
@@ -132,6 +137,9 @@ export function CampaignBuilder(p: Props) {
   if (p.prospects.length === 0) warnings.push("No prospects in this campaign yet.");
   if (details.assignment_mode === "manual" && unassigned > 0) warnings.push(`${unassigned} prospects have no sender assigned and won't be contacted until you assign them.`);
   issues.filter((i) => i.level === "warning").forEach((i) => warnings.push(`Step ${i.step}: ${i.message}`));
+  if (hasEmailStep && mailbox && (mailbox.status !== "running" || mailbox.is_paused)) warnings.push(`${mailbox.email_address ?? "The email account"} is ${mailbox.is_paused ? "paused" : mailbox.status}. Emails wait until it's healthy again.`);
+  const noEmail = p.sample.filter((x) => !x.email?.trim()).length;
+  if (hasEmailStep && noEmail > 0) warnings.push(`${noEmail} of ${p.sample.length} sampled prospects have no email address: they skip the email step (unless their LinkedIn profile shares one) and continue the sequence.`);
   missingStats.forEach((m) => warnings.push(`{{${m.v}}} is empty for ${m.missing} of ${p.sample.length} sampled prospects: they will be ${details.missing_variable_policy === "fallback" && details.variable_fallbacks[m.v] ? `sent the fallback “${details.variable_fallbacks[m.v]}”` : "skipped"}.`));
   const blocking = issues.filter((i) => i.level === "error");
   const canLaunch = blocking.length === 0 && selectedAccounts.some((a) => a.status === "running" && !a.is_paused) && p.prospects.length > 0;
@@ -258,6 +266,32 @@ export function CampaignBuilder(p: Props) {
               ))}
             </div>
             <p className="text-xs text-muted-foreground">If a sender is later paused or disconnected, its prospects are not moved to other accounts automatically.</p>
+
+            <div className="space-y-3 rounded-xl border p-4">
+              <div className="flex items-start gap-3">
+                <AtSign className="mt-0.5 size-4 shrink-0 text-brand" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">Email sender</p>
+                  <p className="text-xs text-muted-foreground">Mailbox used by the sequence&apos;s email steps, e.g. a follow-up sent as soon as a prospect accepts your invitation.</p>
+                </div>
+              </div>
+              {p.emailAccounts.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No email accounts connected. <Link href="/accounts" className="font-medium text-foreground underline">Connect your work email</Link> to add email steps.</p>
+              ) : (
+                <Select value={emailAccountId ?? "none"} onValueChange={(v) => setEmailAccountId(v === "none" ? null : v)}>
+                  <SelectTrigger className="w-full sm:w-96"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No email steps</SelectItem>
+                    {p.emailAccounts.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.email_address ?? m.display_name ?? m.unipile_account_id}
+                        {m.status !== "running" ? ` (${m.status})` : m.is_paused ? " (paused)" : ` · ${m.daily_email_limit}/day`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
           </div>
         )}
 
@@ -296,7 +330,7 @@ export function CampaignBuilder(p: Props) {
         )}
 
         {step === 4 && (
-          <SequenceBuilder steps={steps} onChange={setSteps} templates={p.templates} customFields={p.customFields} issues={issues} locked={locked} sample={firstSample} />
+          <SequenceBuilder steps={steps} onChange={setSteps} templates={p.templates} customFields={p.customFields} issues={issues} locked={locked} sample={firstSample} emailSender={mailbox?.email_address ?? null} />
         )}
 
         {step === 5 && (
@@ -317,6 +351,13 @@ export function CampaignBuilder(p: Props) {
                 </div>
               ))}
             </div>
+            {(hasEmailStep || mailbox) && (
+              <div className="flex items-center gap-3 rounded-xl border px-4 py-2.5">
+                <AtSign className="size-4 text-muted-foreground" />
+                <span className="flex-1 text-sm">{mailbox ? <>Emails from <span className="font-medium">{mailbox.email_address ?? mailbox.display_name}</span></> : <span className="text-destructive">No email sender selected</span>}</span>
+                {mailbox && <AccountStatusBadge status={mailbox.status} paused={mailbox.is_paused} />}
+              </div>
+            )}
             <div className="rounded-xl border">
               <p className="border-b px-4 py-2.5 text-sm font-medium">Sequence</p>
               <ol className="divide-y">
@@ -324,7 +365,7 @@ export function CampaignBuilder(p: Props) {
                   <li key={i} className="flex gap-3 px-4 py-2.5 text-sm">
                     <span className="w-5 text-muted-foreground tabular-nums">{i + 1}.</span>
                     <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}</span>
-                    <span className="flex-1 truncate text-muted-foreground">{i > 0 ? `after ${Math.round(s.delay_minutes / 60)}h · ` : ""}{s.body.replace(/\s+/g, " ").slice(0, 90) || "(no note)"}</span>
+                    <span className="flex-1 truncate text-muted-foreground">{i > 0 ? `after ${Math.round(s.delay_minutes / 60)}h · ` : ""}{s.action === "email" && s.subject ? `${s.subject} · ` : ""}{s.body.replace(/\s+/g, " ").slice(0, 90) || "(no note)"}</span>
                   </li>
                 ))}
               </ol>

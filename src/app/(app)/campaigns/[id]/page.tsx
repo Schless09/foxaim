@@ -100,7 +100,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
                       <li key={l.id} className="flex gap-3 px-5 py-2.5 text-sm">
                         <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${l.outcome === "failure" ? "bg-destructive" : l.outcome === "unknown" ? "bg-warning" : "bg-success"}`} />
                         <div className="min-w-0 flex-1">
-                          <p><span className="font-medium">{STEP_LABEL[l.action as keyof typeof STEP_LABEL] ?? l.action}</span> to {[p?.first_name, p?.last_name].filter(Boolean).join(" ") || "prospect"} <span className="text-muted-foreground">via {acc?.display_name ?? "account"} · {l.outcome}</span></p>
+                          <p><span className="font-medium">{STEP_LABEL[l.action as keyof typeof STEP_LABEL] ?? l.action}</span> to {[p?.first_name, p?.last_name].filter(Boolean).join(" ") || "prospect"} <span className="text-muted-foreground">via {l.action === "email" ? "email" : acc?.display_name ?? "account"} · {l.outcome}</span></p>
                           {l.message && <p className="truncate text-xs text-muted-foreground">{l.message}</p>}
                           {l.outcome === "failure" && <p className="truncate text-xs text-destructive">{String((l.detail as { error?: string })?.error ?? "")}</p>}
                         </div>
@@ -120,6 +120,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
                   <p className="text-xs text-muted-foreground">
                     {i === 0 ? "Immediately" : `${Math.floor(s.delay_minutes / 1440)}d ${Math.floor((s.delay_minutes % 1440) / 60)}h later`} · {rows.filter((r) => r.current_step === i && ["pending", "in_progress", "waiting_connection"].includes(r.status)).length} at this step
                   </p>
+                  {s.action === "email" && s.subject && <p className="mt-1 truncate text-xs">Subject: {s.subject}</p>}
                   {s.body && <p className="mt-1 line-clamp-2 font-mono text-[11px] text-muted-foreground">{s.body}</p>}
                 </li>
               ))}

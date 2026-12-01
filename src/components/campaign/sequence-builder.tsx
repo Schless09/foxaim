@@ -1,32 +1,35 @@
 "use client";
-import { ArrowDown, ArrowUp, Clock, Eye, FileText, Mail, MessageSquare, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Mail, MessageSquare, Plus, Trash2, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SpintaxEditor } from "@/components/spintax-editor";
 import { Field } from "@/components/forms";
-import { STEP_LABEL, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { EMAIL_SUBJECT_MAX, STEP_LABEL, WAITS_FOR_CONNECTION, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
 
-const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail };
+const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign };
 const HELP: Record<StepAction, string> = {
   connection_request: "Sends an invitation. The note is optional (max 300 characters; 200 on free LinkedIn accounts).",
   message: "Sent once the prospect is a 1st-degree connection. The delay counts from when they accept.",
   profile_visit: "Views the prospect's profile so they get a visit notification.",
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
+  email: "Sent from your connected mailbox. After a connection request, it waits for acceptance: set the wait to 0 to email as soon as they connect. Prospects without an email address skip this step.",
 };
 
-export function SequenceBuilder({ steps, onChange, templates, customFields, issues, locked, sample }: { steps: StepInput[]; onChange: (s: StepInput[]) => void; templates: Template[]; customFields: string[]; issues: SequenceIssue[]; locked: boolean; sample?: ProspectVariables }) {
+export function SequenceBuilder({ steps, onChange, templates, customFields, issues, locked, sample, emailSender }: { steps: StepInput[]; onChange: (s: StepInput[]) => void; templates: Template[]; customFields: string[]; issues: SequenceIssue[]; locked: boolean; sample?: ProspectVariables; emailSender?: string | null }) {
   const update = (i: number, patch: Partial<StepInput>) => onChange(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const move = (i: number, dir: -1 | 1) => {
     const next = [...steps];
     [next[i], next[i + dir]] = [next[i + dir], next[i]];
     onChange(next);
   };
-  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: steps.length ? 60 * 24 * 2 : 0, body: "", subject: null, template_id: null }]);
   const hasInvite = steps.some((s) => s.action === "connection_request");
+  // An email right after the invitation defaults to "as soon as they accept".
+  const defaultDelay = (action: StepAction) => (!steps.length ? 0 : action === "email" && steps[steps.length - 1].action === "connection_request" ? 0 : 60 * 24 * 2);
+  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: null, template_id: null }]);
 
   return (
     <div className="space-y-0">
@@ -45,7 +48,7 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
                 Wait
                 <Input type="number" min={0} max={365} value={days} onChange={(e) => update(i, { delay_minutes: Math.max(0, Number(e.target.value)) * 1440 + hours * 60 })} className="h-7 w-16" aria-label="Days" /> days
                 <Input type="number" min={0} max={23} value={hours} onChange={(e) => update(i, { delay_minutes: days * 1440 + Math.min(23, Math.max(0, Number(e.target.value))) * 60 })} className="h-7 w-16" aria-label="Hours" /> hours
-                {s.action === "message" && hasInvite && <span>after the connection is accepted</span>}
+                {WAITS_FOR_CONNECTION.includes(s.action) && hasInvite && <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span>}
               </div>
             )}
             <div className={cn("relative rounded-xl border bg-card", stepIssues.some((x) => x.level === "error") && "border-destructive/50")}>
@@ -82,7 +85,12 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
               </div>
               <div className="space-y-3 p-4">
                 <p className="text-xs text-muted-foreground">{HELP[s.action]}</p>
-                {s.action === "inmail" && <Field label="Subject"><Input value={s.subject ?? ""} onChange={(e) => update(i, { subject: e.target.value })} /></Field>}
+                {s.action === "email" && <p className="text-xs">From: <span className="font-medium">{emailSender ?? "choose a mailbox in the Senders step"}</span> · To: the prospect&apos;s email address</p>}
+                {(s.action === "inmail" || s.action === "email") && (
+                  <Field label="Subject" hint={s.action === "email" ? "Supports {{variables}} and spintax." : undefined}>
+                    <Input value={s.subject ?? ""} maxLength={s.action === "email" ? EMAIL_SUBJECT_MAX : undefined} onChange={(e) => update(i, { subject: e.target.value })} placeholder={s.action === "email" ? "Great to connect, {{first_name}}" : undefined} />
+                  </Field>
+                )}
                 {s.action !== "profile_visit" && (
                   <SpintaxEditor
                     value={s.body}
@@ -111,7 +119,7 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
                 return <DropdownMenuItem key={a} disabled={a === "connection_request" && hasInvite} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
               })}
               <DropdownMenuSeparator />
-              <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them.</p>
+              <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them. Email steps need a connected mailbox.</p>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

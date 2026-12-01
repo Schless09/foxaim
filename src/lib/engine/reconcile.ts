@@ -64,7 +64,10 @@ export async function reconcileUnknownJobs(limit = 10) {
       out.requeued++;
     } else if (checks >= MAX_RECONCILE_CHECKS) {
       await admin.from("sending_jobs").update({ status: "dead", last_error: "Outcome could not be verified", completed_at: new Date().toISOString(), result: { ...(job.result ?? {}), reconcile_checks: checks } }).eq("id", job.id);
-      await notifyWorkspace(job.workspace_id, { kind: "campaign_error", title: "An action could not be verified", body: "We couldn't confirm whether a LinkedIn action was delivered, so it will not be retried automatically.", link: job.campaign_id ? `/campaigns/${job.campaign_id}` : "/accounts" }, "manager");
+      const what = job.action === "email" ? "an email was sent" : "a LinkedIn action was delivered";
+      await notifyWorkspace(job.workspace_id, { kind: "campaign_error", title: "An action could not be verified", body: `We couldn't confirm whether ${what}, so it will not be retried automatically.`, link: job.campaign_id ? `/campaigns/${job.campaign_id}` : "/accounts" }, "manager");
+      // An unverifiable email must not stall the rest of the sequence.
+      if (job.action === "email" && job.campaign_prospect_id) await advanceCampaignProspect({ job }, {});
       out.dead++;
     } else {
       await admin.from("sending_jobs").update({ result: { ...(job.result ?? {}), reconcile_checks: checks } }).eq("id", job.id);
@@ -83,6 +86,9 @@ async function check(job: SendingJob, account: LinkedInAccount): Promise<Verdict
   switch (job.action) {
     case "profile_visit":
       return { happened: true }; // harmless; never repeat a visit
+    case "email":
+      // No reliable way to look the email up in the sent folder: never resend blindly.
+      return { happened: "unknown" };
     case "connection_request": {
       const ident = job.target_provider_id;
       if (!ident) return { happened: false }; // failed before resolving the profile

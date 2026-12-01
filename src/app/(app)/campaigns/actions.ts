@@ -9,6 +9,7 @@ import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
 import { validateSequence } from "@/lib/campaigns/sequence";
 import type { Campaign } from "@/lib/db/types";
+import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
 
 async function loadCampaign(id: string) {
   const ctx = await requireWorkspace("manager");
@@ -122,9 +123,32 @@ export const setSenderPaused = action(z.object({ id: z.string().uuid(), accountI
   return { ok: true };
 });
 
+/**
+ * The mailbox that sends this campaign's email steps. Switching moves pending
+ * emails to the new mailbox; clearing it puts them on hold.
+ */
+export const setCampaignEmailAccount = action(z.object({ id: z.string().uuid(), emailAccountId: z.string().uuid().nullable() }), async ({ id, emailAccountId }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (emailAccountId) {
+    const { data: mailbox } = await supabase.from("email_accounts").select("id").eq("id", emailAccountId).eq("workspace_id", workspace.id).is("deleted_at", null).maybeSingle();
+    if (!mailbox) throw new UserFacingError("That email account is not available in this workspace");
+  }
+  if ((campaign.email_account_id ?? null) === emailAccountId) return { ok: true };
+  check(await supabase.from("campaigns").update({ email_account_id: emailAccountId }).eq("id", id).eq("workspace_id", workspace.id));
+  if (emailAccountId) {
+    await createAdminClient().from("sending_jobs").update({ email_account_id: emailAccountId }).eq("campaign_id", id).eq("action", "email").eq("status", "scheduled");
+    await resumeEmailHeldProspects(id);
+  } else {
+    await holdEmailJobs(workspace.id, null, id);
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.email_account_updated", entityType: "campaign", entityId: id, metadata: { from: campaign.email_account_id, to: emailAccountId } });
+  refresh(id);
+  return { ok: true };
+});
+
 const stepSchema = z.object({
   id: z.string().uuid().optional(),
-  action: z.enum(["connection_request", "message", "profile_visit", "inmail"]),
+  action: z.enum(["connection_request", "message", "profile_visit", "inmail", "email"]),
   delay_minutes: z.number().int().min(0).max(525600),
   body: z.string().max(8000),
   subject: z.string().max(200).nullable().optional(),
@@ -196,7 +220,7 @@ export const launchCampaign = action(z.object({ id: z.string().uuid() }), async 
   const { supabase, campaign, workspace, user } = await loadCampaign(id);
   if (!["draft", "paused"].includes(campaign.status)) throw new UserFacingError("Only draft or paused campaigns can be launched");
   const { data: steps } = await supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position");
-  const errors = validateSequence((steps ?? []) as never, { anySenderCanInmail: true }).filter((i) => i.level === "error");
+  const errors = validateSequence((steps ?? []) as never, { anySenderCanInmail: true, hasEmailAccount: Boolean(campaign.email_account_id) }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(`Fix the sequence first: ${errors[0].message}`);
   const senders = await eligibleSenders(campaign);
   if (!senders.some((s) => s.eligible)) throw new UserFacingError("Select at least one connected, unpaused LinkedIn account as a sender");

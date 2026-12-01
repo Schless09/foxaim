@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
-import { Archive, ArchiveRestore, ArrowLeft, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -316,6 +316,8 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
                             <p className="text-xs text-muted-foreground">{fullName} accepted the invitation from {String(it.event.detail.account_name ?? account?.display_name ?? "your account")} · {format(new Date(it.at), "p")}</p>
                           </div>
                         </div>
+                      ) : it.event.kind.startsWith("email_") ? (
+                        <EmailEvent kind={it.event.kind} detail={it.event.detail} at={it.at} />
                       ) : null
                     ) : (
                       <MessageBubble m={it.message} />
@@ -463,6 +465,27 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     <div className="flex items-center justify-between gap-3">
       <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-right">{children}</dd>
+    </div>
+  );
+}
+
+/** Campaign email activity shown inline in the LinkedIn conversation timeline. */
+function EmailEvent({ kind, detail, at }: { kind: string; detail: Record<string, unknown>; at: string }) {
+  const str = (k: string) => (typeof detail[k] === "string" ? (detail[k] as string) : null);
+  const title = kind === "email_sent" ? (detail.simulated ? "EMAIL SIMULATED" : "EMAIL SENT") : kind === "email_received" ? "EMAIL REPLY" : "EMAIL BOUNCED";
+  const line =
+    kind === "email_sent" ? `To ${str("to") ?? "prospect"}${str("from") ? ` from ${str("from")}` : ""}`
+    : kind === "email_received" ? `From ${str("from") ?? "prospect"}${str("mailbox") ? ` to ${str("mailbox")}` : ""}`
+    : `To ${str("to") ?? "prospect"}${str("reason") ? ` · ${str("reason")}` : ""}`;
+  return (
+    <div className={`mx-auto my-3 flex max-w-md items-start gap-3 rounded-xl border px-4 py-3 ${kind === "email_bounced" ? "border-destructive/30 bg-destructive/5" : "bg-muted/40"}`}>
+      <div className="grid size-8 shrink-0 place-items-center rounded-full bg-background ring-1 ring-border"><AtSign className="size-4" /></div>
+      <div className="min-w-0 text-sm">
+        <p className="text-xs font-semibold tracking-wide">{title}</p>
+        {str("subject") && <p className="truncate font-medium">{str("subject")}</p>}
+        {str("snippet") && <p className="line-clamp-2 text-xs text-muted-foreground">{str("snippet")}</p>}
+        <p className="text-xs text-muted-foreground">{line} · {format(new Date(at), "p")}</p>
+      </div>
     </div>
   );
 }

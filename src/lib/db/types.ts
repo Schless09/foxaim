@@ -66,8 +66,33 @@ export type DailyUsage = {
   total_actions: number;
 };
 
+export type EmailAccount = {
+  id: string;
+  workspace_id: string;
+  unipile_account_id: string;
+  provider: string;
+  email_address: string | null;
+  display_name: string | null;
+  status: AccountStatus;
+  status_reason: string | null;
+  status_changed_at: string | null;
+  is_paused: boolean;
+  paused_reason: string | null;
+  daily_email_limit: number;
+  min_interval_seconds: number;
+  max_interval_seconds: number;
+  timezone: string;
+  next_action_at: string | null;
+  last_action_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  created_at: string;
+  deleted_at: string | null;
+};
+
 export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
-export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail";
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email";
 
 export type Campaign = {
   id: string;
@@ -85,6 +110,8 @@ export type Campaign = {
   stop_on_reply: boolean;
   missing_variable_policy: "skip" | "fallback";
   variable_fallbacks: Record<string, string>;
+  /** Mailbox that sends this campaign's email steps (null = no email steps possible). */
+  email_account_id: string | null;
   launched_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -141,7 +168,7 @@ export type Prospect = {
   created_at: string;
 };
 
-export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message";
+export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message" | "email";
 export type JobStatus = "scheduled" | "executing" | "succeeded" | "failed" | "unknown" | "cancelled" | "dead";
 
 export type SendingJob = {
@@ -157,6 +184,8 @@ export type SendingJob = {
   prospect_id: string | null;
   conversation_id: string | null;
   target_provider_id: string | null;
+  email_account_id: string | null;
+  target_email: string | null;
   template_body: string | null;
   rendered_subject: string | null;
   rendered_message: string | null;
