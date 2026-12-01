@@ -157,6 +157,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     // Retrying the same request changes nothing.
     const again = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people }), params(CAMP))).json();
     expect(again.summary).toMatchObject({ created: 0, added_to_campaign: 0, already_in_campaign: 3 });
+    expect(db.tables.audit_logs).toHaveLength(1);
   });
 
   it("queues prospects in draft campaigns and says so", async () => {

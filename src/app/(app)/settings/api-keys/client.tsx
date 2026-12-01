@@ -174,6 +174,10 @@ function CreateKeyDialog({ baseUrl }: { baseUrl: string }) {
     setSecret(null);
   };
 
+  // Clear the form (and the secret) after the close animation, so the dialog
+  // doesn't flash back to the empty form while it fades out.
+  const closeLater = () => setTimeout(reset, 250);
+
   const toggle = (s: ApiKeyScope, on: boolean) => setScopes((cur) => (on ? [...new Set([...cur, s])] : cur.filter((x) => x !== s)));
 
   return (
@@ -183,7 +187,7 @@ function CreateKeyDialog({ baseUrl }: { baseUrl: string }) {
         // Closing after a key was shown: refresh so it appears in the list.
         if (!o && secret) router.refresh();
         setOpen(o);
-        if (!o) reset();
+        if (!o) closeLater();
       }}
     >
       <DialogTrigger asChild>
@@ -224,7 +228,7 @@ function CreateKeyDialog({ baseUrl }: { baseUrl: string }) {
               </div>
             </div>
             <DialogFooter>
-              <Button onClick={() => { router.refresh(); setOpen(false); reset(); }}>Done</Button>
+              <Button onClick={() => { router.refresh(); setOpen(false); closeLater(); }}>Done</Button>
             </DialogFooter>
           </>
         ) : (

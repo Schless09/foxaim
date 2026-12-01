@@ -280,7 +280,8 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     missing_variables: missing.length,
   };
 
-  if (!input.dry_run && plan.valid.length) {
+  // Audit real changes only: a retry that adds nothing is not logged.
+  if (!input.dry_run && (result.created > 0 || result.addedToCampaign > 0)) {
     await audit({
       workspaceId: ctx.workspaceId,
       actorId: ctx.userId,
