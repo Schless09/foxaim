@@ -1,0 +1,103 @@
+"use client";
+import { useRouter } from "next/navigation";
+import { useMemo, useState, useTransition } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ProspectStatusBadge } from "@/components/status";
+import { PersonAvatar } from "@/components/person-avatar";
+import type { CpStatus } from "@/lib/db/types";
+import { assignProspects, removeCampaignProspects } from "../actions";
+
+type Row = { id: string; status: string; connection: string; assigned: string | null; step: number; error: string | null; prospect: { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; avatar_url: string | null } };
+
+export function CampaignProspects({ campaignId, rows, senders, canManage }: { campaignId: string; rows: Row[]; senders: { id: string; name: string }[]; canManage: boolean }) {
+  const router = useRouter();
+  const [status, setStatus] = useState("all");
+  const [sender, setSender] = useState("all");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [pending, start] = useTransition();
+  const visible = useMemo(() => rows.filter((r) => (status === "all" || r.status === status) && (sender === "all" || (sender === "none" ? !r.assigned : r.assigned === sender))), [rows, status, sender]);
+  const shown = visible.slice(0, 500);
+  const senderName = (id: string | null) => senders.find((s) => s.id === id)?.name ?? (id ? "Removed sender" : "Unassigned");
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={status} onValueChange={setStatus}>
+          <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All statuses</SelectItem>
+            {["unassigned", "pending", "in_progress", "waiting_connection", "replied", "completed", "skipped", "failed", "paused"].map((s) => <SelectItem key={s} value={s}>{s.replace("_", " ")}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={sender} onValueChange={setSender}>
+          <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All senders</SelectItem>
+            <SelectItem value="none">Unassigned</SelectItem>
+            {senders.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <span className="text-sm text-muted-foreground">{visible.length.toLocaleString()} prospects</span>
+        {canManage && selected.size > 0 && (
+          <div className="ml-auto flex items-center gap-2">
+            <span className="text-sm">{selected.size} selected</span>
+            <Select onValueChange={(acc) => start(async () => {
+              const r = await assignProspects({ id: campaignId, campaignProspectIds: [...selected], accountId: acc === "none" ? null : acc });
+              if (r.ok) toast.success(`${r.data.updated} reassigned${r.data.skipped ? ` · ${r.data.skipped} skipped (already contacted)` : ""}`); else toast.error(r.error);
+              setSelected(new Set());
+              router.refresh();
+            })}>
+              <SelectTrigger size="sm" className="w-44"><SelectValue placeholder="Assign to…" /></SelectTrigger>
+              <SelectContent>
+                {senders.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+                <SelectItem value="none">Unassign</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button variant="ghost" size="sm" className="text-destructive" disabled={pending} onClick={() => start(async () => {
+              const r = await removeCampaignProspects({ id: campaignId, campaignProspectIds: [...selected] });
+              if (r.ok) toast.success("Removed from campaign"); else toast.error(r.error);
+              setSelected(new Set());
+              router.refresh();
+            })}>Remove</Button>
+          </div>
+        )}
+      </div>
+      <div className="overflow-x-auto rounded-xl border bg-card">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {canManage && <TableHead className="w-10"><Checkbox checked={shown.length > 0 && shown.every((r) => selected.has(r.id))} onCheckedChange={(v) => setSelected(v ? new Set(shown.map((r) => r.id)) : new Set())} aria-label="Select all" /></TableHead>}
+              <TableHead>Prospect</TableHead><TableHead>Status</TableHead><TableHead>Sender</TableHead><TableHead>Step</TableHead><TableHead>Note</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {shown.map((r) => {
+              const name = [r.prospect.first_name, r.prospect.last_name].filter(Boolean).join(" ") || "Unknown";
+              return (
+                <TableRow key={r.id}>
+                  {canManage && <TableCell><Checkbox checked={selected.has(r.id)} onCheckedChange={() => setSelected((s) => { const n = new Set(s); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })} /></TableCell>}
+                  <TableCell>
+                    <div className="flex items-center gap-2.5">
+                      <PersonAvatar name={name} src={r.prospect.avatar_url} className="size-7" />
+                      <div className="min-w-0"><p className="truncate font-medium">{name}</p><p className="max-w-56 truncate text-xs text-muted-foreground">{[r.prospect.job_title, r.prospect.company].filter(Boolean).join(" · ")}</p></div>
+                    </div>
+                  </TableCell>
+                  <TableCell><ProspectStatusBadge status={r.status as CpStatus} /></TableCell>
+                  <TableCell className="text-muted-foreground">{senderName(r.assigned)}</TableCell>
+                  <TableCell className="tabular-nums text-muted-foreground">{r.step + 1}</TableCell>
+                  <TableCell className="max-w-64 truncate text-xs text-muted-foreground" title={r.error ?? ""}>{r.error ?? ""}</TableCell>
+                </TableRow>
+              );
+            })}
+            {shown.length === 0 && <TableRow><TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">No prospects match.</TableCell></TableRow>}
+          </TableBody>
+        </Table>
+      </div>
+      {visible.length > shown.length && <p className="text-xs text-muted-foreground">Showing first 500. Use filters to narrow down.</p>}
+    </div>
+  );
+}

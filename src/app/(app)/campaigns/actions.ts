@@ -1,0 +1,269 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { action, check, UserFacingError } from "@/lib/actions";
+import { requireWorkspace } from "@/lib/auth/context";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { audit, recordActivity } from "@/lib/audit";
+import { isValidTimeZone } from "@/lib/engine/window";
+import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
+import { validateSequence } from "@/lib/campaigns/sequence";
+import type { Campaign } from "@/lib/db/types";
+
+async function loadCampaign(id: string) {
+  const ctx = await requireWorkspace("manager");
+  const { data } = await ctx.supabase.from("campaigns").select("*").eq("id", id).eq("workspace_id", ctx.workspace.id).is("deleted_at", null).maybeSingle();
+  if (!data) throw new UserFacingError("Campaign not found");
+  return { ...ctx, campaign: data as Campaign };
+}
+
+const refresh = (id?: string) => {
+  revalidatePath("/campaigns");
+  if (id) revalidatePath(`/campaigns/${id}`, "layout");
+};
+
+export const createCampaign = action(z.object({ name: z.string().trim().min(1, "Give your campaign a name").max(120) }), async ({ name }) => {
+  const { supabase, workspace, user } = await requireWorkspace("manager");
+  const { data: ws } = await supabase.from("workspace_settings").select("default_timezone").eq("workspace_id", workspace.id).single();
+  const data = check(
+    await supabase.from("campaigns").insert({ workspace_id: workspace.id, name, created_by: user.id, timezone: ws?.default_timezone ?? "UTC" }).select("id").single(),
+  ) as { id: string };
+  await supabase.from("campaign_steps").insert([
+    { workspace_id: workspace.id, campaign_id: data.id, position: 0, action: "connection_request", delay_minutes: 0, body: "{SPIN}Hi|Hey{ENDSPIN} {{first_name}}, I came across your profile and would love to connect." },
+    { workspace_id: workspace.id, campaign_id: data.id, position: 1, action: "message", delay_minutes: 60 * 24, body: "Thanks for connecting, {{first_name}}!" },
+  ]);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.created", entityType: "campaign", entityId: data.id });
+  refresh();
+  return data;
+});
+
+const time = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/);
+export const saveCampaignDetails = action(
+  z
+    .object({
+      id: z.string().uuid(),
+      name: z.string().trim().min(1).max(120),
+      description: z.string().max(1000).nullable().optional(),
+      start_at: z.string().datetime({ offset: true }).nullable(),
+      end_at: z.string().datetime({ offset: true }).nullable(),
+      timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
+      working_days: z.array(z.number().int().min(1).max(7)).min(1, "Pick at least one day"),
+      window_start: time,
+      window_end: time,
+      assignment_mode: z.enum(["round_robin", "manual"]),
+      stop_on_reply: z.boolean(),
+      missing_variable_policy: z.enum(["skip", "fallback"]),
+      variable_fallbacks: z.record(z.string().regex(/^[a-z0-9_]{1,64}$/), z.string().max(200)),
+    })
+    .refine((v) => !v.start_at || !v.end_at || v.end_at > v.start_at, { message: "End date must be after start date", path: ["end_at"] })
+    .refine((v) => v.window_end > v.window_start, { message: "End time must be after start time", path: ["window_end"] }),
+  async ({ id, ...rest }) => {
+    const { supabase, campaign } = await loadCampaign(id);
+    if (campaign.status === "archived" || campaign.status === "completed") throw new UserFacingError("This campaign can no longer be edited");
+    check(await supabase.from("campaigns").update(rest).eq("id", id).eq("workspace_id", campaign.workspace_id));
+    refresh(id);
+    return { ok: true };
+  },
+);
+
+/** Explicit sender selection: only these accounts can ever send for this campaign. */
+export const setCampaignSenders = action(z.object({ id: z.string().uuid(), accountIds: z.array(z.string().uuid()).max(50) }), async ({ id, accountIds }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (accountIds.length) {
+    const { data: valid } = await supabase.from("linkedin_accounts").select("id").eq("workspace_id", workspace.id).is("deleted_at", null).in("id", accountIds);
+    if ((valid ?? []).length !== accountIds.length) throw new UserFacingError("One or more accounts are not available in this workspace");
+  }
+  const { data: current } = await supabase.from("campaign_senders").select("account_id").eq("campaign_id", id);
+  const currentIds = new Set((current ?? []).map((c) => c.account_id as string));
+  const toAdd = accountIds.filter((a) => !currentIds.has(a));
+  const toRemove = [...currentIds].filter((a) => !accountIds.includes(a));
+  if (toAdd.length) check(await supabase.from("campaign_senders").insert(toAdd.map((account_id) => ({ workspace_id: workspace.id, campaign_id: id, account_id }))));
+  for (const accountId of toRemove) await removeSenderInternal(campaign, accountId, false);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.senders_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove } });
+  refresh(id);
+  return { ok: true };
+});
+
+async function removeSenderInternal(campaign: Campaign, accountId: string, reassign: boolean) {
+  const admin = createAdminClient();
+  await admin.rpc("engine_cancel_jobs", { p_account_id: accountId, p_campaign_id: campaign.id, p_reason: "sender_removed" });
+  // Never-contacted prospects: unassign (if user chose to redistribute) or pause.
+  await admin
+    .from("campaign_prospects")
+    .update(reassign ? { assigned_account_id: null, status: "unassigned", next_action_at: null } : { status: "paused", last_error: "Sender removed from campaign", next_action_at: null })
+    .eq("campaign_id", campaign.id)
+    .eq("assigned_account_id", accountId)
+    .eq("current_step", 0)
+    .in("status", ["pending", "in_progress", "unassigned"]);
+  // Already-contacted prospects stay with their account (the relationship lives there) but pause.
+  await admin
+    .from("campaign_prospects")
+    .update({ status: "paused", last_error: "Sender removed from campaign", next_action_at: null })
+    .eq("campaign_id", campaign.id)
+    .eq("assigned_account_id", accountId)
+    .gt("current_step", 0)
+    .in("status", ["pending", "in_progress", "waiting_connection"]);
+  await admin.from("campaign_senders").delete().eq("campaign_id", campaign.id).eq("account_id", accountId);
+}
+
+export const removeSender = action(z.object({ id: z.string().uuid(), accountId: z.string().uuid(), reassign: z.boolean() }), async ({ id, accountId, reassign }) => {
+  const { campaign, workspace, user } = await loadCampaign(id);
+  await removeSenderInternal(campaign, accountId, reassign);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.sender_removed", entityType: "campaign", entityId: id, metadata: { accountId, reassign } });
+  refresh(id);
+  return { ok: true };
+});
+
+export const setSenderPaused = action(z.object({ id: z.string().uuid(), accountId: z.string().uuid(), paused: z.boolean() }), async ({ id, accountId, paused }) => {
+  const { supabase, campaign } = await loadCampaign(id);
+  check(await supabase.from("campaign_senders").update({ is_paused: paused }).eq("campaign_id", id).eq("account_id", accountId).eq("workspace_id", campaign.workspace_id));
+  if (paused) await createAdminClient().rpc("engine_cancel_jobs", { p_account_id: accountId, p_campaign_id: id, p_reason: "sender_paused" });
+  refresh(id);
+  return { ok: true };
+});
+
+const stepSchema = z.object({
+  id: z.string().uuid().optional(),
+  action: z.enum(["connection_request", "message", "profile_visit", "inmail"]),
+  delay_minutes: z.number().int().min(0).max(525600),
+  body: z.string().max(8000),
+  subject: z.string().max(200).nullable().optional(),
+  template_id: z.string().uuid().nullable().optional(),
+});
+
+export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(12) }), async ({ id, steps }) => {
+  const { supabase, campaign, workspace } = await loadCampaign(id);
+  const errors = validateSequence(steps, { anySenderCanInmail: true }).filter((i) => i.level === "error");
+  if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
+  const { data: existing } = await supabase.from("campaign_steps").select("id, action, position").eq("campaign_id", id).order("position");
+  const structural =
+    (existing ?? []).length !== steps.length || (existing ?? []).some((s, i) => s.action !== steps[i]?.action || s.id !== steps[i]?.id);
+
+  if (campaign.status !== "draft" && structural) {
+    const { count } = await supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).gt("current_step", 0);
+    if ((count ?? 0) > 0) throw new UserFacingError("Prospects are already progressing through this sequence. You can edit messages and delays, but not add, remove or reorder steps.");
+  }
+
+  const keepIds = steps.map((s) => s.id).filter(Boolean) as string[];
+  const toDelete = (existing ?? []).filter((s) => !keepIds.includes(s.id as string)).map((s) => s.id as string);
+  if (toDelete.length) check(await supabase.from("campaign_steps").delete().in("id", toDelete));
+  // positions are a deferrable unique constraint; shift existing out of the way first
+  for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
+  for (const [i, s] of steps.entries()) {
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i };
+    if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
+    else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
+  }
+  refresh(id);
+  return { ok: true };
+});
+
+export const assignProspects = action(
+  z.object({ id: z.string().uuid(), campaignProspectIds: z.array(z.string().uuid()).min(1).max(1000), accountId: z.string().uuid().nullable() }),
+  async ({ id, campaignProspectIds, accountId }) => {
+    const { supabase, campaign } = await loadCampaign(id);
+    if (accountId) {
+      const { data: sender } = await supabase.from("campaign_senders").select("id").eq("campaign_id", id).eq("account_id", accountId).maybeSingle();
+      if (!sender) throw new UserFacingError("That account is not a sender for this campaign");
+    }
+    // Only never-contacted prospects can move between accounts.
+    const data = check(
+      await supabase
+        .from("campaign_prospects")
+        .update(accountId ? { assigned_account_id: accountId, status: "pending", next_action_at: new Date().toISOString(), last_error: null } : { assigned_account_id: null, status: "unassigned", next_action_at: null })
+        .eq("campaign_id", id)
+        .eq("workspace_id", campaign.workspace_id)
+        .eq("current_step", 0)
+        .in("status", ["pending", "unassigned", "paused", "in_progress"])
+        .in("id", campaignProspectIds)
+        .select("id"),
+    ) as { id: string }[];
+    if (accountId) await createAdminClient().from("sending_jobs").update({ status: "cancelled", last_error: "reassigned", completed_at: new Date().toISOString() }).in("campaign_prospect_id", campaignProspectIds).eq("status", "scheduled");
+    refresh(id);
+    return { updated: data?.length ?? 0, skipped: campaignProspectIds.length - (data?.length ?? 0) };
+  },
+);
+
+export const removeCampaignProspects = action(z.object({ id: z.string().uuid(), campaignProspectIds: z.array(z.string().uuid()).min(1).max(1000) }), async ({ id, campaignProspectIds }) => {
+  const { supabase, campaign } = await loadCampaign(id);
+  await createAdminClient().from("sending_jobs").update({ status: "cancelled", last_error: "removed", completed_at: new Date().toISOString() }).in("campaign_prospect_id", campaignProspectIds).eq("status", "scheduled");
+  check(await supabase.from("campaign_prospects").delete().eq("campaign_id", id).eq("workspace_id", campaign.workspace_id).in("id", campaignProspectIds));
+  refresh(id);
+  return { ok: true };
+});
+
+export const launchCampaign = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (!["draft", "paused"].includes(campaign.status)) throw new UserFacingError("Only draft or paused campaigns can be launched");
+  const { data: steps } = await supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position");
+  const errors = validateSequence((steps ?? []) as never, { anySenderCanInmail: true }).filter((i) => i.level === "error");
+  if (errors.length) throw new UserFacingError(`Fix the sequence first: ${errors[0].message}`);
+  const senders = await eligibleSenders(campaign);
+  if (!senders.some((s) => s.eligible)) throw new UserFacingError("Select at least one connected, unpaused LinkedIn account as a sender");
+  const { count } = await supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id);
+  if (!count) throw new UserFacingError("Add prospects before launching");
+
+  const startAt = campaign.start_at && Date.parse(campaign.start_at) > Date.now() ? campaign.start_at : new Date().toISOString();
+  check(await supabase.from("campaigns").update({ status: "active", launched_at: campaign.launched_at ?? new Date().toISOString() }).eq("id", id));
+  const admin = createAdminClient();
+  // Assigned-but-never-scheduled prospects become due at the start time; paused ones resume.
+  await admin.from("campaign_prospects").update({ next_action_at: startAt }).eq("campaign_id", id).in("status", ["pending", "in_progress"]).is("next_action_at", null).not("assigned_account_id", "is", null);
+  await admin.from("campaign_prospects").update({ status: "pending", next_action_at: startAt, last_error: null }).eq("campaign_id", id).eq("status", "paused").neq("last_error", "Sender removed from campaign");
+  await assignUnassigned(campaign);
+
+  const resumed = campaign.status === "paused";
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: resumed ? "campaign.resumed" : "campaign.launched", entityType: "campaign", entityId: id });
+  await recordActivity({ workspaceId: workspace.id, kind: "campaign_started", title: `Campaign “${campaign.name}” ${resumed ? "resumed" : "launched"}`, campaignId: id });
+  refresh(id);
+  return { ok: true };
+});
+
+export const pauseCampaign = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (campaign.status !== "active") throw new UserFacingError("Campaign is not active");
+  check(await supabase.from("campaigns").update({ status: "paused" }).eq("id", id));
+  await createAdminClient().rpc("engine_cancel_jobs", { p_account_id: null, p_campaign_id: id, p_reason: "campaign_paused" });
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.paused", entityType: "campaign", entityId: id });
+  await recordActivity({ workspaceId: workspace.id, kind: "campaign_paused", title: `Campaign “${campaign.name}” paused`, campaignId: id });
+  refresh(id);
+  return { ok: true };
+});
+
+export const archiveCampaign = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (campaign.status === "draft") {
+    check(await supabase.from("campaigns").update({ deleted_at: new Date().toISOString() }).eq("id", id));
+  } else {
+    check(await supabase.from("campaigns").update({ status: "archived" }).eq("id", id));
+    await createAdminClient().rpc("engine_cancel_jobs", { p_account_id: null, p_campaign_id: id, p_reason: "campaign_archived" });
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: campaign.status === "draft" ? "campaign.deleted" : "campaign.archived", entityType: "campaign", entityId: id });
+  refresh(id);
+  return { ok: true };
+});
+
+/** Adds existing workspace prospects (all, or by tag) to a campaign. */
+export const addExistingProspects = action(z.object({ id: z.string().uuid(), tagId: z.string().uuid().nullable() }), async ({ id, tagId }) => {
+  const { supabase, campaign, workspace } = await loadCampaign(id);
+  if (["completed", "archived"].includes(campaign.status)) throw new UserFacingError("Campaign is closed");
+  let ids: string[];
+  if (tagId) {
+    const { data } = await supabase.from("prospect_tags").select("prospect_id").eq("workspace_id", workspace.id).eq("tag_id", tagId).limit(10000);
+    ids = (data ?? []).map((d) => d.prospect_id as string);
+  } else {
+    const { data } = await supabase.from("prospects").select("id").eq("workspace_id", workspace.id).is("deleted_at", null).limit(10000);
+    ids = (data ?? []).map((d) => d.id as string);
+  }
+  let added = 0;
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    const { data } = await supabase
+      .from("campaign_prospects")
+      .upsert(chunk.map((prospect_id) => ({ workspace_id: workspace.id, campaign_id: id, prospect_id, status: "unassigned" })), { onConflict: "campaign_id,prospect_id", ignoreDuplicates: true })
+      .select("id");
+    added += data?.length ?? 0;
+  }
+  if (campaign.status === "active") await assignUnassigned(campaign);
+  refresh(id);
+  return { added, skipped: ids.length - added };
+});
