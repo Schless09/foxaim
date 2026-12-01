@@ -19,7 +19,7 @@ A multi-tenant LinkedIn outreach platform (an Aimfox / HeyReach alternative) bui
 Development runs against a **local Supabase** in Docker; production uses the hosted project.
 The two never share data.
 
-Prerequisites: Node 20+ and Docker Desktop (or any Docker engine) running.
+Prerequisites: Node 24 LTS (or 22.12+) and Docker Desktop (or OrbStack) installed and running.
 
 ```bash
 npm install
