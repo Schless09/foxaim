@@ -14,6 +14,18 @@ export async function proxy(request: NextRequest) {
   if (p === "/api/v1" || p.startsWith("/api/v1/") || p === "/mcp" || p.startsWith("/.well-known/") || p.startsWith("/api/oauth/") || p === "/docs" || p.startsWith("/docs/")) {
     return NextResponse.next();
   }
+  // Supabase falls back to the Site URL root (/?code=...) when an email redirect
+  // isn't on its allowlist. Forward the code to the callback before the auth gate
+  // below would send a signed-out visitor to /login and drop it.
+  if (p === "/" && request.nextUrl.searchParams.has("code")) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/auth/callback";
+    url.search = new URLSearchParams({
+      code: request.nextUrl.searchParams.get("code")!,
+      next: request.nextUrl.searchParams.get("next") ?? "/dashboard",
+    }).toString();
+    return NextResponse.redirect(url);
+  }
   let response = NextResponse.next({ request });
   const supabase = createServerClient(process.env.FOXAIM_SUPABASE_URL!, process.env.FOXAIM_SUPABASE_PUBLISHABLE_KEY!, {
     cookies: {
