@@ -23,6 +23,25 @@ export const signIn = action(
   },
 );
 
+/**
+ * Passwordless sign-in: emails a one-time link that lands on /auth/callback.
+ * Existing accounts only (sign-up stays on /signup so we collect a name), and the
+ * response is identical either way so it never reveals whether an email is registered.
+ */
+export const sendMagicLink = action(
+  z.object({ email: z.string().email("Enter a valid email"), next: z.string().optional() }),
+  async ({ email, next }) => {
+    await enforceRateLimit(`magic:${await clientIp()}`, 10, 3600);
+    await enforceRateLimit(`magic:${email.toLowerCase()}`, 3, 900);
+    const supabase = await createClient();
+    await supabase.auth.signInWithOtp({
+      email,
+      options: { shouldCreateUser: false, emailRedirectTo: appUrl(`/auth/callback?next=${encodeURIComponent(safeNext(next))}`) },
+    });
+    return { sent: true };
+  },
+);
+
 export const signUp = action(
   z.object({
     fullName: z.string().trim().min(1, "Enter your name").max(100),
