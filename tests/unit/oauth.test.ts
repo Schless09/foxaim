@@ -80,6 +80,8 @@ describe("metadata", () => {
       code_challenge_methods_supported: ["S256"],
     });
     expect(protectedResourceMetadata(BASE)).toMatchObject({ resource: `${BASE}/mcp`, authorization_servers: [BASE] });
+    expect(as.scopes_supported).toEqual(["campaigns:read", "prospects:write"]);
+    expect(protectedResourceMetadata(BASE).scopes_supported).toEqual(["campaigns:read", "prospects:write"]);
   });
 });
 

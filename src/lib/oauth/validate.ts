@@ -5,6 +5,11 @@
 import { API_KEY_SCOPES, type ApiKeyScope } from "@/lib/db/types";
 
 export const DEFAULT_SCOPES: ApiKeyScope[] = ["campaigns:read", "prospects:write"];
+/**
+ * Scopes advertised in metadata. Clients that don't pass `scope` request all
+ * advertised scopes, so reserved ones (prospects:read) are accepted but not listed.
+ */
+export const ADVERTISED_SCOPES: ApiKeyScope[] = DEFAULT_SCOPES;
 export const ACCESS_TOKEN_TTL = 3600; // 1 hour
 export const REFRESH_TOKEN_TTL = 60 * 86400; // 60 days, rotated on every use
 
@@ -146,7 +151,7 @@ export function authorizationServerMetadata(base: string) {
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
     revocation_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
-    scopes_supported: [...API_KEY_SCOPES],
+    scopes_supported: [...ADVERTISED_SCOPES],
     authorization_response_iss_parameter_supported: true,
     service_documentation: `${b}/settings/api-keys`,
   };
@@ -157,7 +162,7 @@ export function protectedResourceMetadata(base: string) {
   return {
     resource: `${b}/mcp`,
     authorization_servers: [b],
-    scopes_supported: [...API_KEY_SCOPES],
+    scopes_supported: [...ADVERTISED_SCOPES],
     bearer_methods_supported: ["header"],
     resource_name: "FoxAim",
     resource_documentation: `${b}/settings/api-keys`,
