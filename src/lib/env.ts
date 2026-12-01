@@ -11,7 +11,7 @@ const schema = z.object({
   FOXAIM_SUPABASE_SERVICE_ROLE_KEY: z.string().min(10),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   UNIPILE_API_URL: z.string().url().default("https://api.unipile.com/v2"),
-  UNIPILE_API_KEY: z.string().optional(),
+  FOXAIM_UNIPILE_API_KEY: z.string().optional(),
   /** Secret returned by Unipile when the webhook endpoint is created (HMAC key). */
   UNIPILE_WEBHOOK_SECRET: z.string().optional(),
   /** "live" talks to Unipile; "mock" never makes network calls (dev/staging/tests). */
@@ -30,8 +30,8 @@ export function env() {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
-  if (parsed.data.UNIPILE_MODE === "live" && !parsed.data.UNIPILE_API_KEY) {
-    throw new Error("UNIPILE_API_KEY is required when UNIPILE_MODE=live");
+  if (parsed.data.UNIPILE_MODE === "live" && !parsed.data.FOXAIM_UNIPILE_API_KEY) {
+    throw new Error("FOXAIM_UNIPILE_API_KEY is required when UNIPILE_MODE=live");
   }
   cached = parsed.data;
   return cached;
