@@ -20,7 +20,10 @@ import { ApiError, detectClient, errorBody, extractApiKey, insufficientScope, ra
 export const API_RATE_LIMIT = { limit: 120, windowSeconds: 60 };
 
 export type ApiContext = {
-  keyId: string;
+  /** Set when authenticated with an API key. */
+  keyId: string | null;
+  /** Set when authenticated with an OAuth access token (connected app). */
+  grantId: string | null;
   workspaceId: string;
   userId: string;
   role: WorkspaceRole;
@@ -44,12 +47,15 @@ export async function requireApiKey(
 
   const db = createAdminClient();
   const client = detectClient(request.headers, opts.client);
-  const { data, error } = await db.rpc("verify_api_key", { p_secret: secret, p_client: client });
+  const isOAuth = secret.startsWith("fxat_");
+  const { data, error } = isOAuth
+    ? await db.rpc("verify_oauth_token", { p_token: secret, p_client: client })
+    : await db.rpc("verify_api_key", { p_secret: secret, p_client: client });
   if (error) {
     logger.error("api.verify_failed", { error: error.message });
     throw new ApiError(500, "internal_error", "Could not verify API key");
   }
-  const principal = data as ApiKeyPrincipal | null;
+  const principal = data as (Omit<ApiKeyPrincipal, "key_id"> & { key_id?: string; grant_id?: string }) | null;
   if (!principal) throw unauthorized();
 
   for (const s of Array.isArray(scopes) ? scopes : [scopes]) {
@@ -57,7 +63,7 @@ export async function requireApiKey(
   }
 
   const { data: allowed, error: rlError } = await db.rpc("check_rate_limit", {
-    p_key: `api:${principal.key_id}`,
+    p_key: principal.grant_id ? `api:oauth:${principal.grant_id}` : `api:${principal.key_id}`,
     p_limit: API_RATE_LIMIT.limit,
     p_window_seconds: API_RATE_LIMIT.windowSeconds,
   });
@@ -65,7 +71,8 @@ export async function requireApiKey(
   if (!rlError && allowed === false) throw rateLimited(API_RATE_LIMIT.windowSeconds);
 
   return {
-    keyId: principal.key_id,
+    keyId: principal.key_id ?? null,
+    grantId: principal.grant_id ?? null,
     workspaceId: principal.workspace_id,
     userId: principal.user_id,
     role: principal.role,

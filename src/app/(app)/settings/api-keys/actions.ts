@@ -46,3 +46,11 @@ export const revokeApiKey = action(z.object({ id: z.string().uuid() }), async ({
   revalidatePath(PATH);
   return { ok: true };
 });
+
+export const revokeConnectedApp = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+  const { supabase } = await requireWorkspace("manager");
+  const { error } = await supabase.rpc("revoke_oauth_grant", { p_grant_id: id });
+  if (error) rpcError(error);
+  revalidatePath(PATH);
+  return { ok: true };
+});

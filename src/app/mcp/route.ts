@@ -1,14 +1,19 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { apiErrorResponse, requireApiKey } from "@/lib/api/auth";
+import { env } from "@/lib/env";
 import { buildMcpServer } from "@/lib/mcp/server";
+import { preflight, withCors } from "@/lib/oauth/server";
+import { protectedResourceMetadataUrl } from "@/lib/oauth/validate";
 
 export const maxDuration = 60;
 
 /**
  * Remote MCP endpoint (Streamable HTTP, stateless, JSON responses).
- * Auth: `Authorization: Bearer fxa_...` API key on every request.
- *
- *   claude mcp add --transport http foxaim https://<host>/mcp --header "Authorization: Bearer fxa_..."
+ * Auth on every request, either:
+ *   - an API key:              Authorization: Bearer fxa_...
+ *   - an OAuth access token:   Authorization: Bearer fxat_...  (from /oauth/authorize)
+ * Unauthenticated requests get a 401 pointing at the OAuth metadata (RFC 9728),
+ * which is how clients like claude.ai discover the "Connect" flow.
  */
 async function handle(request: Request): Promise<Response> {
   const requestId = crypto.randomUUID();
@@ -16,7 +21,11 @@ async function handle(request: Request): Promise<Response> {
   try {
     ctx = await requireApiKey(request);
   } catch (e) {
-    return apiErrorResponse(e, requestId);
+    const res = apiErrorResponse(e, requestId);
+    if (res.status === 401) {
+      res.headers.set("WWW-Authenticate", `Bearer resource_metadata="${protectedResourceMetadataUrl(env().NEXT_PUBLIC_APP_URL)}"`);
+    }
+    return withCors(res);
   }
 
   const server = buildMcpServer(ctx);
@@ -25,9 +34,9 @@ async function handle(request: Request): Promise<Response> {
     await server.connect(transport);
     const res = await transport.handleRequest(request);
     res.headers.set("x-request-id", requestId);
-    return res;
+    return withCors(res);
   } catch (e) {
-    return apiErrorResponse(e, requestId);
+    return withCors(apiErrorResponse(e, requestId));
   } finally {
     await server.close().catch(() => {});
   }
@@ -36,3 +45,4 @@ async function handle(request: Request): Promise<Response> {
 export const POST = handle;
 export const GET = handle;
 export const DELETE = handle;
+export const OPTIONS = preflight;

@@ -6,10 +6,11 @@ const PUBLIC_PATHS = ["/login", "/signup", "/auth", "/api/webhooks", "/api/cron"
 
 /** Refreshes the Supabase session cookie and gates app routes behind auth. */
 export async function proxy(request: NextRequest) {
-  // Public API and MCP: authenticated per request with API keys (src/lib/api/auth.ts),
+  // Public API, MCP and OAuth endpoints: authenticated per request with API keys,
+  // OAuth tokens or client credentials (src/lib/api/auth.ts, src/lib/oauth),
   // never with session cookies, so skip the session refresh entirely.
   const p = request.nextUrl.pathname;
-  if (p === "/api/v1" || p.startsWith("/api/v1/") || p === "/mcp") {
+  if (p === "/api/v1" || p.startsWith("/api/v1/") || p === "/mcp" || p.startsWith("/.well-known/") || p.startsWith("/api/oauth/")) {
     return NextResponse.next();
   }
   let response = NextResponse.next({ request });

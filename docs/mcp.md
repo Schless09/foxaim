@@ -4,9 +4,14 @@ Connect Claude, Cursor, Codex and other MCP clients to FoxAim so they can look
 up campaigns and add LinkedIn prospects for you.
 
 - Endpoint: `https://<your-foxaim-domain>/mcp` (Streamable HTTP)
-- Auth: a FoxAim API key (Settings → API keys), sent as `Authorization: Bearer fxa_...`
-- Scopes: give the key `campaigns:read` and `prospects:write`. Tools the key has
-  no scope for are hidden from the client.
+- Auth, either:
+  - **OAuth ("Connect")**: add the URL as a connector and sign in to FoxAim when
+    the client asks. No key to copy. Works in claude.ai, Claude Desktop, Claude
+    Code, Cursor and any client that supports MCP OAuth.
+  - **API key**: create one in Settings → API keys and send it as
+    `Authorization: Bearer fxa_...`. Good for scripts and clients without OAuth.
+- Scopes: `campaigns:read` and `prospects:write`. Tools the connection has no
+  scope for are hidden from the client.
 
 ## Tools
 
@@ -20,7 +25,42 @@ Everything goes through the same code as the REST API ([api.md](api.md)):
 deduplication by LinkedIn URL, safe retries, audit logging with the key, and
 campaigns are never launched or resumed by the assistant.
 
-## Setup
+## Setup with OAuth (recommended)
+
+### claude.ai and Claude Desktop
+
+Settings → Connectors → Add custom connector, enter `https://app.foxaim.com/mcp`,
+then click Connect. FoxAim asks you to sign in, choose a workspace and allow
+access. You need the manager role in that workspace.
+
+### Claude Code, Cursor and other clients
+
+Add the server with just its URL. The client opens your browser to connect:
+
+```bash
+claude mcp add --transport http foxaim https://app.foxaim.com/mcp
+```
+
+Cursor: `{ "mcpServers": { "foxaim": { "url": "https://app.foxaim.com/mcp" } } }`
+
+Connected apps appear in Settings → API keys, where you can disconnect them.
+
+### How the OAuth flow works
+
+| Step | Endpoint |
+|---|---|
+| Client calls `/mcp` without a token and gets `401` with `WWW-Authenticate: Bearer resource_metadata=...` | `/mcp` |
+| Discovers the authorization server (RFC 9728, RFC 8414) | `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` |
+| Registers itself (RFC 7591) | `POST /api/oauth/register` |
+| Sends the user to sign in and approve, with PKCE (S256 only) | `/oauth/authorize` |
+| Exchanges the code, later refreshes | `POST /api/oauth/token` |
+| Disconnects | `POST /api/oauth/revoke` or Settings |
+
+Access tokens (`fxat_...`) last 1 hour. Refresh tokens last 60 days and are
+replaced on every use; reusing an old one disconnects the app. A connection
+stops working if the user loses the manager role.
+
+## Setup with an API key
 
 In the examples, replace `https://app.foxaim.com` with your FoxAim URL and keep
 your key in the `FOXAIM_API_KEY` environment variable where the client allows it.
@@ -72,7 +112,6 @@ Bridge through `mcp-remote`, which runs locally and adds the header:
 }
 ```
 
-One-click "Add connector" in claude.ai needs OAuth, which is not built yet.
 
 ## Example prompts
 

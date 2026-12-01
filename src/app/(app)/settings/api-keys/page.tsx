@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
-import { hasRole, type ApiKey } from "@/lib/db/types";
+import { hasRole, type ApiKey, type ApiKeyScope } from "@/lib/db/types";
 import { env } from "@/lib/env";
 import { PageBody, PageHeader } from "@/components/shell/page";
-import { ApiKeysManager, type KeyRow } from "./client";
+import { ApiKeysManager, type AppRow, type KeyRow } from "./client";
 
 export const metadata: Metadata = { title: "API keys" };
 
@@ -21,13 +21,34 @@ export default async function ApiKeysPage() {
     .order("created_at", { ascending: false });
   const keys = (data ?? []) as ApiKey[];
 
-  const creatorIds = [...new Set(keys.map((k) => k.created_by))];
+  // Apps connected with OAuth ("Connect" in claude.ai etc.). Same visibility rules as keys.
+  const { data: grantData } = await supabase
+    .from("oauth_grants")
+    .select("id, client_id, user_id, scopes, last_used_at, last_used_client, created_at")
+    .eq("workspace_id", workspace.id)
+    .is("revoked_at", null)
+    .order("created_at", { ascending: false });
+  const grants = (grantData ?? []) as { id: string; client_id: string; user_id: string; scopes: ApiKeyScope[]; last_used_at: string | null; last_used_client: string | null; created_at: string }[];
+  const { data: clientData } = grants.length
+    ? await supabase.from("oauth_clients").select("client_id, client_name").in("client_id", [...new Set(grants.map((g) => g.client_id))])
+    : { data: [] as { client_id: string; client_name: string }[] };
+  const clientName = new Map((clientData ?? []).map((c) => [c.client_id as string, c.client_name as string]));
+
+  const creatorIds = [...new Set([...keys.map((k) => k.created_by), ...grants.map((g) => g.user_id)])];
   const { data: profiles } = creatorIds.length
     ? await supabase.from("profiles").select("id, full_name, email").in("id", creatorIds)
     : { data: [] as { id: string; full_name: string | null; email: string }[] };
   const nameOf = new Map((profiles ?? []).map((p) => [p.id as string, (p.full_name as string | null) || (p.email as string)]));
 
   const rows = toRows(keys, { userId: user.id, isAdmin, nameOf });
+  const apps: AppRow[] = grants.map((g) => ({
+    id: g.id,
+    name: clientName.get(g.client_id) ?? "Unknown app",
+    scopes: g.scopes,
+    connectedAt: g.created_at,
+    connectedBy: g.user_id === user.id ? "You" : (nameOf.get(g.user_id) ?? "A teammate"),
+    lastUsedAt: g.last_used_at,
+  }));
 
   return (
     <PageBody className="max-w-4xl">
@@ -38,7 +59,7 @@ export default async function ApiKeysPage() {
         title="API keys"
         description="Connect Claude, Cursor, Codex or your own scripts to this workspace to read campaigns and add prospects."
       />
-      <ApiKeysManager keys={rows} baseUrl={env().NEXT_PUBLIC_APP_URL} isAdmin={isAdmin} />
+      <ApiKeysManager keys={rows} apps={apps} baseUrl={env().NEXT_PUBLIC_APP_URL} isAdmin={isAdmin} />
     </PageBody>
   );
 }

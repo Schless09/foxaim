@@ -16,7 +16,7 @@ import { Field, FormError } from "@/components/forms";
 import { Pill } from "@/components/status";
 import { setupSnippets } from "@/lib/api/setup-snippets";
 import type { ApiKeyScope } from "@/lib/db/types";
-import { createApiKey, revokeApiKey } from "./actions";
+import { createApiKey, revokeApiKey, revokeConnectedApp } from "./actions";
 
 export type KeyRow = {
   id: string;
@@ -30,6 +30,15 @@ export type KeyRow = {
   expiresAt: string | null;
   status: "active" | "expired" | "revoked";
   canRevoke: boolean;
+};
+
+export type AppRow = {
+  id: string;
+  name: string;
+  scopes: ApiKeyScope[];
+  connectedAt: string;
+  connectedBy: string;
+  lastUsedAt: string | null;
 };
 
 const SCOPE_INFO: { scope: ApiKeyScope; label: string; description: string }[] = [
@@ -67,7 +76,7 @@ function CopyButton({ value, label = "Copy" }: { value: string; label?: string }
   );
 }
 
-export function ApiKeysManager({ keys, baseUrl, isAdmin }: { keys: KeyRow[]; baseUrl: string; isAdmin: boolean }) {
+export function ApiKeysManager({ keys, apps, baseUrl, isAdmin }: { keys: KeyRow[]; apps: AppRow[]; baseUrl: string; isAdmin: boolean }) {
   const active = keys.filter((k) => k.status === "active");
   const inactive = keys.filter((k) => k.status !== "active");
   return (
@@ -85,6 +94,21 @@ export function ApiKeysManager({ keys, baseUrl, isAdmin }: { keys: KeyRow[]; bas
           <ul className="divide-y">
             {[...active, ...inactive].map((k) => (
               <KeyItem key={k.id} k={k} />
+            ))}
+          </ul>
+        )}
+      </Section>
+
+      <Section
+        title="Connected apps"
+        description={`Apps connected with "Connect" (OAuth), e.g. claude.ai. Add ${baseUrl.replace(/\/+$/, "")}/mcp as a custom connector to connect one.`}
+      >
+        {apps.length === 0 ? (
+          <p className="px-5 py-4 text-sm text-muted-foreground">No connected apps.</p>
+        ) : (
+          <ul className="divide-y">
+            {apps.map((a) => (
+              <AppItem key={a.id} app={a} />
             ))}
           </ul>
         )}
@@ -149,6 +173,44 @@ function KeyItem({ k }: { k: KeyRow }) {
           </AlertDialogContent>
         </AlertDialog>
       )}
+    </li>
+  );
+}
+
+function AppItem({ app }: { app: AppRow }) {
+  const [pending, start] = useTransition();
+  const router = useRouter();
+  const disconnect = () =>
+    start(async () => {
+      const r = await revokeConnectedApp({ id: app.id });
+      if (!r.ok) toast.error(r.error);
+      else toast.success(`Disconnected ${app.name}`);
+      router.refresh();
+    });
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
+      <div className="min-w-0 flex-1">
+        <span className="font-medium">{app.name}</span>
+        <p className="mt-1 text-xs text-muted-foreground">{app.scopes.map((s) => SCOPE_INFO.find((i) => i.scope === s)?.label ?? s).join(" · ")}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Connected {ago(app.connectedAt)} by {app.connectedBy} · {app.lastUsedAt ? `Last used ${ago(app.lastUsedAt)}` : "Never used"}
+        </p>
+      </div>
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button size="sm" variant="outline" disabled={pending}>Disconnect</Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect {app.name}?</AlertDialogTitle>
+            <AlertDialogDescription>It loses access immediately. You can connect it again later.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={disconnect}>Disconnect</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </li>
   );
 }

@@ -15,7 +15,7 @@ import type { Campaign, CampaignStatus, CampaignStep, Prospect, StepAction } fro
 import type { ApiContext } from "./auth";
 import { ApiError } from "./http";
 
-type Ctx = Pick<ApiContext, "db" | "workspaceId" | "keyId" | "userId" | "client">;
+type Ctx = Pick<ApiContext, "db" | "workspaceId" | "keyId" | "grantId" | "userId" | "client">;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLOSED: CampaignStatus[] = ["completed", "archived"];
@@ -286,6 +286,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
       workspaceId: ctx.workspaceId,
       actorId: ctx.userId,
       apiKeyId: ctx.keyId,
+      oauthGrantId: ctx.grantId,
       action: "prospects.added_via_api",
       entityType: "campaign",
       entityId: campaign.id,
@@ -313,7 +314,7 @@ export async function whoAmI(ctx: Ctx & Pick<ApiContext, "role" | "scopes">) {
   dbError(error);
   return {
     workspace: data ?? { id: ctx.workspaceId, name: null },
-    key: { id: ctx.keyId, scopes: ctx.scopes },
+    key: { id: ctx.keyId, oauth_grant_id: ctx.grantId, scopes: ctx.scopes },
     acting_as: { user_id: ctx.userId, role: ctx.role },
     client: ctx.client,
   };

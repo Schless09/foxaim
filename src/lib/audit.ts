@@ -14,6 +14,8 @@ export async function audit(entry: {
   metadata?: Record<string, unknown>;
   /** Set when the action was performed through the public API / MCP. */
   apiKeyId?: string | null;
+  /** Set when the action was performed by an OAuth-connected app. */
+  oauthGrantId?: string | null;
 }) {
   const { error } = await createAdminClient().from("audit_logs").insert({
     workspace_id: entry.workspaceId ?? null,
@@ -24,6 +26,7 @@ export async function audit(entry: {
     entity_id: entry.entityId ?? null,
     metadata: entry.metadata ?? {},
     ...(entry.apiKeyId ? { api_key_id: entry.apiKeyId } : {}),
+    ...(entry.oauthGrantId ? { oauth_grant_id: entry.oauthGrantId } : {}),
   });
   if (error) logger.error("audit.failed", { action: entry.action, error: error.message });
 }

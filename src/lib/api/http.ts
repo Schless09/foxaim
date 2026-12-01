@@ -39,9 +39,10 @@ export const insufficientScope = (scope: ApiKeyScope) =>
 export const rateLimited = (retryAfterSeconds: number) =>
   new ApiError(429, "rate_limited", "Too many requests. Slow down and retry shortly.", undefined, { "Retry-After": String(retryAfterSeconds) });
 
-const KEY_RE = /^fxa_[A-Za-z0-9_-]{43}$/;
+/** API keys (fxa_) and OAuth access tokens (fxat_). */
+const KEY_RE = /^(fxa_|fxat_)[A-Za-z0-9_-]{43}$/;
 
-/** Reads the key from `Authorization: Bearer <key>` or `X-API-Key: <key>`. */
+/** Reads the API key or OAuth access token from `Authorization: Bearer <key>` or `X-API-Key: <key>`. */
 export function extractApiKey(headers: Headers): string | null {
   const auth = headers.get("authorization")?.trim();
   const bearer = auth && /^bearer\s+/i.test(auth) ? auth.replace(/^bearer\s+/i, "").trim() : null;
