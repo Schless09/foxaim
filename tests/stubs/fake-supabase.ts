@@ -31,10 +31,13 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
     let upsertOpts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
     let cols: string[] | null = null;
     let mode: "many" | "single" | "maybeSingle" = "many";
+    let countOpt: { count?: string; head?: boolean } = {};
+    let orderBy: { col: string; asc: boolean } | null = null;
+    let limitN: number | null = null;
 
     const project = (r: Row) => (cols ? Object.fromEntries(cols.map((c) => [c, r[c] ?? null])) : { ...r });
 
-    function run(): { data: unknown; error: { message: string; code?: string } | null } {
+    function run(): { data: unknown; error: { message: string; code?: string } | null; count?: number | null } {
       calls.push({ table, op });
       let out: Row[] = [];
       if (op === "select") out = t(table).filter((r) => filters.every((f) => f(r)));
@@ -58,7 +61,14 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
           out.push(row);
         }
       }
+      if (orderBy) {
+        const { col, asc } = orderBy;
+        out = [...out].sort((a, b) => (String(a[col]) < String(b[col]) ? -1 : String(a[col]) > String(b[col]) ? 1 : 0) * (asc ? 1 : -1));
+      }
+      const count = out.length;
+      if (limitN !== null) out = out.slice(0, limitN);
       const data = out.map(project);
+      if (countOpt.count) return { data: countOpt.head ? null : data, error: null, count };
       if (mode === "many") return { data, error: null };
       if (data.length > 1) return { data: null, error: { message: "multiple rows" } };
       if (mode === "single" && data.length === 0) return { data: null, error: { message: "no rows" } };
@@ -66,8 +76,21 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
     }
 
     const b = {
-      select(c?: string) {
-        cols = c ? c.split(",").map((s) => s.trim()) : null;
+      select(c?: string, o: { count?: string; head?: boolean } = {}) {
+        cols = c && c !== "*" ? c.split(",").map((s) => s.trim()) : null;
+        countOpt = o;
+        return b;
+      },
+      order(col: string, o: { ascending?: boolean } = {}) {
+        orderBy = { col, asc: o.ascending !== false };
+        return b;
+      },
+      limit(n: number) {
+        limitN = n;
+        return b;
+      },
+      neq(c: string, v: unknown) {
+        filters.push((r) => r[c] !== v);
         return b;
       },
       insert(rows: Row | Row[]) {

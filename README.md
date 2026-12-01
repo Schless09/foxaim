@@ -164,6 +164,10 @@ Known limitations:
 
 ---
 
+## Public API
+
+See [docs/api.md](docs/api.md) for the `/api/v1` reference (API keys, campaigns, adding prospects).
+
 ## Testing
 
 ```bash
