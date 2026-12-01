@@ -66,7 +66,7 @@ export default async function ApiKeysPage() {
           </div>
         }
       />
-      <ApiKeysManager keys={rows} apps={apps} baseUrl={env().NEXT_PUBLIC_APP_URL} isAdmin={isAdmin} />
+      <ApiKeysManager keys={rows} apps={apps} baseUrl={env().FOXAIM_APP_URL} isAdmin={isAdmin} />
     </PageBody>
   );
 }

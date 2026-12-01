@@ -23,7 +23,7 @@ async function handle(request: Request): Promise<Response> {
   } catch (e) {
     const res = apiErrorResponse(e, requestId);
     if (res.status === 401) {
-      res.headers.set("WWW-Authenticate", `Bearer resource_metadata="${protectedResourceMetadataUrl(env().NEXT_PUBLIC_APP_URL)}"`);
+      res.headers.set("WWW-Authenticate", `Bearer resource_metadata="${protectedResourceMetadataUrl(env().FOXAIM_APP_URL)}"`);
     }
     return withCors(res);
   }

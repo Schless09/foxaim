@@ -11,7 +11,7 @@ export type ResolvedAuthorize =
   | { kind: "redirect"; url: string }
   | { kind: "ok"; client: OAuthClientRow; scopes: ApiKeyScope[]; resource: string | null; params: AuthorizeParams };
 
-export const issuer = () => env().NEXT_PUBLIC_APP_URL.replace(/\/+$/, "");
+export const issuer = () => env().FOXAIM_APP_URL.replace(/\/+$/, "");
 
 /** Validates an authorization request. Used by the consent page and again by the approve action. */
 export async function resolveAuthorize(params: AuthorizeParams): Promise<ResolvedAuthorize> {
@@ -20,7 +20,7 @@ export async function resolveAuthorize(params: AuthorizeParams): Promise<Resolve
   if (!params.redirectUri || !redirectMatches(client.redirect_uris, params.redirectUri)) {
     return { kind: "fatal", message: "The redirect address doesn't match what this app registered, so FoxAim stopped for your safety." };
   }
-  const check = checkAuthorizeRequest(params, env().NEXT_PUBLIC_APP_URL);
+  const check = checkAuthorizeRequest(params, env().FOXAIM_APP_URL);
   if (!check.ok) {
     return {
       kind: "redirect",

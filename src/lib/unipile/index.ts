@@ -17,7 +17,7 @@ export function getUnipile(): UnipileApi {
           apiKey: e.FOXAIM_UNIPILE_API_KEY!,
           logger: (entry) => logger.debug("unipile.request", entry),
         })
-      : new MockUnipile(e.NEXT_PUBLIC_APP_URL);
+      : new MockUnipile(e.FOXAIM_APP_URL);
   return instance;
 }
 
