@@ -1,0 +1,159 @@
+/**
+ * In-memory Unipile implementation. Used when UNIPILE_MODE=mock (local dev,
+ * staging without a Unipile key) and in automated tests. It never makes network
+ * calls and never touches LinkedIn.
+ */
+import { UnipileError } from "./errors";
+import type { UnipileApi } from "./client";
+import type { UnipileAccount, UnipileChat, UnipileMessage, UnipileRelation, UnipileRelationRequest, UnipileUserProfile } from "./types";
+
+export type MockCall = { method: string; args: unknown[] };
+
+export class MockUnipile implements UnipileApi {
+  calls: MockCall[] = [];
+  accounts = new Map<string, UnipileAccount>();
+  invitations: UnipileRelationRequest[] = [];
+  relations: UnipileRelation[] = [];
+  chats = new Map<string, { accountId: string; userId: string; messages: UnipileMessage[] }>();
+  /** Force the next call of a method to throw. */
+  failures = new Map<string, UnipileError>();
+  private seq = 0;
+
+  constructor(private readonly appUrl = "http://localhost:3000") {}
+
+  private record(method: string, ...args: unknown[]) {
+    this.calls.push({ method, args });
+    const f = this.failures.get(method);
+    if (f) {
+      this.failures.delete(method);
+      throw f;
+    }
+  }
+
+  private id(prefix: string) {
+    this.seq += 1;
+    return `${prefix}_mock_${Date.now().toString(36)}${this.seq}`;
+  }
+
+  async createHostedAuthLink(args: { redirectUri: string; state: string; expiresOn: Date; reconnectAccountId?: string }) {
+    this.record("createHostedAuthLink", args);
+    const accountId = args.reconnectAccountId ?? this.id("acc");
+    this.accounts.set(accountId, { object: "Account", id: accountId, name: "Mock LinkedIn User", status: "running", provider: "linkedin" });
+    // Simulates Unipile's redirect back to our callback with account_id + state.
+    const url = new URL(args.redirectUri, this.appUrl);
+    url.searchParams.set("account_id", accountId);
+    url.searchParams.set("provider", "linkedin");
+    url.searchParams.set("state", args.state);
+    return { link: url.toString() };
+  }
+
+  async getAccount(accountId: string): Promise<UnipileAccount> {
+    this.record("getAccount", accountId);
+    if (accountId.startsWith("acc_mock_") || this.accounts.has(accountId)) {
+      return (
+        this.accounts.get(accountId) ?? { object: "Account", id: accountId, name: "Mock LinkedIn User", status: "running", provider: "linkedin" }
+      );
+    }
+    throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Account not found" });
+  }
+
+  async getUserProfile(accountId: string, identifier: string): Promise<UnipileUserProfile> {
+    this.record("getUserProfile", accountId, identifier);
+    if (identifier === "me") {
+      return { id: `ACoMe${accountId.slice(-6)}`, public_identifier: "mock-sender", display_name: "Mock Sender", first_name: "Mock", last_name: "Sender", profile_url: "https://www.linkedin.com/in/mock-sender" };
+    }
+    const connected = this.relations.some((r) => r.user.public_identifier === identifier || r.user.id === identifier);
+    const pending = this.invitations.some((i) => i.user?.public_identifier === identifier || i.user?.id === identifier);
+    const providerId = identifier.startsWith("ACo") ? identifier : `ACo${Buffer.from(identifier).toString("hex").slice(0, 24)}`;
+    return {
+      id: providerId,
+      public_identifier: identifier.startsWith("ACo") ? null : identifier,
+      display_name: identifier,
+      profile_url: `https://www.linkedin.com/in/${identifier}`,
+      specifics: {
+        network_distance: connected ? "FIRST_DEGREE" : "SECOND_DEGREE",
+        relation_request_status: pending ? "PENDING" : null,
+        notify_visit_token: `visit_${providerId}`,
+        can_send_inmail: true,
+      },
+    };
+  }
+
+  async sendInvitation(accountId: string, args: { userId: string; message?: string }): Promise<UnipileRelationRequest> {
+    this.record("sendInvitation", accountId, args);
+    const inv: UnipileRelationRequest = {
+      object: "RelationRequest",
+      type: "sent",
+      id: this.id("inv"),
+      created_at: new Date().toISOString(),
+      message: args.message ?? null,
+      user: { id: args.userId },
+    };
+    this.invitations.push(inv);
+    return inv;
+  }
+
+  async visitProfile(accountId: string, token: string) {
+    this.record("visitProfile", accountId, token);
+  }
+
+  async startChat(accountId: string, args: { userId: string; text: string; inmail?: boolean }) {
+    this.record("startChat", accountId, args);
+    const existing = [...this.chats.entries()].find(([, c]) => c.accountId === accountId && c.userId === args.userId);
+    const chatId = existing?.[0] ?? this.id("chat");
+    const chat = existing?.[1] ?? { accountId, userId: args.userId, messages: [] };
+    const msg: UnipileMessage = { id: this.id("msg"), chat_id: chatId, text: args.text, timestamp: new Date().toISOString(), is_sender: true };
+    chat.messages.unshift(msg);
+    this.chats.set(chatId, chat);
+    return { chat_id: chatId, message_id: msg.id };
+  }
+
+  async sendMessage(accountId: string, chatId: string, text: string) {
+    this.record("sendMessage", accountId, chatId, text);
+    const chat = this.chats.get(chatId) ?? { accountId, userId: "unknown", messages: [] };
+    const msg: UnipileMessage = { id: this.id("msg"), chat_id: chatId, text, timestamp: new Date().toISOString(), is_sender: true };
+    chat.messages.unshift(msg);
+    this.chats.set(chatId, chat);
+    return { message_id: msg.id };
+  }
+
+  async listChats(accountId: string) {
+    this.record("listChats", accountId);
+    const data: UnipileChat[] = [...this.chats.entries()]
+      .filter(([, c]) => c.accountId === accountId)
+      .map(([id, c]) => ({ id, is_1to1: true, user_id: c.userId, last_message: c.messages[0], last_message_timestamp: c.messages[0]?.timestamp, unread_count: 0 }));
+    return { data, next_cursor: null };
+  }
+
+  async getChat(accountId: string, chatId: string): Promise<UnipileChat> {
+    this.record("getChat", accountId, chatId);
+    const c = this.chats.get(chatId);
+    if (!c) throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Chat not found" });
+    return { id: chatId, is_1to1: true, user_id: c.userId };
+  }
+
+  async listMessages(accountId: string, chatId: string) {
+    this.record("listMessages", accountId, chatId);
+    return { data: this.chats.get(chatId)?.messages ?? [], next_cursor: null };
+  }
+
+  async listRelations(accountId: string) {
+    this.record("listRelations", accountId);
+    return { data: [...this.relations].reverse(), next_cursor: null };
+  }
+
+  async listSentInvitations(accountId: string) {
+    this.record("listSentInvitations", accountId);
+    return { data: this.invitations, next_cursor: null };
+  }
+
+  async getInmailCredits(accountId: string) {
+    this.record("getInmailCredits", accountId);
+    return { classic: 0 };
+  }
+
+  async createWebhookEndpoint(args: { url: string; events: readonly string[] }) {
+    this.record("createWebhookEndpoint", args);
+    return { id: this.id("we"), secret: "mock-webhook-secret" };
+  }
+}
