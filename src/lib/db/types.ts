@@ -230,3 +230,31 @@ export type Notification = {
   read_at: string | null;
   created_at: string;
 };
+
+export const API_KEY_SCOPES = ["campaigns:read", "prospects:read", "prospects:write"] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
+/** Client-visible columns of api_keys (key_hash is never readable). */
+export type ApiKey = {
+  id: string;
+  workspace_id: string;
+  name: string;
+  prefix: string;
+  scopes: ApiKeyScope[];
+  created_by: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  last_used_client: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  created_at: string;
+};
+
+/** Result of verify_api_key(): who the request acts as. */
+export type ApiKeyPrincipal = {
+  key_id: string;
+  workspace_id: string;
+  user_id: string;
+  role: WorkspaceRole;
+  scopes: ApiKeyScope[];
+};
