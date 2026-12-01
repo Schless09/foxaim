@@ -10,7 +10,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
       </div>
       <div className="relative hidden overflow-hidden border-l bg-muted/40 lg:block">
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,var(--color-brand)/12%,transparent_60%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,color-mix(in_oklch,var(--brand)_14%,transparent),transparent_60%)]" />
         <div className="relative flex h-full flex-col justify-end p-12">
           <blockquote className="max-w-md space-y-3">
             <p className="text-2xl font-medium tracking-tight text-balance">

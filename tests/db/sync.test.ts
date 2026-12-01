@@ -1,0 +1,67 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type pg from "pg";
+import { asUser, createTestDatabase, createUser, dbEnabled } from "./harness";
+
+describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
+  let db: Awaited<ReturnType<typeof createTestDatabase>>;
+  let pool: pg.Pool;
+  let ws: string, account: string, campaign: string, prospect: string, cp: string, conv: string;
+
+  beforeAll(async () => {
+    db = await createTestDatabase("sync");
+    pool = db.pool;
+    const u = await createUser(pool, "s@x.com");
+    ws = (await asUser(pool, u, (c) => c.query("select create_company('S') as r"))).rows[0].r.workspace_id;
+    account = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_s','running') returning id", [ws])).rows[0].id;
+    campaign = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'C','active') returning id", [ws])).rows[0].id;
+    prospect = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'u','u') returning id", [ws])).rows[0].id;
+    cp = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'in_progress') returning id", [ws, campaign, prospect, account])).rows[0].id;
+    conv = (await pool.query("insert into conversations (workspace_id, account_id, attendee_provider_id) values ($1,$2,'ACoX') returning id", [ws, account])).rows[0].id;
+  });
+  afterAll(async () => db?.drop());
+
+  it("cancelling account jobs makes prospects due again so the same job can be revived", async () => {
+    await pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key, campaign_id, campaign_prospect_id, rendered_message) values ($1,$2,'message','cp:x:step:y',$3,$4,'Hello Ana')", [ws, account, campaign, cp]);
+    const n = (await pool.query("select engine_cancel_account_jobs($1, 'account_disconnected') as n", [account])).rows[0].n;
+    expect(n).toBe(1);
+    const row = (await pool.query("select next_action_at from campaign_prospects where id = $1", [cp])).rows[0];
+    expect(row.next_action_at).not.toBeNull();
+    const job = (await pool.query("select status, rendered_message from sending_jobs where idempotency_key = 'cp:x:step:y'")).rows[0];
+    expect(job).toEqual({ status: "cancelled", rendered_message: "Hello Ana" });
+  });
+
+  it("manual replies are never cancelled by campaign cancellation", async () => {
+    await pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key) values ($1,$2,'manual_message','manual:1')", [ws, account]);
+    await pool.query("select engine_cancel_jobs(null, $1, 'campaign_paused')", [campaign]);
+    await pool.query("select engine_cancel_account_jobs($1, 'x')", [account]);
+    expect((await pool.query("select status from sending_jobs where idempotency_key = 'manual:1'")).rows[0].status).toBe("scheduled");
+  });
+
+  it("deduplicates webhook events, messages and connection events", async () => {
+    await pool.query("insert into webhook_events (dedupe_key, event_type, payload) values ('unipile:evt_1','message.new','{}')");
+    await expect(pool.query("insert into webhook_events (dedupe_key, event_type, payload) values ('unipile:evt_1','message.new','{}')")).rejects.toThrow(/duplicate/);
+
+    const ins = "insert into messages (workspace_id, conversation_id, account_id, unipile_message_id, direction, body, sent_at) values ($1,$2,$3,$4,'inbound','hi',now())";
+    await pool.query(ins, [ws, conv, account, "msg_1"]);
+    await expect(pool.query(ins, [ws, conv, account, "msg_1"])).rejects.toThrow(/duplicate/);
+    // messages stored before Unipile returned an id don't collide with each other
+    await pool.query(ins, [ws, conv, account, null]);
+    await pool.query(ins, [ws, conv, account, null]);
+
+    const ce = "insert into connection_events (workspace_id, account_id, provider_id, source) values ($1,$2,'ACoX',$3) on conflict (account_id, provider_id) do nothing returning id";
+    expect((await pool.query(ce, [ws, account, "webhook_relation"])).rowCount).toBe(1);
+    expect((await pool.query(ce, [ws, account, "reconcile_relations"])).rowCount).toBe(0);
+  });
+
+  it("an account can belong to only one workspace", async () => {
+    const u2 = await createUser(pool, "t@x.com");
+    const ws2 = (await asUser(pool, u2, (c) => c.query("select create_company('T') as r"))).rows[0].r.workspace_id;
+    await expect(pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_s')", [ws2])).rejects.toThrow(/duplicate/);
+  });
+
+  it("account settings are created automatically with the workspace timezone", async () => {
+    await pool.query("update workspace_settings set default_timezone = 'Europe/Paris' where workspace_id = $1", [ws]);
+    const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_tz') returning id", [ws])).rows[0].id;
+    expect((await pool.query("select timezone, daily_invite_limit from account_settings where account_id = $1", [a])).rows[0]).toEqual({ timezone: "Europe/Paris", daily_invite_limit: 20 });
+  });
+});

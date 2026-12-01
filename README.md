@@ -1,36 +1,191 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Foxaim
 
-## Getting Started
+A multi-tenant LinkedIn outreach platform (an Aimfox / HeyReach alternative) built on
+**Next.js 16 (App Router) + Supabase + Unipile API v2**.
 
-First, run the development server:
+- Multiple companies and workspaces per user, with five roles enforced by Postgres RLS
+- LinkedIn accounts connected with Unipile Hosted Auth (no passwords stored, ever)
+- Campaigns that only use the sender accounts you explicitly select, with round-robin or manual assignment
+- Aimfox-style spintax (`{SPIN}Hi|Hey{ENDSPIN}`) plus `{{variables}}`, with live and variation previews
+- Sequences: connection request, message after acceptance, follow-ups, profile visit, InMail
+- A single transactional **safety gate** that every outbound action passes through
+- **Unibox**: three-column unified inbox with real-time updates and first-class **new connection** events
+- Test mode (simulated sends), emergency stop, audit logs, in-app notifications
+
+---
+
+## Quick start
+
+```bash
+npm install
+cp .env.example .env.local   # fill in Supabase keys
+```
+
+```bash
+supabase start               # local Supabase (or link a hosted project)
+```
+
+```bash
+supabase db reset            # applies supabase/migrations/*
+```
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+With `UNIPILE_MODE=mock` (the default), Hosted Auth, profile lookups and sends are served by an
+in-memory mock, so you can click through the whole product without a Unipile key. New workspaces also
+start in **test mode**, which simulates every LinkedIn action even when Unipile is live.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Going live
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Set `UNIPILE_MODE=live`, `UNIPILE_API_KEY`, `APP_SECRET`, `CRON_SECRET`, and `NEXT_PUBLIC_APP_URL`.
+2. Register the application-wide webhook once (platform operator, not per tenant):
+   ```bash
+   UNIPILE_API_KEY=... NEXT_PUBLIC_APP_URL=https://your.app npm run unipile:webhook
+   ```
+   Store the printed secret as `UNIPILE_WEBHOOK_SECRET`. In live mode, unsigned webhooks are rejected.
+3. Deploy to Vercel. `vercel.json` schedules `/api/cron/engine` every minute and `/api/cron/sync` hourly.
+   Per-minute crons need a Vercel Pro plan. Otherwise, call those endpoints from any scheduler (for
+   example Supabase `pg_cron` + `pg_net`) with `Authorization: Bearer $CRON_SECRET`.
+4. In each workspace, an admin turns off **Test mode** in Settings.
 
-## Learn More
+In Supabase Auth, enable email confirmations and add `https://your.app/auth/callback` to the redirect URLs.
 
-To learn more about Next.js, take a look at the following resources:
+---
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Architecture (modular monolith)
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```
+src/
+  app/(auth)        login, signup, password reset (rate limited server actions)
+  app/(app)         dashboard, campaigns, prospects, unibox, accounts, templates, workspaces, settings
+  app/api/webhooks  Unipile webhook receiver (HMAC verified, persisted, ack < 5s)
+  app/api/accounts  Hosted Auth redirect callback
+  app/api/cron      engine tick (1 min) + periodic sync (hourly)
+  lib/auth          session + workspace context, role checks (server-side)
+  lib/unipile       typed v2 client, error classification, mock, webhook signatures
+  lib/engine        safety gate, scheduler, executor, reconciler, worker tick
+  lib/sync          webhooks, inbox, connections, accounts, periodic reconciliation
+  lib/spintax       Aimfox-style spintax parser (pure, tested)
+  lib/personalization, lib/prospects, lib/campaigns   pure domain logic (tested)
+supabase/migrations  schema, RLS, engine SQL functions
+```
 
-## Deploy on Vercel
+### Tenant isolation
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- Every workspace-owned table has `workspace_id`, and child rows use **composite foreign keys**
+  `(workspace_id, x_id)`, so a row can never reference another tenant's data, even through a bug.
+- RLS is enabled on every table. Reads need membership; writes need a role:
+  viewer < member < manager < admin < owner. Company owners and admins inherit access to all of the
+  company's workspaces.
+- Server actions re-verify membership (`requireWorkspace`). The active-workspace cookie is only a
+  preference, checked against real memberships.
+- The service-role client is used only after authorization, or in workers and webhooks that derive the
+  tenant from database rows. It is never imported by client components (an architecture test enforces this).
+- Admins can't grant roles above their own (RLS `with check`).
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### Sending engine (separate from campaigns)
+
+```
+scheduler ──creates──▶ sending_jobs ──▶ executor ──▶ engine_claim_job() ──▶ Unipile
+ (campaigns)           (idempotency key,             (SQL: locks job + account row,
+                        message stored)               checks limits/hours/pacing/health)
+```
+
+- **`engine_claim_job`** (Postgres) is the global safety gate. In one transaction it locks the job
+  (`SKIP LOCKED`) and the LinkedIn account row, then checks emergency stop, account health and pause,
+  working hours in the account's timezone, randomized pacing with cooldowns, and per-action plus total
+  daily ceilings across **all** campaigns that share the account. Only then does it consume quota.
+  Concurrency tests prove ceilings hold under parallel claims.
+- Manual Unibox replies use the same gate. They skip hours and pacing but respect health, emergency
+  stop, and the message ceiling.
+- Each job has an idempotency key (`cp:<enrollment>:step:<step>`) and stores the **template and the
+  generated message before sending**. Retries, revivals after pauses, and reconciliation always reuse
+  that stored text.
+- Outcomes are classified. A timeout, network drop or 5xx is **unknown** and is never resent blindly:
+  the reconciler asks LinkedIn (profile invitation status, or chat messages) whether it happened first.
+  Stuck `executing` jobs also become unknown.
+- Errors are handled by type:
+  - Auth errors mark the account `disconnected`, cancel its jobs, and notify managers.
+  - `provider/too_many_requests` or `cannot_resend_yet` pause the account.
+  - `api/too_many_requests` honors `Retry-After`.
+  - Repeated failures go to a dead letter.
+- Every attempt is appended to `sending_logs`: account, prospect, campaign, final text and result.
+- Only `lib/engine/executor.ts` may call LinkedIn-mutating Unipile methods (enforced by a test).
+
+### New connection detection
+
+Unipile v2 provides `relation.new`, but documents a delay of **up to 6 hours** for LinkedIn. Foxaim
+combines three supported signals, all funnelled into one idempotent `recordNewConnection()`, which is
+deduplicated by `(account, person)`:
+
+1. The `relation.new` webhook.
+2. When an invitation **with a note** is accepted, LinkedIn opens a chat containing only that note.
+   A `message.new` event with our exact note, sent to that person by that account, confirms acceptance.
+3. Reconciliation a few times a day: new relations are diffed against known relations (the first run only
+   bootstraps), and the profile `network_distance` is checked for invitations pending over 12 hours.
+
+Each acceptance creates a `connection_event`, a NEW CONNECTION timeline entry in the Unibox (visible
+even with no messages), a notification naming the receiving account and the campaign, and advances the
+prospect's sequence. The next step is still scheduled through the safety gate.
+
+---
+
+## Unipile v2 integration notes and limitations
+
+All endpoints were checked against https://developer.unipile.com/v2.0 (Dec 2026).
+
+| Feature | Endpoint used |
+| --- | --- |
+| Hosted Auth (new / reconnect) | `POST /v2/auth/link` (`providers` or `account_id`, `redirect_uri`, `state`) |
+| Account status | `GET /v2/accounts/{id}`, webhooks `account.status.*`, `account.add/reconnect/remove/locked` |
+| Resolve profile | `GET /v2/{acc}/users/{public_identifier}?variant=linkedin_classic` |
+| Invitation | `POST /v2/{acc}/users/me/relation-requests` `{user_id, message}` |
+| Profile visit | profile `notify_visit_token` → `POST /v2/{acc}/users/visit-profile?token=` |
+| New chat / InMail | `POST /v2/{acc}/chats/send` `{text, users_ids, specifics.linkedin.classic.inmail}` |
+| Reply | `POST /v2/{acc}/chats/{chat}/messages/send` |
+| Relations | `GET /v2/{acc}/users/me/relations` (cursor) |
+| Webhooks | `POST /v2/webhooks/endpoints/`, verified with `unipile-signature` (HMAC-SHA256 of `t.body`) |
+
+Known limitations:
+
+- **v2 doesn't cache LinkedIn data.** Every read goes to LinkedIn through Unipile's limiter (about 100
+  reads per route per day by default). Foxaim relies on webhooks and keeps reconciliation sparse.
+- **Account deletion:** no delete-account endpoint was found in the v2 docs. Removing an account in
+  Foxaim stops all activity and detaches it from the workspace; delete it in the Unipile dashboard if needed.
+- **Read receipts toward LinkedIn:** marking a conversation read in Foxaim is local, because the v2
+  read-status endpoint wasn't verified.
+- `GET /v2/{acc}/chats/{chat_id}` is only used as a best-effort fallback to find the other participant
+  of a chat started outside Foxaim.
+- The exact error type for LinkedIn's weekly invitation limit (documented as 422 `cannot_resend_yet`)
+  is matched on both type and detail.
+- Limits in Foxaim are conservative application safeguards, **not** LinkedIn-approved thresholds.
+
+---
+
+## Testing
+
+```bash
+npm test                 # unit tests (spintax, personalization, CSV, assignment, Unipile client, signatures, architecture)
+```
+
+```bash
+npm run test:db          # Postgres integration: RLS isolation, role escalation, safety gate concurrency, dedupe
+```
+
+`test:db` needs a Postgres instance (`TEST_DATABASE_URL`, default `postgres://postgres@localhost:54329/postgres`).
+It creates a throwaway database, applies a small Supabase shim (`supabase/tests/supabase_shim.sql`) and
+all migrations, then runs as real `authenticated` users with RLS.
+
+```bash
+npm run lint
+```
+
+```bash
+npm run typecheck
+```
+
+```bash
+npm run build
+```
