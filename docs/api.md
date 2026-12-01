@@ -1,6 +1,6 @@
 # FoxAim public API (v1)
 
-Base URL: `https://<your-foxaim-domain>/api/v1`
+Base URL: `https://foxaim.vercel.app/api/v1`
 
 Use it to read campaigns and add LinkedIn prospects to them from scripts,
 automation tools, or AI clients (Claude, Cursor, Codex).

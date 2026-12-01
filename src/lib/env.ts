@@ -9,7 +9,8 @@ const schema = z.object({
   FOXAIM_SUPABASE_URL: z.string().url(),
   FOXAIM_SUPABASE_PUBLISHABLE_KEY: z.string().min(10),
   FOXAIM_SUPABASE_SERVICE_ROLE_KEY: z.string().min(10),
-  NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
+  /** Public base URL. Used for OAuth discovery, invite and email links. See defaultAppUrl(). */
+  NEXT_PUBLIC_APP_URL: z.string().url(),
   UNIPILE_API_URL: z.string().url().default("https://api.unipile.com/v2"),
   FOXAIM_UNIPILE_API_KEY: z.string().optional(),
   /** Secret returned by Unipile when the webhook endpoint is created (HMAC key). */
@@ -27,6 +28,7 @@ export function env() {
   if (cached) return cached;
   // Treat `KEY=` (empty, as in .env.example) as unset so optional values and defaults apply.
   const raw = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ""));
+  raw.NEXT_PUBLIC_APP_URL ??= defaultAppUrl(raw);
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
@@ -56,4 +58,15 @@ function warnIfDevUsesRemoteDb(url: string) {
 
 export function appUrl(path = "") {
   return new URL(path, env().NEXT_PUBLIC_APP_URL).toString();
+}
+
+/**
+ * Fallback when NEXT_PUBLIC_APP_URL is unset: on Vercel, the project's
+ * production domain (a system variable Vercel sets automatically), so OAuth
+ * metadata and email links never point at localhost in production.
+ * Set NEXT_PUBLIC_APP_URL explicitly for custom domains.
+ */
+export function defaultAppUrl(e: Record<string, string | undefined>): string {
+  const host = e.VERCEL_PROJECT_PRODUCTION_URL?.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  return host ? `https://${host}` : "http://localhost:3000";
 }
