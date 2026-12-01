@@ -6,9 +6,9 @@ import { z } from "zod";
  * the Supabase service-role key and Unipile API key must stay on the server.
  */
 const schema = z.object({
-  NEXT_PUBLIC_SUPABASE_URL: z.string().url(),
-  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY: z.string().min(10),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(10),
+  FOXAIM_SUPABASE_URL: z.string().url(),
+  FOXAIM_SUPABASE_PUBLISHABLE_KEY: z.string().min(10),
+  FOXAIM_SUPABASE_SERVICE_ROLE_KEY: z.string().min(10),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   UNIPILE_API_URL: z.string().url().default("https://api.unipile.com/v2"),
   UNIPILE_API_KEY: z.string().optional(),

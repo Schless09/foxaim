@@ -5,6 +5,13 @@ import type { NextConfig } from "next";
 // rather than Cache Components.
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Expose the Supabase URL and publishable key to the browser bundle. Both are
+  // public by design. NEVER add FOXAIM_SUPABASE_SERVICE_ROLE_KEY here: anything
+  // in `env` is inlined into client JavaScript.
+  env: {
+    FOXAIM_SUPABASE_URL: process.env.FOXAIM_SUPABASE_URL ?? "",
+    FOXAIM_SUPABASE_PUBLISHABLE_KEY: process.env.FOXAIM_SUPABASE_PUBLISHABLE_KEY ?? "",
+  },
   turbopack: {
     rules: {
       "*.css": {
