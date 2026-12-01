@@ -16,22 +16,63 @@ A multi-tenant LinkedIn outreach platform (an Aimfox / HeyReach alternative) bui
 
 ## Quick start
 
+Development runs against a **local Supabase** in Docker; production uses the hosted project.
+The two never share data.
+
+Prerequisites: Node 20+ and Docker Desktop (or any Docker engine) running.
+
 ```bash
 npm install
-cp .env.example .env.local   # fill in Supabase keys
 ```
 
 ```bash
-supabase start               # local Supabase (or link a hosted project)
+npm run db:start     # local Supabase in Docker; applies supabase/migrations/* on first run
 ```
 
 ```bash
-supabase db reset            # applies supabase/migrations/*
+npm run db:env       # writes the local URL and keys into .env.local (FOXAIM_SUPABASE_*)
 ```
 
 ```bash
-npm run dev
+npm run dev          # http://localhost:3000
 ```
+
+Local tools while `db:start` is running:
+
+- **Studio** at http://127.0.0.1:54323 to browse tables and auth users
+- **Mailpit** at http://127.0.0.1:54324 to open sign-up confirmations, magic links and password resets
+  (local Supabase never sends real email)
+
+Day-to-day commands:
+
+| Command | What it does |
+|---|---|
+| `npm run db:reset` | Wipes the local database and re-applies every migration |
+| `npm run db:new <name>` | Creates a new migration file in `supabase/migrations/` |
+| `npm run db:stop` | Stops the local containers (data is kept until `db:reset`) |
+
+If `next dev` is ever pointed at a hosted project, the server logs a warning on first use.
+
+### Dev vs prod
+
+| | Development | Production |
+|---|---|---|
+| Database | Local Supabase (`npm run db:start`) | Hosted project `hkkofkslnulzzuurpoml` |
+| `FOXAIM_SUPABASE_*` | `.env.local`, written by `npm run db:env` | Vercel project environment variables |
+| Email | Mailpit (local inbox) | Supabase SMTP settings |
+
+Schema changes go **local first, then prod**:
+
+1. `npm run db:new add_something`, write the SQL, then `npm run db:reset` to test it locally.
+2. Commit the migration with the code that needs it.
+3. Before (or as) that code deploys, apply it to production. One-time setup: `npx supabase login`, then
+   `npm run db:link:prod`. After that, each time: `npm run db:push:prod` (it shows the pending
+   migrations and asks before applying).
+
+> **First push only:** run `npx supabase migration list --linked`. If the *Remote* column is empty
+> but the hosted database already has the tables (schema applied by hand, e.g. in the SQL editor),
+> mark the existing migrations as applied so they are not run twice:
+> `npx supabase migration repair --linked --status applied 20261201000001 20261201000002 20261201000003 20261201000004 20261201000005 20261201000006`
 
 With `UNIPILE_MODE=mock` (the default), Hosted Auth, profile lookups and sends are served by an
 in-memory mock, so you can click through the whole product without a Unipile key. New workspaces also

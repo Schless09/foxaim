@@ -10,6 +10,13 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:db": "TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://postgres@localhost:54329/postgres} vitest run tests/db",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:reset": "supabase db reset",
+    "db:env": "node scripts/supabase-local-env.mjs",
+    "db:new": "supabase migration new",
+    "db:link:prod": "supabase link --project-ref hkkofkslnulzzuurpoml",
+    "db:push:prod": "supabase db push --linked",
     "unipile:webhook": "node scripts/register-unipile-webhook.mjs"
   },
   "dependencies": {
@@ -45,6 +52,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "pg": "^8.23.1",
+    "supabase": "^3.5.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5",
     "vitest": "^5.1.2"

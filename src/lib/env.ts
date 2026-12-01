@@ -25,7 +25,9 @@ let cached: z.infer<typeof schema> | null = null;
 
 export function env() {
   if (cached) return cached;
-  const parsed = schema.safeParse(process.env);
+  // Treat `KEY=` (empty, as in .env.example) as unset so optional values and defaults apply.
+  const raw = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ""));
+  const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid environment configuration: ${issues}`);
@@ -34,7 +36,22 @@ export function env() {
     throw new Error("FOXAIM_UNIPILE_API_KEY is required when UNIPILE_MODE=live");
   }
   cached = parsed.data;
+  warnIfDevUsesRemoteDb(cached.FOXAIM_SUPABASE_URL);
   return cached;
+}
+
+/**
+ * Local development is meant to run against `supabase start` (see README). Make it
+ * loud when `next dev` is pointed at a hosted project, which is usually production.
+ */
+function warnIfDevUsesRemoteDb(url: string) {
+  if (process.env.NODE_ENV !== "development") return;
+  const host = new URL(url).hostname;
+  if (host === "localhost" || host === "127.0.0.1") return;
+  console.warn(
+    `\n⚠  FOXAIM_SUPABASE_URL points at ${host}, not local Supabase. You are developing against a hosted database.\n` +
+      "   Run `npm run db:start && npm run db:env` to use local Supabase instead.\n",
+  );
 }
 
 export function appUrl(path = "") {
