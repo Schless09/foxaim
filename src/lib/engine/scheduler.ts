@@ -85,7 +85,7 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   const byAccount = new Map<string, string[]>();
   for (const [cp, acc] of assignment) byAccount.set(acc, [...(byAccount.get(acc) ?? []), cp]);
   for (const [acc, ids] of byAccount) {
-    await admin.from("campaign_prospects").update({ assigned_account_id: acc, status: "pending" }).in("id", ids).is("assigned_account_id", null);
+    await admin.from("campaign_prospects").update({ assigned_account_id: acc, status: "pending", next_action_at: new Date().toISOString() }).in("id", ids).is("assigned_account_id", null);
   }
   return assignment.size;
 }

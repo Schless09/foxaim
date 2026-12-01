@@ -1,0 +1,88 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { action, check, UserFacingError } from "@/lib/actions";
+import { requireWorkspace } from "@/lib/auth/context";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { startHostedAuth } from "@/lib/sync/accounts";
+import { enforceRateLimit } from "@/lib/rate-limit";
+import { audit, recordActivity } from "@/lib/audit";
+import { isValidTimeZone } from "@/lib/engine/window";
+
+async function loadAccount(accountId: string, min: "manager" | "admin") {
+  const ctx = await requireWorkspace(min);
+  const { data } = await ctx.supabase.from("linkedin_accounts").select("*").eq("id", accountId).eq("workspace_id", ctx.workspace.id).is("deleted_at", null).maybeSingle();
+  if (!data) throw new UserFacingError("Account not found");
+  return { ...ctx, account: data };
+}
+
+export const connectAccount = action(z.object({}), async () => {
+  const { workspace, user } = await requireWorkspace("manager");
+  await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
+  const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id });
+  return { link };
+});
+
+export const reconnectAccount = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {
+  const { workspace, user } = await loadAccount(accountId, "manager");
+  await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
+  const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id, reconnectAccountId: accountId });
+  return { link };
+});
+
+export const setAccountPaused = action(z.object({ accountId: z.string().uuid(), paused: z.boolean() }), async ({ accountId, paused }) => {
+  const { supabase, workspace, user, account } = await loadAccount(accountId, "manager");
+  check(
+    await supabase
+      .from("linkedin_accounts")
+      .update(paused ? { is_paused: true, paused_reason: "Paused manually", paused_at: new Date().toISOString() } : { is_paused: false, paused_reason: null, paused_at: null, next_action_at: null })
+      .eq("id", accountId),
+  );
+  if (paused) await createAdminClient().rpc("engine_cancel_account_jobs", { p_account_id: accountId, p_reason: "account_paused" });
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: paused ? "linkedin_account.paused" : "linkedin_account.resumed", entityType: "linkedin_account", entityId: accountId });
+  await recordActivity({ workspaceId: workspace.id, kind: paused ? "account_paused" : "account_resumed", title: `${account.display_name ?? "Account"} ${paused ? "paused" : "resumed"}`, accountId });
+  revalidatePath("/accounts");
+  return { ok: true };
+});
+
+const time = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, "Use HH:MM");
+export const updateAccountSettings = action(
+  z
+    .object({
+      accountId: z.string().uuid(),
+      daily_invite_limit: z.number().int().min(0).max(100),
+      daily_message_limit: z.number().int().min(0).max(150),
+      daily_inmail_limit: z.number().int().min(0).max(50),
+      daily_profile_visit_limit: z.number().int().min(0).max(100),
+      daily_action_limit: z.number().int().min(0).max(250),
+      timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
+      working_days: z.array(z.number().int().min(1).max(7)).min(1, "Pick at least one day"),
+      window_start: time,
+      window_end: time,
+      min_interval_seconds: z.number().int().min(60, "At least 60 seconds").max(7200),
+      max_interval_seconds: z.number().int().min(60).max(14400),
+      cooldown_after_actions: z.number().int().min(0).max(100),
+      cooldown_minutes: z.number().int().min(0).max(600),
+    })
+    .refine((v) => v.max_interval_seconds >= v.min_interval_seconds, { message: "Max interval must be ≥ min interval", path: ["max_interval_seconds"] })
+    .refine((v) => v.window_end > v.window_start, { message: "End must be after start", path: ["window_end"] }),
+  async ({ accountId, ...settings }) => {
+    const { supabase, workspace, user } = await loadAccount(accountId, "manager");
+    check(await supabase.from("account_settings").update(settings).eq("account_id", accountId).eq("workspace_id", workspace.id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.settings_updated", entityType: "linkedin_account", entityId: accountId, metadata: settings });
+    revalidatePath("/accounts");
+    return { ok: true };
+  },
+);
+
+/** Removes the account from this workspace. Pending activity stops immediately. */
+export const disconnectAccount = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {
+  const { workspace, user, account } = await loadAccount(accountId, "admin");
+  const admin = createAdminClient();
+  await admin.from("linkedin_accounts").update({ deleted_at: new Date().toISOString(), status: "removed", is_paused: true }).eq("id", accountId).eq("workspace_id", workspace.id);
+  await admin.rpc("engine_cancel_account_jobs", { p_account_id: accountId, p_reason: "account_removed" });
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.removed", entityType: "linkedin_account", entityId: accountId });
+  await recordActivity({ workspaceId: workspace.id, kind: "account_disconnected", title: `${account.display_name ?? "Account"} removed`, accountId });
+  revalidatePath("/accounts");
+  return { ok: true };
+});

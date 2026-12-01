@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
 const PUBLIC_PATHS = ["/login", "/signup", "/auth", "/api/webhooks", "/api/cron", "/invite", "/forgot-password"];
+// /reset-password requires the recovery session created by /auth/callback.
 
 /** Refreshes the Supabase session cookie and gates app routes behind auth. */
 export async function proxy(request: NextRequest) {
