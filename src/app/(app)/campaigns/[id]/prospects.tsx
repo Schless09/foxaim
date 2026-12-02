@@ -30,7 +30,7 @@ export function CampaignProspects({ campaignId, rows, senders, canManage }: { ca
           <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All statuses</SelectItem>
-            {["unassigned", "pending", "in_progress", "waiting_connection", "replied", "completed", "skipped", "failed", "paused"].map((s) => <SelectItem key={s} value={s}>{s.replace("_", " ")}</SelectItem>)}
+            {["unassigned", "pending", "in_progress", "waiting_connection", "replied", "handed_off", "completed", "skipped", "failed", "paused"].map((s) => <SelectItem key={s} value={s}>{s.replace("_", " ")}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={sender} onValueChange={setSender}>

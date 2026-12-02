@@ -109,7 +109,7 @@ export type CampaignStep = {
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
 
-export type CpStatus = "pending" | "in_progress" | "waiting_connection" | "completed" | "replied" | "failed" | "skipped" | "paused" | "unassigned";
+export type CpStatus = "pending" | "in_progress" | "waiting_connection" | "completed" | "replied" | "failed" | "skipped" | "paused" | "unassigned" | "handed_off";
 export type ConnectionState = "unknown" | "not_connected" | "pending" | "connected";
 
 export type CampaignProspect = {
@@ -125,6 +125,7 @@ export type CampaignProspect = {
   invited_at: string | null;
   connected_at: string | null;
   replied_at: string | null;
+  handed_off_at: string | null;
   last_error: string | null;
 };
 

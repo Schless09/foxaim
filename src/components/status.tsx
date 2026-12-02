@@ -59,6 +59,7 @@ const cpMap: Record<CpStatus, [Tone, string]> = {
   skipped: ["amber", "Skipped"],
   paused: ["amber", "Paused"],
   unassigned: ["gray", "Unassigned"],
+  handed_off: ["green", "Handed off"],
 };
 export function ProspectStatusBadge({ status }: { status: CpStatus }) {
   const [tone, label] = cpMap[status];

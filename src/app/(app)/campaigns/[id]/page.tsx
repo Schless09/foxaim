@@ -103,8 +103,8 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
 
       {firstDegree && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
 
-      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
-        {[["Prospects", total.toLocaleString(), ""], ["Invited", invited.toLocaleString(), pct(invited, total)], ["Connected", connected.toLocaleString(), pct(connected, invited)], ["Replied", replied.toLocaleString(), pct(replied, total)], ["Awaiting acceptance", count((r) => r.status === "waiting_connection").toLocaleString(), ""]].map(([l, v, sub]) => (
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-6">
+        {[["Prospects", total.toLocaleString(), ""], ["Invited", invited.toLocaleString(), pct(invited, total)], ["Connected", connected.toLocaleString(), pct(connected, invited)], ["Replied", replied.toLocaleString(), pct(replied, total)], ["Handed off", count((r) => r.status === "handed_off").toLocaleString(), ""], ["Awaiting acceptance", count((r) => r.status === "waiting_connection").toLocaleString(), ""]].map(([l, v, sub]) => (
           <div key={l} className="rounded-xl border bg-card p-4">
             <p className="text-xs text-muted-foreground">{l}</p>
             <p className="mt-1 text-2xl font-semibold tabular-nums">{v}<span className="ml-1.5 text-xs font-normal text-muted-foreground">{sub}</span></p>

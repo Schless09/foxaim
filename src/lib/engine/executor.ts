@@ -19,12 +19,16 @@ import type { CampaignProspect, CampaignStep, LinkedInAccount, Prospect, Sending
 import { claimJob } from "./safety";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
 import { recordNewConnection } from "@/lib/sync/connections";
+import { handOffProspect } from "@/lib/campaigns/handoff";
 
 export type ExecResult = { jobId: string; outcome: "succeeded" | "simulated" | "failed" | "unknown" | "deferred" | "blocked"; detail?: string };
 
 type Ctx = { job: SendingJob; account: LinkedInAccount; prospect: Prospect | null; testMode: boolean };
 
 class SkipProspect extends Error {}
+
+/** Enrollment states the engine never moves out of. */
+const TERMINAL_CP_STATUSES: CampaignProspect["status"][] = ["replied", "completed", "failed", "skipped", "handed_off"];
 
 export async function executeJob(jobId: string): Promise<ExecResult> {
   const claim = await claimJob(jobId);
@@ -193,6 +197,10 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
       sentAt: now,
       jobId: ctx.job.id,
     });
+    // A person wrote to the prospect from the Unibox: campaign automation stops.
+    if (ctx.job.action === "manual_message" && conversation.prospect_id) {
+      await handOffProspect(ctx.account.workspace_id, conversation.prospect_id);
+    }
   }
 
   if (ctx.job.campaign_prospect_id) await advanceCampaignProspect(ctx, r);
@@ -232,7 +240,7 @@ export async function advanceCampaignProspect(ctx: Pick<Ctx, "job">, r: ActionRe
   } else {
     Object.assign(patch, { status: "in_progress", next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() });
   }
-  if (["replied", "completed", "failed", "skipped"].includes(c.status)) return; // terminal; don't resurrect
+  if (TERMINAL_CP_STATUSES.includes(c.status)) return; // terminal; don't resurrect
   await admin.from("campaign_prospects").update(patch).eq("id", c.id);
 }
 
@@ -245,7 +253,7 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
   if (e instanceof SkipProspect) {
     await admin.from("sending_jobs").update({ status: "failed", last_error: e.message, completed_at: now.toISOString() }).eq("id", jobId);
     if (ctx.job.campaign_prospect_id) {
-      await admin.from("campaign_prospects").update({ status: "skipped", last_error: e.message, next_action_at: null }).eq("id", ctx.job.campaign_prospect_id);
+      await admin.from("campaign_prospects").update({ status: "skipped", last_error: e.message, next_action_at: null }).eq("id", ctx.job.campaign_prospect_id).neq("status", "handed_off");
     }
     await log(ctx, "failure", { error: e.message, skipped: true });
     return { jobId, outcome: "failed", detail: e.message };
@@ -309,7 +317,7 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
 
   if (e.isNotFound && ctx.job.campaign_prospect_id) {
     await admin.from("sending_jobs").update({ status: "failed", last_error: message, completed_at: now.toISOString() }).eq("id", jobId);
-    await admin.from("campaign_prospects").update({ status: "failed", last_error: "LinkedIn profile not found", next_action_at: null }).eq("id", ctx.job.campaign_prospect_id);
+    await admin.from("campaign_prospects").update({ status: "failed", last_error: "LinkedIn profile not found", next_action_at: null }).eq("id", ctx.job.campaign_prospect_id).neq("status", "handed_off");
     return { jobId, outcome: "failed", detail: message };
   }
 
@@ -321,7 +329,7 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
   }
   await admin.from("sending_jobs").update({ status: attempts >= ctx.job.max_attempts ? "dead" : "failed", last_error: message, completed_at: now.toISOString() }).eq("id", jobId);
   if (ctx.job.campaign_prospect_id) {
-    await admin.from("campaign_prospects").update({ status: "failed", last_error: message.slice(0, 300), next_action_at: null }).eq("id", ctx.job.campaign_prospect_id);
+    await admin.from("campaign_prospects").update({ status: "failed", last_error: message.slice(0, 300), next_action_at: null }).eq("id", ctx.job.campaign_prospect_id).neq("status", "handed_off");
   }
   if (ctx.job.campaign_id) {
     await notifyWorkspace(ctx.account.workspace_id, { kind: "campaign_error", title: "A campaign action failed", body: message.slice(0, 200), link: `/campaigns/${ctx.job.campaign_id}` }, "manager");

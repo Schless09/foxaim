@@ -214,6 +214,10 @@ curl -H "Authorization: Bearer $FOXAIM_API_KEY" \
 }
 ```
 
+An enrollment `status` of `handed_off` means someone on your team wrote to the
+person directly (from the Unibox or from LinkedIn), so Foxaim stopped that
+person's automated steps in every campaign.
+
 ### `GET /network`
 
 Search everyone your team is connected to on LinkedIn. One entry per person,
