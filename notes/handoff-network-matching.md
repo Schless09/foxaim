@@ -65,7 +65,38 @@ per-person LinkedIn profile reads (about 100 per account per day).
   that location/industry actually arrive on relations. Check real rows in
   `linkedin_relations` once the re-import has run.
 
-## Next task: scalable network + company matching
+## Built 2026-12-04 (branch claude/eager-cannon-baefab, not merged, migration NOT applied)
+
+- Migration `20261204000001_network_people` (paste-ready, tested twice against a
+  production-shaped DB: `notes/paste-20261204000001-network-people.sql`):
+  `market_companies` (copy of Wilbur companies; the name `companies` is the
+  tenant table), `market_company_sync_state`, `network_people` (stored, one row
+  per workspace + person, maintained by statement-level triggers on
+  linkedin_relations, prospects, campaign_prospects, conversations), pg_trgm
+  indexes, `match_company`, `network_apply_matches`,
+  `market_companies_finalize_sync`, `network_match_stats`. Keeps the
+  `team_network` view so the old code works until deploy; drop it later.
+- `src/lib/companies/`: `headline.ts` (parser), `normalize.ts` (size bands,
+  funding stages, row mapping), `sync.ts` (Wilbur copy, resumable, daily),
+  `match.ts` (parse + match queue). Cron `/api/cron/companies` every 10 min.
+- Env on Vercel: `WILBUR_SUPABASE_URL`, `WILBUR_SUPABASE_SECRET_KEY` (optional;
+  without them headlines are still parsed but nothing gets company data).
+- `network.ts`, the Network page and `find_connections` read `network_people`
+  and add `title`, `company`, `company_size[]`, `funding_stage[]`,
+  `company_industry`, `min_match_confidence`.
+
+Measured on real data (Wilbur `network_talent_candidates`, 6,074 people whose
+true employer is known from full profiles; all 215k jobo + 1,780 funding
+companies copied locally in 65 s):
+- Parser: "at"/"@" right 88% (misses are mostly stale headlines). "X | Y",
+  "Y - X" and "Title, Company" were wrong about half the time or more, so they
+  are not used.
+- 42% of people get a company match (81% of those whose headline names one).
+  High confidence 94% correct, medium 73%, low 39%. 0.6 ms per person.
+- Wilbur's own matching used the company LinkedIn URL from full profiles and
+  matched 95%; that is the way to raise coverage (item 6 below).
+
+## Next task: scalable network + company matching (original plan)
 
 Agreed with the user (not yet built):
 

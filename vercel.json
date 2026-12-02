@@ -1,6 +1,7 @@
 {
   "crons": [
     { "path": "/api/cron/engine", "schedule": "* * * * *" },
-    { "path": "/api/cron/sync", "schedule": "17 * * * *" }
+    { "path": "/api/cron/sync", "schedule": "17 * * * *" },
+    { "path": "/api/cron/companies", "schedule": "*/10 * * * *" }
   ]
 }

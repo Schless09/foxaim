@@ -20,6 +20,14 @@ const schema = z.object({
   CRON_SECRET: z.string().min(16).optional(),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
+  /**
+   * Wilbur company warehouse (a separate Supabase project), read by the
+   * company sync. Optional: without it the Network page still parses
+   * headlines but has no company size or funding data. Read-only access is
+   * enough; FoxAim never writes to Wilbur.
+   */
+  WILBUR_SUPABASE_URL: z.string().url().optional(),
+  WILBUR_SUPABASE_SECRET_KEY: z.string().min(10).optional(),
 });
 
 let cached: z.infer<typeof schema> | null = null;

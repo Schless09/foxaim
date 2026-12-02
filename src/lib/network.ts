@@ -1,7 +1,9 @@
 /**
  * The team network: every LinkedIn connection of every account in the
  * workspace, one entry per person, with the teammates who know them, whether
- * they're already a prospect (and in which campaigns), and any conversations.
+ * they're already a prospect (and in which campaigns), any conversations, and
+ * the company their headline names, matched to Wilbur company data. Reads the
+ * stored network_people table (kept current by database triggers).
  *
  * Shared by the Network page (RLS-bound user client) and the public API / MCP
  * (service-role client), so every query is explicitly scoped to `workspaceId`.
@@ -9,11 +11,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import { UserFacingError } from "@/lib/actions";
+import { FUNDING_STAGES, SIZE_BANDS, type FundingStage, type SizeBand } from "@/lib/companies/normalize";
 
 export const NETWORK_STATUSES = ["not_in_foxaim", "prospect", "in_campaign", "not_in_campaign", "has_conversation", "no_conversation"] as const;
 export type NetworkStatus = (typeof NETWORK_STATUSES)[number];
 export const NETWORK_SORTS = ["recent", "oldest", "name", "most_shared"] as const;
 export type NetworkSort = (typeof NETWORK_SORTS)[number];
+export const MATCH_CONFIDENCES = ["high", "medium", "low"] as const;
+export type MatchConfidence = (typeof MATCH_CONFIDENCES)[number];
+export { FUNDING_STAGES, SIZE_BANDS, type FundingStage, type SizeBand };
 
 export type NetworkQuery = {
   /** Name, headline or LinkedIn username. */
@@ -24,6 +30,18 @@ export type NetworkQuery = {
   location?: string;
   /** Words that must appear in the industry, e.g. "Software". */
   industry?: string;
+  /** Words that must appear in the current job title parsed from the headline, e.g. "VP Sales". */
+  title?: string;
+  /** Words that must appear in the current company (from the headline, or the matched company's name). */
+  company?: string;
+  /** Matched company's size bands. */
+  company_size?: SizeBand[];
+  /** Matched company's funding stages. */
+  funding_stage?: FundingStage[];
+  /** Words that must appear in the matched company's industries, e.g. "Software". */
+  company_industry?: string;
+  /** Only people whose company match is at least this confident. */
+  min_match_confidence?: MatchConfidence;
   linkedin_url?: string;
   /** Only people this teammate's LinkedIn account is connected to. */
   teammate_account_id?: string;
@@ -45,6 +63,23 @@ export type NetworkPerson = {
   headline: string | null;
   location: string | null;
   industry: string | null;
+  /** Current title and company parsed from the headline (null when the headline doesn't say). */
+  title: string | null;
+  company: {
+    name: string | null;
+    past_companies: string[];
+    /** The company it was matched to, or null. Confidence: high (unique exact name), medium (exact name chosen by industry or location, or a very similar name), low (ambiguous). */
+    match: {
+      name: string | null;
+      domain: string | null;
+      linkedin_url: string | null;
+      size: string | null;
+      funding_stage: string | null;
+      industries: string[];
+      location: string | null;
+      confidence: MatchConfidence;
+    } | null;
+  };
   profile_url: string | null;
   avatar_url: string | null;
   public_identifier: string | null;
@@ -54,7 +89,7 @@ export type NetworkPerson = {
   conversations: { conversation_id: string; account_id: string; teammate: string; last_message_at: string | null }[];
 };
 
-type ViewRow = {
+type PersonRow = {
   provider_id: string;
   public_identifier: string | null;
   display_name: string | null;
@@ -67,7 +102,22 @@ type ViewRow = {
   avatar_url: string | null;
   first_connected_at: string | null;
   account_ids: string[];
+  title: string | null;
+  company_name: string | null;
+  past_companies: string[] | null;
+  match_confidence: MatchConfidence | null;
+  company_match_name: string | null;
+  company_domain: string | null;
+  company_linkedin_url: string | null;
+  company_size_band: string | null;
+  company_funding_stage: string | null;
+  company_industries: string[] | null;
+  company_location: string | null;
 };
+
+const COLUMNS =
+  "provider_id, public_identifier, display_name, first_name, last_name, headline, location, industry, profile_url, avatar_url, first_connected_at, account_ids, " +
+  "title, company_name, past_companies, match_confidence, company_match_name, company_domain, company_linkedin_url, company_size_band, company_funding_stage, company_industries, company_location";
 
 /** Removes characters with meaning in PostgREST filter strings. */
 const safeSearch = (q: string) => q.replace(/[,()%*_\\:"']/g, " ").trim().slice(0, 100);
@@ -79,25 +129,30 @@ function fail(error: { message: string } | null) {
 export async function findConnections(db: SupabaseClient, workspaceId: string, input: NetworkQuery): Promise<{ total: number; people: NetworkPerson[] }> {
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
   const offset = Math.max(input.offset ?? 0, 0);
-  let q = db
-    .from("team_network")
-    .select("provider_id, public_identifier, display_name, first_name, last_name, headline, location, industry, profile_url, avatar_url, first_connected_at, account_ids", { count: "exact" })
-    .eq("workspace_id", workspaceId);
+  let q = db.from("network_people").select(COLUMNS, { count: "exact" }).eq("workspace_id", workspaceId);
 
   if (input.linkedin_url) {
     const parsed = parseLinkedInProfileUrl(input.linkedin_url);
     if (!parsed.ok) throw new UserFacingError(`linkedin_url: ${parsed.error}`);
     q = parsed.kind === "sales" ? q.eq("provider_id", parsed.publicIdentifier) : q.eq("public_identifier", parsed.publicIdentifier);
   }
-  if (input.query) {
-    const term = safeSearch(input.query);
-    if (term) q = q.or(["display_name", "first_name", "last_name", "headline", "public_identifier"].map((c) => `${c}.ilike.*${term}*`).join(","));
-  }
-  // Every word must appear, in any order: "vp sales stripe".
+  // Every word must appear, in any order: "vp sales stripe". Each column has a
+  // trigram index, so these contains-searches stay fast on large networks.
   const words = (v: string | undefined) => (v ? safeSearch(v).split(/\s+/).filter(Boolean).slice(0, 6) : []);
+  for (const w of words(input.query)) q = q.like("search_text", `%${w.toLowerCase()}%`);
   for (const w of words(input.headline)) q = q.ilike("headline", `%${w}%`);
   for (const w of words(input.location)) q = q.ilike("location", `%${w}%`);
   for (const w of words(input.industry)) q = q.ilike("industry", `%${w}%`);
+  for (const w of words(input.title)) q = q.ilike("title", `%${w}%`);
+  for (const w of words(input.company)) q = q.or(`company_name.ilike.*${w}*,company_match_name.ilike.*${w}*`);
+  for (const w of words(input.company_industry)) q = q.ilike("company_industries_text", `%${w}%`);
+  if (input.company_size?.length) q = q.in("company_size_band", input.company_size.filter((b) => (SIZE_BANDS as readonly string[]).includes(b)));
+  if (input.funding_stage?.length) q = q.in("company_funding_stage", input.funding_stage.filter((f) => (FUNDING_STAGES as readonly string[]).includes(f)));
+  switch (input.min_match_confidence) {
+    case "high": q = q.eq("match_confidence", "high"); break;
+    case "medium": q = q.in("match_confidence", ["high", "medium"]); break;
+    case "low": q = q.not("match_confidence", "is", null); break;
+  }
   if (input.teammate_account_id) q = q.contains("account_ids", [input.teammate_account_id]);
   const date = (v: string | undefined, label: string) => {
     if (!v) return null;
@@ -127,7 +182,7 @@ export async function findConnections(db: SupabaseClient, workspaceId: string, i
   }
   const { data, error, count } = await q.order("provider_id").range(offset, offset + limit - 1);
   fail(error);
-  const rows = (data ?? []) as ViewRow[];
+  const rows = (data ?? []) as unknown as PersonRow[];
   if (rows.length === 0) return { total: count ?? 0, people: [] };
 
   const providerIds = rows.map((r) => r.provider_id);
@@ -170,6 +225,23 @@ export async function findConnections(db: SupabaseClient, workspaceId: string, i
         headline: r.headline,
         location: r.location,
         industry: r.industry,
+        title: r.title,
+        company: {
+          name: r.company_name,
+          past_companies: r.past_companies ?? [],
+          match: r.match_confidence
+            ? {
+                name: r.company_match_name,
+                domain: r.company_domain,
+                linkedin_url: r.company_linkedin_url,
+                size: r.company_size_band,
+                funding_stage: r.company_funding_stage,
+                industries: r.company_industries ?? [],
+                location: r.company_location,
+                confidence: r.match_confidence,
+              }
+            : null,
+        },
         profile_url: r.profile_url ?? (r.public_identifier ? `https://www.linkedin.com/in/${r.public_identifier}` : null),
         avatar_url: r.avatar_url,
         public_identifier: r.public_identifier,
