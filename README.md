@@ -194,11 +194,14 @@ with trigger steps stay open for 14 days after the last prospect finishes so lat
 
 ### AI reply classification
 
-Every prospect reply, on LinkedIn or by email, is read once by Claude (`lib/ai/reply-classifier.ts`) and labelled
+Every prospect reply, on LinkedIn or by email, is read once by an LLM (`lib/ai/reply-classifier.ts`) and labelled
 `interested`, `question`, `not_now`, `referral`, `not_interested`, `out_of_office`, `unsubscribe` or `other`, with a
-one-line summary, a follow-up date when they give one, and the referred person's details. The call uses structured
-output (validated with zod), low effort, and server-side refusal fallbacks; the reply is passed as delimited data, so a
-message can only ever pick a label. Email replies are classified from the full plain-text body, fetched from Unipile at
+one-line summary, a follow-up date when they give one, and the referred person's details. Gemini is the default
+provider because it's the cheapest for this simple task: `gemini-2.5-flash-lite` ($0.10 / $0.40 per million tokens,
+a small fraction of a cent per reply), then `gemini-3.5-flash-lite` if the key can't use 2.5 (Google only serves 2.5
+Flash-Lite to keys with earlier 2.5 use). If Gemini fails and `ANTHROPIC_API_KEY` is set, Claude (`claude-opus-5-5`,
+low effort, server-side refusal fallbacks) classifies the reply instead. Both use a JSON schema for the answer and the
+result is validated again with zod; the reply is passed as delimited data, so a message can only ever pick a label. Email replies are classified from the full plain-text body, fetched from Unipile at
 that moment and never stored; quoted history is stripped first.
 
 In the campaign builder, **Route replies by what they say** decides what each intent does: use the LinkedIn / email
@@ -215,9 +218,10 @@ Labels show in the Unibox (list and timeline), on the campaign page, and in `rep
 question and referral replies notify the workspace. A referral with a LinkedIn URL becomes a prospect (source
 `referral`, not enrolled anywhere) and a note on the referrer.
 
-Configuration: `ANTHROPIC_API_KEY` enables it (`FOXAIM_REPLY_CLASSIFIER=claude|mock|off` to override,
-`FOXAIM_CLASSIFIER_MODEL`, default `claude-opus-5-5`). Without a key it's off, except in `UNIPILE_MODE=mock`, where a
-keyword stand-in (model `mock`) labels replies for local development.
+Configuration: `GEMINI_API_KEY` (default provider) and/or `ANTHROPIC_API_KEY` enable it.
+`FOXAIM_REPLY_CLASSIFIER=gemini|claude|mock|off` overrides the choice and `FOXAIM_CLASSIFIER_MODEL` the primary
+model (a comma-separated list for Gemini). Without a key it's off, except in `UNIPILE_MODE=mock`, where a keyword
+stand-in (model `mock`) labels replies for local development.
 
 ### Email steps
 

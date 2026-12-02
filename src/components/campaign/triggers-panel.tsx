@@ -62,7 +62,7 @@ type Props = {
   sample?: ProspectVariables;
   emailSender?: string | null;
   /** Reply classifier available on this deployment ("mock" = keyword rules, dev only). */
-  aiMode: "claude" | "mock" | "off";
+  aiMode: "gemini" | "claude" | "mock" | "off";
 };
 
 export function TriggersPanel(p: Props) {
@@ -148,7 +148,7 @@ function IntentRouting(p: Props) {
           <p className="text-xs text-muted-foreground">
             Each reply is read by AI and labelled. Choose what each kind of reply does; anything left on “Use the reply rule above” follows the LinkedIn / email reply settings.
           </p>
-          {p.aiMode === "off" && <p className="text-xs text-warning">AI reply classification is off on this deployment (no ANTHROPIC_API_KEY), so replies use the reply rules above.</p>}
+          {p.aiMode === "off" && <p className="text-xs text-warning">AI reply classification is off on this deployment (no GEMINI_API_KEY or ANTHROPIC_API_KEY), so replies use the reply rules above.</p>}
           {p.aiMode === "mock" && <p className="text-xs text-muted-foreground">Development mode: replies are labelled with simple keyword rules, not AI.</p>}
         </div>
       </div>

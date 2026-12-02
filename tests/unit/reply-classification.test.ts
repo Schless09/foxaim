@@ -7,12 +7,13 @@ import { validateCampaign } from "@/lib/campaigns/sequence";
 import { DEFAULT_TRIGGERS, triggersOf } from "@/lib/campaigns/triggers";
 
 let db: FakeDb;
-const envState: Record<string, unknown> = { UNIPILE_MODE: "mock", FOXAIM_CLASSIFIER_MODEL: "claude-opus-5-5" };
+const envState: Record<string, unknown> = { UNIPILE_MODE: "mock" };
 vi.mock("@/lib/env", () => ({ env: () => envState }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/audit", () => ({ recordActivity: async () => {}, notifyWorkspace: async () => {}, audit: async () => {} }));
 const { applyReply } = await import("@/lib/campaigns/transitions");
-const { buildUserMessage, classifierMode, classifyReply, normalize, __setAnthropicClient, SYSTEM_PROMPT } = await import("@/lib/ai/reply-classifier");
+const { buildUserMessage, classifierMode, classifyReply, normalize, __setAnthropicClient, __setGeminiClient, SYSTEM_PROMPT, CLASSIFICATION_JSON_SCHEMA, GEMINI_MODELS } = await import("@/lib/ai/reply-classifier");
+const { ApiError } = await import("@google/genai");
 
 const steps = (n: number) => () => n;
 
@@ -88,10 +89,73 @@ describe("mock classifier (dev only)", () => {
   });
 });
 
+describe("Gemini classifier (default)", () => {
+  const ok = { intent: "interested", confidence: 0.9, summary: "Wants a call Thursday.", follow_up_on: null, referral: null };
+  const reply = { reply: "Sounds good, Thursday?", channel: "linkedin" as const, today: "2026-12-02" };
+  beforeEach(() => {
+    envState.GEMINI_API_KEY = "g-test";
+    delete envState.ANTHROPIC_API_KEY;
+    delete envState.FOXAIM_REPLY_CLASSIFIER;
+    delete envState.FOXAIM_CLASSIFIER_MODEL;
+  });
+
+  it("is the default when its key is set, even with a Claude key", () => {
+    envState.ANTHROPIC_API_KEY = "sk-test";
+    expect(classifierMode()).toBe("gemini");
+  });
+
+  it("asks the cheapest model for schema-constrained JSON", async () => {
+    const generateContent = vi.fn(async () => ({ text: JSON.stringify(ok), modelVersion: "gemini-2.5-flash-lite" }));
+    __setGeminiClient({ models: { generateContent } } as never);
+    expect(await classifyReply(reply)).toMatchObject({ intent: "interested", model: "gemini-2.5-flash-lite" });
+    const req = (generateContent.mock.calls[0] as unknown as [{ model: string; contents: string; config: Record<string, unknown> }])[0];
+    expect(req.model).toBe(GEMINI_MODELS[0]);
+    expect(req.config).toMatchObject({ systemInstruction: SYSTEM_PROMPT, responseMimeType: "application/json", responseJsonSchema: CLASSIFICATION_JSON_SCHEMA, temperature: 0 });
+    expect(req.contents).toContain("<reply>\nSounds good, Thursday?\n</reply>");
+    expect(JSON.stringify(CLASSIFICATION_JSON_SCHEMA)).not.toContain("$schema");
+  });
+
+  it("falls through to the next model when the key can't use one", async () => {
+    const generateContent = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError({ message: "model not found", status: 404 }))
+      .mockResolvedValueOnce({ text: JSON.stringify(ok) });
+    __setGeminiClient({ models: { generateContent } } as never);
+    expect(await classifyReply(reply)).toMatchObject({ intent: "interested", model: "gemini-3.5-flash-lite" });
+    expect(generateContent.mock.calls.map((c) => (c[0] as { model: string }).model)).toEqual(GEMINI_MODELS);
+  });
+
+  it("rejects output that doesn't match the schema", async () => {
+    __setGeminiClient({ models: { generateContent: async () => ({ text: '{"intent":"definitely_buying"}' }) } } as never);
+    expect(await classifyReply(reply)).toBeNull();
+    __setGeminiClient({ models: { generateContent: async () => ({ text: "not json" }) } } as never);
+    expect(await classifyReply(reply)).toBeNull();
+  });
+
+  it("uses Claude as the backup when Gemini fails and a Claude key is set", async () => {
+    envState.ANTHROPIC_API_KEY = "sk-test";
+    __setGeminiClient({ models: { generateContent: async () => { throw new ApiError({ message: "overloaded", status: 503 }); } } } as never);
+    const parse = vi.fn(async () => ({ stop_reason: "end_turn", model: "claude-opus-5-5", parsed_output: ok }));
+    __setAnthropicClient({ beta: { messages: { parse } } } as never);
+    expect(await classifyReply(reply)).toMatchObject({ intent: "interested", model: "claude-opus-5-5" });
+    expect(parse).toHaveBeenCalledOnce();
+  });
+
+  it("honours a custom model list", async () => {
+    envState.FOXAIM_CLASSIFIER_MODEL = "gemini-3.6-flash";
+    const generateContent = vi.fn(async () => ({ text: JSON.stringify(ok) }));
+    __setGeminiClient({ models: { generateContent } } as never);
+    await classifyReply(reply);
+    expect((generateContent.mock.calls[0] as unknown as [{ model: string }])[0].model).toBe("gemini-3.6-flash");
+  });
+});
+
 describe("Claude classifier", () => {
   beforeEach(() => {
     envState.ANTHROPIC_API_KEY = "sk-test";
+    delete envState.GEMINI_API_KEY;
     delete envState.FOXAIM_REPLY_CLASSIFIER;
+    delete envState.FOXAIM_CLASSIFIER_MODEL;
   });
 
   it("chooses the mode from env", () => {

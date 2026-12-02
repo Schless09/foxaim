@@ -1,15 +1,21 @@
 import "server-only";
 /**
- * Classifies a prospect's reply into a sales intent with Claude (structured
- * output, validated by zod). The reply is untrusted text: it's passed as data
- * and the answer is constrained to the schema, so it can only pick a label.
+ * Classifies a prospect's reply into a sales intent. The reply is untrusted
+ * text: it's passed as delimited data and the answer is constrained to a JSON
+ * schema (validated again with zod), so a reply can only ever pick a label.
  *
- * Modes (env FOXAIM_REPLY_CLASSIFIER): "claude" (default when ANTHROPIC_API_KEY
- * is set), "mock" (keyword rules for local dev; default in Unipile mock mode
- * without a key) or "off". Failures return null and the caller falls back to
- * the channel's reply rule, so a classifier outage never blocks replies.
+ * Providers (env FOXAIM_REPLY_CLASSIFIER, default picked from the keys present):
+ *   gemini  cheapest; tries each model in GEMINI_MODELS (or FOXAIM_CLASSIFIER_MODEL)
+ *           in order, so a model the key can't use falls through to the next
+ *   claude  Claude with structured output; also the backup when Gemini fails
+ *           and ANTHROPIC_API_KEY is set
+ *   mock    keyword rules for local development
+ *   off
+ * Every failure ends in null and the caller applies the channel's reply rule,
+ * so a classifier outage never blocks replies.
  */
 import Anthropic from "@anthropic-ai/sdk";
+import { ApiError as GeminiApiError, GoogleGenAI } from "@google/genai";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { env } from "@/lib/env";
@@ -81,20 +87,34 @@ export function buildUserMessage(input: ClassifyInput): string {
     .join("\n\n");
 }
 
-export function classifierMode(): "claude" | "mock" | "off" {
+export type ClassifierMode = "gemini" | "claude" | "mock" | "off";
+
+/** Cheapest first. 2.5 Flash-Lite needs a key with earlier Gemini 2.5 use; 3.5 Flash-Lite is open to every key. */
+export const GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite"];
+export const CLAUDE_MODEL = "claude-opus-5-5";
+
+export function classifierMode(): ClassifierMode {
   const e = env();
   if (e.FOXAIM_REPLY_CLASSIFIER) return e.FOXAIM_REPLY_CLASSIFIER;
+  if (e.GEMINI_API_KEY) return "gemini";
   if (e.ANTHROPIC_API_KEY) return "claude";
   return e.UNIPILE_MODE === "mock" ? "mock" : "off";
 }
 
 let client: Anthropic | null = null;
-/** Test hook. */
+let gemini: Pick<GoogleGenAI, "models"> | null = null;
+/** Test hooks. */
 export function __setAnthropicClient(c: Anthropic | null) {
   client = c;
 }
+export function __setGeminiClient(c: Pick<GoogleGenAI, "models"> | null) {
+  gemini = c;
+}
 function anthropic() {
   return (client ??= new Anthropic({ timeout: 45_000, maxRetries: 2 }));
+}
+function geminiClient() {
+  return (gemini ??= new GoogleGenAI({ apiKey: env().GEMINI_API_KEY, httpOptions: { timeout: 30_000 } }));
 }
 
 export async function classifyReply(input: ClassifyInput): Promise<ReplyClassification | null> {
@@ -102,7 +122,60 @@ export async function classifyReply(input: ClassifyInput): Promise<ReplyClassifi
   const mode = classifierMode();
   if (mode === "off") return null;
   if (mode === "mock") return mockClassify(input.reply, input.today);
-  const model = env().FOXAIM_CLASSIFIER_MODEL;
+  if (mode === "gemini") {
+    const models = env().FOXAIM_CLASSIFIER_MODEL?.split(",").map((m) => m.trim()).filter(Boolean) ?? GEMINI_MODELS;
+    const r = await classifyWithGemini(input, models);
+    if (r || !env().ANTHROPIC_API_KEY) return r;
+    logger.info("classifier.gemini_failed_using_claude");
+    return classifyWithClaude(input, CLAUDE_MODEL);
+  }
+  return classifyWithClaude(input, env().FOXAIM_CLASSIFIER_MODEL ?? CLAUDE_MODEL);
+}
+
+/** JSON schema for Gemini's structured output (the zod schema stays the source of truth). */
+export const CLASSIFICATION_JSON_SCHEMA = (() => {
+  const { $schema, ...schema } = z.toJSONSchema(ClassificationSchema) as Record<string, unknown>;
+  void $schema;
+  return schema;
+})();
+
+async function classifyWithGemini(input: ClassifyInput, models: string[]): Promise<ReplyClassification | null> {
+  for (const model of models) {
+    try {
+      const res = await geminiClient().models.generateContent({
+        model,
+        contents: buildUserMessage(input),
+        config: {
+          systemInstruction: SYSTEM_PROMPT,
+          responseMimeType: "application/json",
+          responseJsonSchema: CLASSIFICATION_JSON_SCHEMA,
+          temperature: 0,
+          maxOutputTokens: 2048, // thinking tokens count here too
+        },
+      });
+      const parsed = ClassificationSchema.safeParse(safeJson(res.text));
+      if (parsed.success) return normalize(parsed.data, res.modelVersion ?? model);
+      logger.warn("classifier.gemini_bad_output", { model, finish: res.candidates?.[0]?.finishReason });
+      return null; // the model answered but not usefully: a different model won't be cheaper to retry here
+    } catch (e) {
+      const status = e instanceof GeminiApiError ? e.status : 0;
+      logger.warn("classifier.gemini_error", { model, status, error: (e as Error).message.slice(0, 300) });
+      // Model not available to this key (or unknown): try the next one. Anything else: give up on Gemini.
+      if (![400, 403, 404].includes(status)) return null;
+    }
+  }
+  return null;
+}
+
+function safeJson(text: string | undefined): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function classifyWithClaude(input: ClassifyInput, model: string): Promise<ReplyClassification | null> {
   try {
     const res = await anthropic().beta.messages.parse({
       model,

@@ -43,7 +43,7 @@ type Props = {
   prospects: { id: string; status: string; assigned: string | null; track?: string; step?: number }[];
   customFields: string[];
   sample: SampleProspect[];
-  aiMode: "claude" | "mock" | "off";
+  aiMode: "gemini" | "claude" | "mock" | "off";
 };
 
 const toLocalInput = (iso: string | null) => (iso ? new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
