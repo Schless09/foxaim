@@ -46,12 +46,9 @@ function sendingNote(status: CampaignStatus): string {
 // ---------------------------------------------------------------------------
 
 export const listCampaignsQuery = z.object({
-  status: z.enum(CAMPAIGN_STATUSES).optional(),
-  include_archived: z
-    .enum(["true", "false", "1", "0"])
-    .optional()
-    .transform((v) => v === "true" || v === "1"),
-  limit: z.coerce.number().int().min(1).max(200).default(100),
+  status: z.enum(CAMPAIGN_STATUSES).optional().describe("Only return campaigns with this status"),
+  include_archived: z.boolean().optional().describe("Include archived campaigns (default false)"),
+  limit: z.number().int().min(1).max(200).optional().describe("Maximum number of campaigns (default 100)"),
 });
 
 export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaignsQuery>) {
@@ -62,7 +59,7 @@ export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaign
     .is("deleted_at", null);
   if (query.status) q = q.eq("status", query.status);
   else if (!query.include_archived) q = q.neq("status", "archived");
-  const { data, error } = await q.order("created_at", { ascending: false }).limit(query.limit);
+  const { data, error } = await q.order("created_at", { ascending: false }).limit(query.limit ?? 100);
   dbError(error);
   const rows = (data ?? []) as Pick<Campaign, "id" | "name" | "description" | "status" | "created_at" | "launched_at">[];
   return {
@@ -176,15 +173,14 @@ export async function getCampaign(ctx: Ctx, id: string) {
 // POST /campaigns/:id/prospects
 // ---------------------------------------------------------------------------
 
-const optionalText = (max: number) =>
-  z
-    .string()
-    .max(max)
-    .nullish()
-    .transform((v) => v ?? undefined);
+const optionalText = (max: number) => z.string().max(max).nullish();
 
 export const prospectInput = z.object({
-  linkedin_url: z.string().min(1, "linkedin_url is required").max(500),
+  linkedin_url: z
+    .string()
+    .min(1, "linkedin_url is required")
+    .max(500)
+    .describe("LinkedIn profile URL, e.g. https://www.linkedin.com/in/jane-doe (Sales Navigator lead URLs also work)"),
   first_name: optionalText(200),
   last_name: optionalText(200),
   company: optionalText(200),
@@ -193,13 +189,14 @@ export const prospectInput = z.object({
   custom_fields: z
     .record(z.string().min(1).max(64), z.union([z.string().max(1000), z.number(), z.boolean(), z.null()]))
     .optional()
-    .refine((o) => !o || Object.keys(o).length <= 50, "At most 50 custom fields per prospect"),
+    .refine((o) => !o || Object.keys(o).length <= 50, "At most 50 custom fields per prospect")
+    .describe('Values for custom variables used in the campaign\'s messages, e.g. {"pain_point": "hiring"}'),
 });
 
 export const addProspectsBody = z.object({
   prospects: z.array(prospectInput).min(1, "Send at least one prospect").max(MAX_INGEST_BATCH, `At most ${MAX_INGEST_BATCH} prospects per request`),
-  dry_run: z.boolean().default(false),
-  tag: z.string().trim().min(1).max(40).optional(),
+  dry_run: z.boolean().optional().describe("Preview only: nothing is saved. Defaults to false on the REST API and true over MCP."),
+  tag: z.string().trim().min(1).max(40).optional().describe("Tag to apply to every prospect, e.g. 'From Claude'"),
 });
 
 export type AddProspectsInput = z.input<typeof addProspectsBody>;
@@ -224,6 +221,7 @@ function toImportRows(prospects: z.infer<typeof prospectInput>[]) {
 }
 
 export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input: z.infer<typeof addProspectsBody>) {
+  const dryRun = input.dry_run === true;
   const { campaign, steps } = await loadCampaign(ctx, campaignId);
   if (CLOSED.includes(campaign.status)) throw new IngestError("campaign_closed", "Cannot add prospects to a completed or archived campaign");
 
@@ -250,14 +248,14 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
       campaignId: campaign.id,
       tagName: input.tag,
       source: ctx.client === "unknown" ? "api" : `api:${ctx.client}`.slice(0, 64),
-      dryRun: input.dry_run,
+      dryRun: dryRun,
     });
   }
 
   // Preview the first personalized message for the first valid prospect.
   let preview: { action: StepAction; message: string | null; error?: string } | null = null;
   const firstMessageStep = steps.find((s) => s.action !== "profile_visit" && s.body.trim());
-  if (input.dry_run && firstMessageStep && plan.valid[0]) {
+  if (dryRun && firstMessageStep && plan.valid[0]) {
     const c = plan.valid[0];
     const r = renderStep({
       step: firstMessageStep,
@@ -281,7 +279,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
   };
 
   // Audit real changes only: a retry that adds nothing is not logged.
-  if (!input.dry_run && (result.created > 0 || result.addedToCampaign > 0)) {
+  if (!dryRun && (result.created > 0 || result.addedToCampaign > 0)) {
     await audit({
       workspaceId: ctx.workspaceId,
       actorId: ctx.userId,
@@ -295,13 +293,13 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
   }
 
   return {
-    dry_run: input.dry_run,
+    dry_run: dryRun,
     campaign: { id: campaign.id, name: campaign.name, status: campaign.status, sending: sendingNote(campaign.status) },
     summary,
     errors,
     duplicates,
     missing_variables: missing.slice(0, 100),
-    ...(input.dry_run ? { preview } : {}),
+    ...(dryRun ? { preview } : {}),
   };
 }
 

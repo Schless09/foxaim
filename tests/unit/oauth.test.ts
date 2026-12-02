@@ -46,7 +46,7 @@ describe("redirect URIs", () => {
 describe("authorize request checks", () => {
   const good = { responseType: "code", clientId: "c", redirectUri: "https://x/cb", codeChallenge: CHALLENGE, codeChallengeMethod: "S256", scope: null, state: "s", resource: null };
   it("accepts a valid request with default scopes", () => {
-    expect(checkAuthorizeRequest(good, BASE)).toEqual({ ok: true, scopes: ["campaigns:read", "prospects:write"], resource: null });
+    expect(checkAuthorizeRequest(good, BASE)).toEqual({ ok: true, scopes: ["campaigns:read", "prospects:read", "prospects:write"], resource: null });
   });
   it("requires code + PKCE S256", () => {
     expect(checkAuthorizeRequest({ ...good, responseType: "token" }, BASE)).toMatchObject({ ok: false, error: "unsupported_response_type" });
@@ -80,8 +80,8 @@ describe("metadata", () => {
       code_challenge_methods_supported: ["S256"],
     });
     expect(protectedResourceMetadata(BASE)).toMatchObject({ resource: `${BASE}/mcp`, authorization_servers: [BASE] });
-    expect(as.scopes_supported).toEqual(["campaigns:read", "prospects:write"]);
-    expect(protectedResourceMetadata(BASE).scopes_supported).toEqual(["campaigns:read", "prospects:write"]);
+    expect(as.scopes_supported).toEqual(["campaigns:read", "prospects:read", "prospects:write"]);
+    expect(protectedResourceMetadata(BASE).scopes_supported).toEqual(["campaigns:read", "prospects:read", "prospects:write"]);
   });
 });
 

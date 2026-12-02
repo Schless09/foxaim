@@ -17,6 +17,12 @@ const UNIQUE: Record<string, string[][]> = {
   prospect_tags: [["prospect_id", "tag_id"]],
 };
 
+/** SQL ILIKE with % wildcards (case-insensitive). */
+function likeMatch(value: string, pattern: string) {
+  const re = new RegExp(`^${pattern.split("%").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "i");
+  return re.test(value);
+}
+
 export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
@@ -122,7 +128,16 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         return b;
       },
       ilike(c: string, v: string) {
-        filters.push((r) => String(r[c] ?? "").toLowerCase() === v.toLowerCase());
+        filters.push((r) => likeMatch(String(r[c] ?? ""), v));
+        return b;
+      },
+      /** Supports "col.ilike.pattern,col2.eq.value" lists. */
+      or(expr: string) {
+        const parts = expr.split(",").map((p) => {
+          const [col, op, ...rest] = p.split(".");
+          return { col, op, val: rest.join(".") };
+        });
+        filters.push((r) => parts.some(({ col, op, val }) => (op === "ilike" ? likeMatch(String(r[col] ?? ""), val) : op === "eq" ? String(r[col]) === val : false)));
         return b;
       },
       single() {

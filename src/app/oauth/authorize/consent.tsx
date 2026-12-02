@@ -9,9 +9,9 @@ import type { AuthorizeParams } from "@/lib/oauth/validate";
 import { decideAuthorization } from "./actions";
 
 const SCOPE_TEXT: Record<ApiKeyScope, string> = {
-  "campaigns:read": "See your campaigns, their sequences and personalization variables",
-  "prospects:write": "Add prospects to your campaigns, which leads to LinkedIn outreach once a campaign is running",
-  "prospects:read": "See your prospects",
+  "campaigns:read": "See your campaigns, their sequences and your message templates",
+  "prospects:read": "Look up your prospects, their tags and which campaigns they're in",
+  "prospects:write": "Add and tag prospects in your campaigns, which leads to LinkedIn outreach once a campaign is running",
 };
 
 export function ConsentForm(props: {
