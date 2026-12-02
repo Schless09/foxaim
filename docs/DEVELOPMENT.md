@@ -36,7 +36,7 @@ Validated by zod in `src/lib/env.ts`; template in `.env.example`. Empty values (
 | `FOXAIM_UNIPILE_API_KEY` | in live mode | |
 | `UNIPILE_WEBHOOK_SECRET` | in live mode | Webhooks are rejected without it in live mode |
 | `CRON_SECRET` | in production | ≥16 chars. Without it cron routes are open outside production and closed in production |
-| `APP_SECRET` | no | ≥32 chars if set. Validated but **not currently read by any code**; hosted-auth state is a random token, not signed |
+| `APP_SECRET` | no | ≥32 chars if set |
 | `TEST_DATABASE_URL` | for `test:db` | |
 
 `next dev` warns if `FOXAIM_SUPABASE_URL` is not localhost, because that is usually production.
@@ -51,8 +51,7 @@ Validated by zod in `src/lib/env.ts`; template in `.env.example`. Empty values (
   API keys, OAuth. `npm run test:db` creates a throwaway database per file on `TEST_DATABASE_URL`, applies
   `supabase/tests/supabase_shim.sql` (stand-ins for Supabase roles, `auth.users`, `auth.uid()`) and every
   migration, then runs as real `authenticated` users with RLS. Files run serially.
-  The script's default URL is `postgres://postgres@localhost:54329/postgres`, which is **not** the local
-  Supabase DB port (54322); point `TEST_DATABASE_URL` at whichever Postgres you use.
+  Default URL: `postgres://postgres@localhost:54329/postgres`; set `TEST_DATABASE_URL` to use another.
 
 Guard-rail tests to know about before changing code:
 

@@ -49,5 +49,4 @@ any migration or RLS change.
 - `FOXAIM_SUPABASE_URL` and `FOXAIM_SUPABASE_PUBLISHABLE_KEY` are inlined into the client bundle at build
   time via `next.config.ts`; never add server secrets there.
 - Default `UNIPILE_MODE=mock` and per-workspace test mode mean nothing real is sent in development.
-- `linkedin_relations` is written only by the service role; workspace viewers can read it
-  (some code comments still say "service-role only").
+- `linkedin_relations` is written only by the service role; workspace viewers can read it.

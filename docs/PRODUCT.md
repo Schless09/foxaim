@@ -56,10 +56,5 @@ those accounts within conservative safety limits, and work all replies in one in
 Read campaigns and templates, search prospects and the team network, add prospects to campaigns and tag
 them. Launching campaigns, sending messages, deleting data and team/credential management are
 deliberately **not** exposed. Reference: [api.md](api.md), [mcp.md](mcp.md). The full list of what is
-kept internal, and why, is `src/lib/api/internal-actions.ts`.
-
-## Not in the product today
-
-Based on the code (planned status unknown): billing (`companies.plan` exists but nothing reads it), write
-scopes for campaigns/templates/inbox in the API (marked `later: true` in `internal-actions.ts`),
-email or other channels besides LinkedIn, and read-receipt sync back to LinkedIn.
+kept internal, and why, is `src/lib/api/internal-actions.ts`; entries marked `later: true` are
+candidates to expose once a write scope exists.

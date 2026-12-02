@@ -44,8 +44,7 @@ All endpoints were checked against https://developer.unipile.com/v2.0 (Dec 2026)
 
 `connectAccount` / `reconnectAccount` (accounts page, manager role, 10 per user per hour) call
 `startHostedAuth` (`src/lib/sync/accounts.ts`), which generates a random `state`, stores its sha256 in
-`unipile_auth_sessions` with an expiry, and redirects to Unipile. (`APP_SECRET` is not involved, despite
-the comment in `.env.example`.) The account is attached to the
+`unipile_auth_sessions` with an expiry, and redirects to Unipile. The account is attached to the
 workspace when Unipile redirects to `/api/accounts/callback` and/or sends `account.add` /
 `account.reconnect`.
 
