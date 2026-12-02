@@ -127,7 +127,8 @@ Response (`201`, or `200` for dry runs):
                "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1, "first_degree": 1 },
   "first_degree": {
     "count": 1, "connected_to_campaign_sender": 0, "mode": "keep", "handled": "kept in this campaign",
-    "by_teammate": [{ "account_id": "…", "name": "Sarah", "count": 1, "is_campaign_sender": false }],
+    "by_teammate": [{ "account_id": "…", "name": "Sarah", "count": 1, "is_campaign_sender": false, "is_primary_sender": true }],
+    "primary_sender": { "account_id": "…", "name": "Sarah", "usable": true },
     "still_syncing": [],
     "prospects": [{ "linkedin_url": "https://www.linkedin.com/in/jane-doe", "connected_to": ["Sarah"] }],
     "suggestion": "1 of these leads are already 1st-degree connections (1 with Sarah). …"
@@ -164,6 +165,14 @@ in the workspace, and `first_degree` reports who is already connected to whom.
   connected only to teammates who can't send right now stay in this campaign.
   A dry run reports what would happen as `split`.
 - `skip`: they're left out.
+
+**Primary sender.** On the LinkedIn Accounts page, a manager can mark one account
+as the workspace's primary sender ("Make primary sender"). When several teammates
+are connected to a lead, the primary sender takes it whenever it can send
+(connected, not paused). If it can't, or isn't connected to that lead, the lead
+goes to another connected teammate: a sender on the campaign first, then
+whoever has the lightest load. In a regular campaign the same rule applies among
+that campaign's senders. Leads nobody knows are still assigned round robin.
 
 Each account's full connection list is imported in the background after it is
 connected. Until that finishes, the account is listed in `still_syncing` and

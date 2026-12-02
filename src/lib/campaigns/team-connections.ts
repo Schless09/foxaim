@@ -31,6 +31,11 @@ export type TeamAccount = {
 
 export type TeamConnections = {
   accounts: Map<string, TeamAccount>;
+  /**
+   * The workspace's primary ("alpha") sender, if set and still connected to the
+   * workspace. Wins whenever it is one of several teammates connected to a lead.
+   */
+  primaryAccountId: string | null;
   /** lead key -> ids of team accounts connected to that lead */
   matches: Map<string, string[]>;
 };
@@ -60,8 +65,12 @@ export async function findTeamConnections(relationsDb: SupabaseClient, workspace
       usable: a.status === "running" && !a.is_paused && !a.is_locked,
     });
   }
+  const { data: ws, error: wsError } = await relationsDb.from("workspace_settings").select("primary_sender_account_id").eq("workspace_id", workspaceId).maybeSingle();
+  if (wsError) throw new Error(wsError.message);
+  const primary = (ws?.primary_sender_account_id as string | null | undefined) ?? null;
+  const primaryAccountId = primary && accounts.has(primary) ? primary : null;
   const matches = new Map<string, string[]>();
-  if (leads.length === 0 || accounts.size === 0) return { accounts, matches };
+  if (leads.length === 0 || accounts.size === 0) return { accounts, primaryAccountId, matches };
 
   // Index the leads by every identifier we can match on. Sales Navigator ids
   // are LinkedIn member ids, so public identifiers are also tried as provider ids.
@@ -98,7 +107,7 @@ export async function findTeamConnections(relationsDb: SupabaseClient, workspace
     if (e) throw new Error(e.message);
     for (const r of (data ?? []) as Rel[]) hit(byPublic.get(lower(r.public_identifier) ?? ""), r.account_id);
   }
-  return { accounts, matches };
+  return { accounts, primaryAccountId, matches };
 }
 
 /** Lead refs for existing prospects, by id. Unknown / other-workspace ids are dropped. */
@@ -134,19 +143,26 @@ export async function leadsForCandidates(
 
 /**
  * Picks the teammate who should message a warm lead: someone connected to
- * them and able to send, preferring `preferred` accounts (e.g. senders already
- * on the campaign), then the lightest current load. Returns null if no
- * connected account can send.
+ * them and able to send. Order: the workspace's primary sender, then
+ * `preferred` accounts (e.g. senders already on the campaign), then the
+ * lightest current load. Returns null if no connected account can send.
  */
 export function pickConnectedSender(
   connected: string[],
   accounts: Map<string, Pick<TeamAccount, "usable">>,
   load: Map<string, number>,
   preferred: Set<string> = new Set(),
+  primaryAccountId: string | null = null,
 ): string | null {
   const pool = connected.filter((id) => accounts.get(id)?.usable);
   if (!pool.length) return null;
-  pool.sort((a, b) => Number(preferred.has(b)) - Number(preferred.has(a)) || (load.get(a) ?? 0) - (load.get(b) ?? 0) || a.localeCompare(b));
+  pool.sort(
+    (a, b) =>
+      Number(b === primaryAccountId) - Number(a === primaryAccountId) ||
+      Number(preferred.has(b)) - Number(preferred.has(a)) ||
+      (load.get(a) ?? 0) - (load.get(b) ?? 0) ||
+      a.localeCompare(b),
+  );
   return pool[0];
 }
 
@@ -155,7 +171,9 @@ export type FirstDegreeSummary = {
   count: number;
   /** ...of which at least one connected teammate is a sender on the campaign. */
   connected_to_campaign_sender: number;
-  by_teammate: { account_id: string; name: string; count: number; is_campaign_sender: boolean }[];
+  by_teammate: { account_id: string; name: string; count: number; is_campaign_sender: boolean; is_primary_sender: boolean }[];
+  /** The workspace's primary sender (sends whenever it is connected to the lead and can send). */
+  primary_sender: { account_id: string; name: string; usable: boolean } | null;
   /** Teammates whose connection list is still importing: matches may be incomplete. */
   still_syncing: { account_id: string; name: string }[];
 };
@@ -173,13 +191,16 @@ export function summarizeTeamConnections(tc: TeamConnections, campaignSenderIds:
     count: tc.matches.size,
     connected_to_campaign_sender: viaSender,
     by_teammate: [...per.entries()]
-      .map(([id, count]) => ({ account_id: id, name: tc.accounts.get(id)?.name ?? "LinkedIn account", count, is_campaign_sender: senders.has(id) }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      .map(([id, count]) => ({ account_id: id, name: tc.accounts.get(id)?.name ?? "LinkedIn account", count, is_campaign_sender: senders.has(id), is_primary_sender: id === tc.primaryAccountId }))
+      .sort((a, b) => Number(b.is_primary_sender) - Number(a.is_primary_sender) || b.count - a.count || a.name.localeCompare(b.name)),
+    primary_sender: tc.primaryAccountId
+      ? { account_id: tc.primaryAccountId, name: tc.accounts.get(tc.primaryAccountId)!.name, usable: tc.accounts.get(tc.primaryAccountId)!.usable }
+      : null,
     still_syncing: [...tc.accounts.values()].filter((a) => !a.synced).map((a) => ({ account_id: a.accountId, name: a.name })),
   };
 }
 
 /** "5 with Sarah, 3 with Mike" */
 export function describeTeammates(s: Pick<FirstDegreeSummary, "by_teammate">): string {
-  return s.by_teammate.map((t) => `${t.count} with ${t.name}`).join(", ");
+  return s.by_teammate.map((t) => `${t.count} with ${t.name}${t.is_primary_sender ? " (primary sender)" : ""}`).join(", ");
 }

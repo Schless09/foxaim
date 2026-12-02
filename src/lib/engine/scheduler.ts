@@ -81,6 +81,7 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   const cap = new Map((settings ?? []).map((s) => [s.account_id as string, s.daily_action_limit as number]));
   // Prefer a sender who is already connected to the prospect.
   let connectedTo = new Map<string, string[]>();
+  let primaryAccountId: string | null = null;
   try {
     const tc = await findTeamConnections(
       admin,
@@ -91,6 +92,7 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
       }),
     );
     connectedTo = tc.matches;
+    primaryAccountId = tc.primaryAccountId;
   } catch (e) {
     logger.warn("scheduler.team_connections_failed", { campaign: campaign.id, error: (e as Error).message });
   }
@@ -98,6 +100,7 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
     unassigned.map((u) => u.id as string),
     senders.map((s) => ({ ...s, currentLoad: loadMap.get(s.accountId) ?? 0, dailyCapacity: cap.get(s.accountId) ?? 1 })),
     connectedTo,
+    primaryAccountId,
   );
   const byAccount = new Map<string, string[]>();
   for (const [cp, acc] of assignment) byAccount.set(acc, [...(byAccount.get(acc) ?? []), cp]);

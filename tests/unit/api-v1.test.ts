@@ -51,6 +51,7 @@ beforeEach(() => {
     campaign_prospects: [{ id: "cp-old", workspace_id: WS, campaign_id: CAMP, prospect_id: "p-old" }],
     linkedin_accounts: [],
     linkedin_relations: [],
+    workspace_settings: [{ workspace_id: WS, primary_sender_account_id: null }],
   });
 });
 
@@ -270,6 +271,29 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
       expect(body.summary).toMatchObject({ created: 1, added_to_campaign: 1, first_degree: 2 });
       expect(db.tables.prospects.map((p) => p.linkedin_url_normalized)).not.toContain("https://www.linkedin.com/in/warm-one");
       expect(db.tables.campaigns).toHaveLength(4);
+    });
+
+    it("the primary sender takes leads it is connected to, even over a campaign sender", async () => {
+      // Both Mike (a campaign sender) and Sarah (primary) know warm-two.
+      db.tables.linkedin_relations.push({ account_id: "acc2", workspace_id: WS, provider_id: "ACo2", public_identifier: "warm-two" });
+      db.tables.workspace_settings[0].primary_sender_account_id = "acc2";
+      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }), params(CAMP))).json();
+      expect(body.first_degree.primary_sender).toEqual({ account_id: "acc2", name: "Sarah", usable: true });
+      expect(body.first_degree.by_teammate[0]).toMatchObject({ name: "Sarah", is_primary_sender: true, count: 2 });
+      const target = db.tables.campaigns.find((c) => c.name === "Founders · 1st connections")!;
+      expect(db.tables.campaign_prospects.filter((c) => c.campaign_id === target.id).map((c) => c.assigned_account_id)).toEqual(["acc2", "acc2"]);
+    });
+
+    it("falls back to another connected teammate when the primary sender can't send", async () => {
+      db.tables.linkedin_relations.push({ account_id: "acc2", workspace_id: WS, provider_id: "ACo2", public_identifier: "warm-two" });
+      db.tables.workspace_settings[0].primary_sender_account_id = "acc2";
+      db.tables.linkedin_accounts[1].is_paused = true;
+      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }), params(CAMP))).json();
+      expect(body.first_degree.primary_sender).toMatchObject({ name: "Sarah", usable: false });
+      // warm-two goes to Mike; warm-one (only Sarah knows them) stays in the source campaign.
+      expect(body.split).toMatchObject({ moved: 1, no_usable_teammate: 1 });
+      const target = db.tables.campaigns.find((c) => c.name === "Founders · 1st connections")!;
+      expect(db.tables.campaign_prospects.filter((c) => c.campaign_id === target.id).map((c) => c.assigned_account_id)).toEqual(["acc1"]);
     });
 
     it("split refuses a target campaign that sends connection requests", async () => {

@@ -19,3 +19,11 @@ update public.linkedin_relations
 create index linkedin_relations_ws_provider_idx on public.linkedin_relations (workspace_id, provider_id);
 create index linkedin_relations_ws_public_idx on public.linkedin_relations (workspace_id, public_identifier)
   where public_identifier is not null;
+
+-- Primary ("alpha") sender: when several teammates are connected to a lead,
+-- this account sends whenever it is one of them and can send.
+alter table public.workspace_settings
+  add column primary_sender_account_id uuid,
+  add constraint workspace_settings_primary_sender_fk
+    foreign key (workspace_id, primary_sender_account_id)
+    references public.linkedin_accounts (workspace_id, id) on delete set null (primary_sender_account_id);

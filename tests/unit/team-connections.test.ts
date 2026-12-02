@@ -91,6 +91,9 @@ describe("team connection lookup", () => {
 
   it("picks a connected teammate who can send, preferring campaign senders then lighter load", async () => {
     const tc = await findTeamConnections(db.client, WS, [{ key: "p", publicIdentifier: "jane" }]);
+    // The primary sender wins over campaign senders and load.
+    const usable2 = new Map([["a", { usable: true }], ["c", { usable: true }]]);
+    expect(pickConnectedSender(["a", "c"], usable2, new Map([["c", 9]]), new Set(["a"]), "c")).toBe("c");
     // Mike is paused, so Sarah sends even though Mike is preferred.
     expect(pickConnectedSender(["a", "b"], tc.accounts, new Map(), new Set(["b"]))).toBe("a");
     const usable = new Map([["a", { usable: true }], ["c", { usable: true }]]);

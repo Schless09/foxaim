@@ -11,6 +11,7 @@
  *  - A prospect who is already a 1st-degree connection of an eligible sender
  *    goes to that sender (warm DM beats a cold invite from someone else),
  *    the least loaded one if several are connected. Load still counts.
+ *  - Among several connected senders, the workspace's primary sender wins.
  */
 
 export type SenderInfo = {
@@ -25,6 +26,8 @@ export function roundRobinAssign(
   senders: SenderInfo[],
   /** prospect id -> account ids already connected to that prospect */
   connectedTo: Map<string, string[]> = new Map(),
+  /** Workspace primary sender: preferred over other connected senders. */
+  primaryAccountId: string | null = null,
 ): Map<string, string> {
   const pool = senders
     .filter((s) => s.eligible && s.dailyCapacity > 0)
@@ -41,7 +44,7 @@ export function roundRobinAssign(
   for (const pid of [...warm, ...prospectIds.filter((p) => !warmSet.has(p))]) {
     const connected = connectedTo.get(pid);
     const candidates = warmSet.has(pid) ? pool.filter((s) => connected!.includes(s.accountId)) : pool;
-    const pick = [...candidates].sort(byLoad)[0];
+    const pick = (warmSet.has(pid) && candidates.find((s) => s.accountId === primaryAccountId)) || [...candidates].sort(byLoad)[0];
     result.set(pid, pick.accountId);
     pick.load += 1;
   }

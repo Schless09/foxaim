@@ -40,6 +40,19 @@ describe("round robin assignment", () => {
     expect(m.get("p4")).toBe("a");
   });
 
+  it("prefers the primary sender among connected senders, but not for cold prospects", () => {
+    const senders = [
+      { accountId: "me", eligible: true, currentLoad: 50, dailyCapacity: 20 },
+      { accountId: "team", eligible: true, currentLoad: 0, dailyCapacity: 20 },
+    ];
+    const m = roundRobinAssign(["warm", "cold", "teamOnly"], senders, new Map([["warm", ["me", "team"]], ["teamOnly", ["team"]]]), "me");
+    expect(m.get("warm")).toBe("me");
+    expect(m.get("cold")).toBe("team");
+    expect(m.get("teamOnly")).toBe("team");
+    // A primary sender that isn't eligible on the campaign is ignored.
+    expect(roundRobinAssign(["warm"], [senders[1]], new Map([["warm", ["me", "team"]]]), "me").get("warm")).toBe("team");
+  });
+
   it("estimates workload from limits", () => {
     expect(estimateWorkload({ prospects: 100, stepsPerProspect: 3, hasConnectionStep: true, senders: [{ dailyActionCeiling: 50, dailyInviteCeiling: 20 }, { dailyActionCeiling: 50, dailyInviteCeiling: 20 }] })).toEqual({ actions: 300, days: 3 });
     expect(estimateWorkload({ prospects: 10, stepsPerProspect: 1, hasConnectionStep: false, senders: [] }).days).toBeNull();

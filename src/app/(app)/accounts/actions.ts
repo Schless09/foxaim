@@ -45,6 +45,20 @@ export const setAccountPaused = action(z.object({ accountId: z.string().uuid(), 
   return { ok: true };
 });
 
+/**
+ * Primary ("alpha") sender: when several teammates are already connected to a
+ * lead, this account is the one that messages them (if it can send).
+ * Managers can set it; workspace_settings is admin-only under RLS, so the
+ * write goes through the service role after the role check, scoped to the workspace.
+ */
+export const setPrimarySender = action(z.object({ accountId: z.string().uuid().nullable() }), async ({ accountId }) => {
+  const { workspace, user } = accountId ? await loadAccount(accountId, "manager") : await requireWorkspace("manager");
+  check(await createAdminClient().from("workspace_settings").update({ primary_sender_account_id: accountId }).eq("workspace_id", workspace.id));
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "workspace.primary_sender_set", entityType: "linkedin_account", entityId: accountId ?? undefined });
+  revalidatePath("/accounts");
+  return { ok: true };
+});
+
 const time = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, "Use HH:MM");
 export const updateAccountSettings = action(
   z

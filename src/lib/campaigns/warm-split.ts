@@ -102,7 +102,7 @@ export async function splitWarmLeads(
       result.already_contacted++;
       continue;
     }
-    const pick = pickConnectedSender(accountIds, tc.accounts, load, sourceSenders);
+    const pick = pickConnectedSender(accountIds, tc.accounts, load, sourceSenders, tc.primaryAccountId);
     if (!pick) {
       result.no_usable_teammate++;
       continue;

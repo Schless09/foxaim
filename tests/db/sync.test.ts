@@ -59,6 +59,16 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     await expect(pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_s')", [ws2])).rejects.toThrow(/duplicate/);
   });
 
+  it("the primary sender must be one of the workspace's accounts and clears when it is deleted", async () => {
+    const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_primary') returning id", [ws])).rows[0].id;
+    await pool.query("update workspace_settings set primary_sender_account_id = $1 where workspace_id = $2", [a, ws]);
+    const u3 = await createUser(pool, "p@x.com");
+    const ws3 = (await asUser(pool, u3, (c) => c.query("select create_company('P') as r"))).rows[0].r.workspace_id;
+    await expect(pool.query("update workspace_settings set primary_sender_account_id = $1 where workspace_id = $2", [a, ws3])).rejects.toThrow(/foreign key/);
+    await pool.query("delete from linkedin_accounts where id = $1", [a]);
+    expect((await pool.query("select primary_sender_account_id from workspace_settings where workspace_id = $1", [ws])).rows[0].primary_sender_account_id).toBeNull();
+  });
+
   it("account settings are created automatically with the workspace timezone", async () => {
     await pool.query("update workspace_settings set default_timezone = 'Europe/Paris' where workspace_id = $1", [ws]);
     const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_tz') returning id", [ws])).rows[0].id;
