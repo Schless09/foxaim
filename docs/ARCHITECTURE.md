@@ -25,6 +25,14 @@ src/
   app/docs/                public developer docs rendered from docs/api.md and docs/mcp.md
   components/              UI (shadcn/radix in components/ui, product components alongside)
   lib/auth/context.ts      session + workspace context, role checks (requireWorkspace, requirePageContext)
+  lib/actions.ts           action(schema, fn) wrapper for server actions, UserFacingError, check()
+  lib/workspace/           company/workspace creation, switching, notifications actions
+  lib/audit.ts             writes audit_logs entries
+  lib/rate-limit.ts        enforceRateLimit() over the check_rate_limit SQL function
+  lib/logger.ts            structured JSON logging
+  lib/cron.ts              cron bearer-token check
+  lib/db/types.ts          hand-written TypeScript row types (keep in sync with migrations)
+  lib/docs/                loads and renders the public docs (docs/api.md, docs/mcp.md)
   lib/supabase/            server (RLS-bound), browser and admin (service-role) clients
   lib/unipile/             typed v2 client, error classification, mock, webhook signatures
   lib/engine/              safety gate, scheduler, executor, reconciler, worker tick

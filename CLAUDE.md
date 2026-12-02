@@ -14,6 +14,9 @@ Unipile API v2, deployed on Vercel. Overview in `README.md`; details in `docs/`:
 - `docs/api.md`, `docs/mcp.md`: **public** docs, rendered at `/docs`. Keep them user-facing; internal
   notes belong in the other files. `tests/unit/docs.test.ts` checks their headings and links.
 
+When your change affects anything the docs describe, update them in the same commit (table in
+"Keeping docs current" in `AGENTS.md`).
+
 ## Verify your work
 
 ```bash

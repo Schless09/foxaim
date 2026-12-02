@@ -20,16 +20,16 @@ those accounts within conservative safety limits, and work all replies in one in
 
 | Page | Min. role to act | What it does |
 |---|---|---|
-| Dashboard | viewer | Workspace overview and recent activity |
-| Campaigns | manager | Create and edit campaigns: senders, schedule (timezone, days, hours), sequence steps, missing-variable policy; launch, pause, archive; manage enrolled prospects and sender assignment; banner for leads already known by a teammate with a one-click "split" |
-| Prospects | member (manager to enroll) | CSV import wizard, tags, notes, add to campaigns (with a 1st-degree check), delete |
-| Network | member | Every teammate's LinkedIn connections, one row per person: filter by headline, location, industry, teammate, connection date, FoxAim status; save as prospects; open a conversation |
-| Unibox | member | Three-column inbox across all accounts with realtime updates; NEW CONNECTION cards; reply (through the safety gate), status (open / needs reply / archived), read state, internal notes |
-| LinkedIn Accounts | manager | Connect / reconnect via Unipile Hosted Auth, pause, daily limits and sending hours, mark the workspace **primary sender**, remove (admin) |
-| Templates | member | Reusable messages in folders, with spintax and variables |
-| Workspaces & team | admin | Create/rename workspaces, invite members, change roles, remove members (anyone can leave a workspace themselves) |
-| Settings | admin | Test mode, emergency stop (managers can turn it on), default timezone, webhook retention; personal profile |
-| Settings → API keys | manager | Create/revoke API keys, see and disconnect OAuth-connected apps |
+| Dashboard `/dashboard` | viewer | Workspace overview and recent activity |
+| Campaigns `/campaigns`, `/campaigns/new`, `/campaigns/<id>`, `/campaigns/<id>/edit` | manager | Create and edit campaigns: senders, schedule (timezone, days, hours), sequence steps, missing-variable policy; launch, pause, archive; manage enrolled prospects and sender assignment; banner for leads already known by a teammate with a one-click "split" |
+| Prospects `/prospects` | member (manager to enroll) | CSV import wizard, tags, notes, add to campaigns (with a 1st-degree check), delete |
+| Network `/network` | member | Every teammate's LinkedIn connections, one row per person: filter by headline, location, industry, teammate, connection date, FoxAim status; save as prospects; open a conversation |
+| Unibox `/unibox` | member | Three-column inbox across all accounts with realtime updates; NEW CONNECTION cards; reply (through the safety gate), status (open / needs reply / archived), read state, internal notes |
+| LinkedIn Accounts `/accounts` | manager | Connect / reconnect via Unipile Hosted Auth, pause, daily limits and sending hours, mark the workspace **primary sender**, remove (admin) |
+| Templates `/templates` | member | Reusable messages in folders, with spintax and variables |
+| Workspaces & team `/workspaces` | admin | Create/rename workspaces, invite members, change roles, remove members (anyone can leave a workspace themselves) |
+| Settings `/settings` | admin | Test mode, emergency stop (managers can turn it on), default timezone, webhook retention; personal profile |
+| API keys `/settings/api-keys` | manager | Create/revoke API keys, see and disconnect OAuth-connected apps |
 | `/docs` | public | Developer docs for the REST API and MCP server |
 
 ## Core concepts

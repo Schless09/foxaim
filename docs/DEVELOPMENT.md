@@ -59,6 +59,7 @@ Guard-rail tests to know about before changing code:
 |---|---|
 | `tests/unit/architecture.test.ts` | Anything but the executor calls LinkedIn-mutating Unipile methods; the executor acts without claiming through the safety gate; the service-role client or secrets reach a client component; a server-only module lacks `import "server-only"` |
 | `tests/unit/api-coverage.test.ts` | A server action is neither covered by an operation nor in `INTERNAL_ONLY`; an operation is missing from `docs/api.md` or `docs/mcp.md` |
+| `tests/unit/docs-coverage.test.ts` | A migration, table, env var, npm script, app page, cron job or `src/lib` module isn't mentioned in the internal docs, or a doc links to a missing file (see "Keeping docs current" in `AGENTS.md`) |
 | `tests/unit/docs.test.ts` | The public docs (`docs/api.md`, `docs/mcp.md`) have broken headings or links, or render raw HTML |
 
 ## Conventions
