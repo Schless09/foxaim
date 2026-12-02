@@ -112,6 +112,12 @@ export type Campaign = {
   variable_fallbacks: Record<string, string>;
   /** Mailbox that sends this campaign's email steps (null = no email steps possible). */
   email_account_id: string | null;
+  /** Triggers: see lib/campaigns/triggers.ts. */
+  on_accept: "continue" | "branch";
+  on_not_accepted: "stop" | "branch";
+  invite_timeout_days: number;
+  on_linkedin_reply: "stop" | "continue" | "branch";
+  on_email_reply: "stop" | "continue" | "branch";
   launched_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -128,6 +134,7 @@ export type CampaignStep = {
   template_id: string | null;
   subject: string | null;
   body: string;
+  track: "main" | "accepted" | "not_accepted" | "linkedin_reply" | "email_reply";
 };
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
@@ -142,6 +149,9 @@ export type CampaignProspect = {
   prospect_id: string;
   assigned_account_id: string | null;
   status: CpStatus;
+  track: CampaignStep["track"];
+  track_started_at: string | null;
+  replied_via: "linkedin" | "email" | null;
   current_step: number;
   next_action_at: string | null;
   connection_status: ConnectionState;

@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SpintaxEditor } from "@/components/spintax-editor";
 import { Field } from "@/components/forms";
-import { EMAIL_SUBJECT_MAX, STEP_LABEL, WAITS_FOR_CONNECTION, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { EMAIL_SUBJECT_MAX, STEP_LABEL, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { waitsForConnection, type StepTrack } from "@/lib/campaigns/triggers";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
 
@@ -16,10 +17,34 @@ const HELP: Record<StepAction, string> = {
   message: "Sent once the prospect is a 1st-degree connection. The delay counts from when they accept.",
   profile_visit: "Views the prospect's profile so they get a visit notification.",
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
-  email: "Sent from your connected mailbox. After a connection request, it waits for acceptance: set the wait to 0 to email as soon as they connect. Prospects without an email address skip this step.",
+  email: "Sent from your connected mailbox. Prospects without an email address skip this step.",
 };
 
-export function SequenceBuilder({ steps, onChange, templates, customFields, issues, locked, sample, emailSender }: { steps: StepInput[]; onChange: (s: StepInput[]) => void; templates: Template[]; customFields: string[]; issues: SequenceIssue[]; locked: boolean; sample?: ProspectVariables; emailSender?: string | null }) {
+/** What the first step's wait counts from, on each trigger's steps. */
+const START_LABEL: Record<Exclude<StepTrack, "main">, string> = {
+  accepted: "after they accept",
+  not_accepted: "after the invitation times out",
+  linkedin_reply: "after their LinkedIn reply",
+  email_reply: "after their email reply",
+};
+const FIRST_DELAY: Record<StepTrack, number> = { main: 0, accepted: 0, not_accepted: 0, linkedin_reply: 60, email_reply: 60 };
+
+export function SequenceBuilder({
+  steps, onChange, templates, customFields, issues, locked, sample, emailSender, track = "main", acceptBranch = false,
+}: {
+  steps: StepInput[];
+  onChange: (s: StepInput[]) => void;
+  templates: Template[];
+  customFields: string[];
+  issues: SequenceIssue[];
+  locked: boolean;
+  sample?: ProspectVariables;
+  emailSender?: string | null;
+  /** Which part of the campaign these steps belong to (main sequence or a trigger). */
+  track?: StepTrack;
+  /** Main track only: acceptance branches to the "When they accept" steps. */
+  acceptBranch?: boolean;
+}) {
   const update = (i: number, patch: Partial<StepInput>) => onChange(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const move = (i: number, dir: -1 | 1) => {
     const next = [...steps];
@@ -27,13 +52,18 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
     onChange(next);
   };
   const hasInvite = steps.some((s) => s.action === "connection_request");
+  const isMain = track === "main";
+  const canInvite = isMain || track === "linkedin_reply" || track === "email_reply";
   // An email right after the invitation defaults to "as soon as they accept".
-  const defaultDelay = (action: StepAction) => (!steps.length ? 0 : action === "email" && steps[steps.length - 1].action === "connection_request" ? 0 : 60 * 24 * 2);
-  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: null, template_id: null }]);
+  const defaultDelay = (action: StepAction) =>
+    !steps.length ? FIRST_DELAY[track] : action === "email" && steps[steps.length - 1].action === "connection_request" && !acceptBranch ? 0 : 60 * 24 * 2;
+  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: null, template_id: null, track }]);
+  const waitsHere = (a: StepAction) => isMain && hasInvite && waitsForConnection(a, "main", { on_accept: acceptBranch ? "branch" : "continue" });
 
   return (
     <div className="space-y-0">
-      {locked && <p className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">Prospects are already moving through this sequence: you can edit messages and delays, but not add, remove or reorder steps.</p>}
+      {locked && <p className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">Prospects are already on these steps: you can edit messages and delays, but not add, remove or reorder steps.</p>}
+      {!isMain && steps.length === 0 && <p className="mb-2 pl-10 text-xs text-muted-foreground">No steps yet.</p>}
       {steps.map((s, i) => {
         const Icon = ICON[s.action];
         const stepIssues = issues.filter((x) => x.step === i + 1);
@@ -42,13 +72,14 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
         return (
           <div key={s.id ?? `new-${i}`} className="relative pl-10">
             <div className="absolute top-0 bottom-0 left-[15px] w-px bg-border" />
-            {i > 0 && (
-              <div className="relative flex items-center gap-2 py-3 text-xs text-muted-foreground">
+            {(i > 0 || !isMain) && (
+              <div className="relative flex flex-wrap items-center gap-2 py-3 text-xs text-muted-foreground">
                 <Clock className="absolute -left-[33px] size-4 rounded-full bg-background p-0.5" />
                 Wait
                 <Input type="number" min={0} max={365} value={days} onChange={(e) => update(i, { delay_minutes: Math.max(0, Number(e.target.value)) * 1440 + hours * 60 })} className="h-7 w-16" aria-label="Days" /> days
                 <Input type="number" min={0} max={23} value={hours} onChange={(e) => update(i, { delay_minutes: days * 1440 + Math.min(23, Math.max(0, Number(e.target.value))) * 60 })} className="h-7 w-16" aria-label="Hours" /> hours
-                {WAITS_FOR_CONNECTION.includes(s.action) && hasInvite && <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span>}
+                {!isMain && i === 0 && <span>{START_LABEL[track as Exclude<StepTrack, "main">]}{s.delay_minutes === 0 ? " (right away)" : ""}</span>}
+                {waitsHere(s.action) && <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span>}
               </div>
             )}
             <div className={cn("relative rounded-xl border bg-card", stepIssues.some((x) => x.level === "error") && "border-destructive/50")}>
@@ -116,7 +147,7 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
               <DropdownMenuLabel className="text-xs text-muted-foreground">Actions</DropdownMenuLabel>
               {(Object.keys(STEP_LABEL) as StepAction[]).map((a) => {
                 const I = ICON[a];
-                return <DropdownMenuItem key={a} disabled={a === "connection_request" && hasInvite} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
+                return <DropdownMenuItem key={a} disabled={a === "connection_request" && (hasInvite || !canInvite)} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
               })}
               <DropdownMenuSeparator />
               <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them. Email steps need a connected mailbox.</p>

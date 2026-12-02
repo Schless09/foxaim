@@ -72,7 +72,9 @@ The campaign, its sequence, and which personalization variables prospects need.
 {
   "campaign": { "id": "…", "name": "Founders", "status": "active", "accepts_prospects": true,
                 "sending": "Active: new prospects are assigned to a sender and start …",
-                "prospect_count": 120, "sender_count": 2, "schedule": { … } },
+                "prospect_count": 120, "sender_count": 2, "schedule": { … },
+                "triggers": { "on_accept": "branch", "on_not_accepted": "stop", "invite_timeout_days": 30,
+                              "on_linkedin_reply": "stop", "on_email_reply": "branch" } },
   "variables": {
     "used": ["company", "first_name", "pain_point"],
     "standard": ["company", "first_name"],
@@ -81,9 +83,17 @@ The campaign, its sequence, and which personalization variables prospects need.
     "fallbacks": { "company": "your team" },
     "policy": "fallback"
   },
-  "steps": [{ "position": 0, "action": "connection_request", "delay_minutes": 0, "body": "Hi {{first_name}} …" }]
+  "steps": [
+    { "track": "main", "position": 0, "action": "connection_request", "delay_minutes": 0, "body": "Hi {{first_name}} …" },
+    { "track": "accepted", "position": 1, "action": "email", "delay_minutes": 0, "subject": "Great to connect", "body": "…" }
+  ]
 }
 ```
+
+`track` says which part of the campaign a step belongs to: `main` (the sequence every prospect starts
+on), or the steps a trigger starts: `accepted` (invitation accepted), `not_accepted` (no acceptance
+after `invite_timeout_days`), `linkedin_reply` or `email_reply`. A trigger set to `branch` runs its
+track; `stop` ends the prospect's sequence; `continue` (acceptance and replies) keeps the main sequence going.
 
 Prospects missing a `required` variable are skipped when the message is sent.
 Send custom variables in `custom_fields`.

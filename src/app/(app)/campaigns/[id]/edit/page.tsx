@@ -20,7 +20,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
     supabase.from("account_settings").select("*").eq("workspace_id", workspace.id),
     supabase.from("templates").select("*").eq("workspace_id", workspace.id).is("deleted_at", null).order("name"),
     supabase.from("tags").select("id, name").eq("workspace_id", workspace.id).order("name"),
-    supabase.from("campaign_prospects").select("id, status, assigned_account_id, prospect_id").eq("campaign_id", id).limit(20000),
+    supabase.from("campaign_prospects").select("id, status, assigned_account_id, prospect_id, track, current_step").eq("campaign_id", id).limit(20000),
     supabase.from("prospect_custom_fields").select("key").eq("workspace_id", workspace.id).limit(2000),
     supabase.from("email_accounts").select("*").eq("workspace_id", workspace.id).is("deleted_at", null).order("created_at"),
   ]);
@@ -43,7 +43,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
       settings={(settings ?? []) as AccountSettings[]}
       templates={(templates ?? []) as Template[]}
       tags={(tags ?? []) as { id: string; name: string }[]}
-      prospects={(cps ?? []).map((c) => ({ id: c.id as string, status: c.status as string, assigned: c.assigned_account_id as string | null }))}
+      prospects={(cps ?? []).map((c) => ({ id: c.id as string, status: c.status as string, assigned: c.assigned_account_id as string | null, track: c.track as string, step: c.current_step as number }))}
       customFields={[...new Set((fields ?? []).map((f) => f.key as string))].sort()}
       sample={(sampleProspects ?? []).map((p) => ({
         ...p,

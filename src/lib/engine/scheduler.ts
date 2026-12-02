@@ -10,13 +10,13 @@ import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
-import { WAITS_FOR_CONNECTION } from "@/lib/campaigns/sequence";
+import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
+import { applyInviteTimeouts } from "@/lib/campaigns/transitions";
 import { normalizeEmail } from "@/lib/email/address";
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 
 const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
-export const INVITE_EXPIRY_DAYS = 30;
 export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
 
 export async function scheduleCampaigns(now = new Date()) {
@@ -96,13 +96,8 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
 async function scheduleCampaign(c: Campaign, now: Date): Promise<number> {
   const admin = createAdminClient();
   await assignUnassigned(c);
-  // Invitations never accepted within the expiry window end the sequence for that prospect.
-  await admin
-    .from("campaign_prospects")
-    .update({ status: "completed", completed_at: now.toISOString(), last_error: "Invitation not accepted" })
-    .eq("campaign_id", c.id)
-    .eq("status", "waiting_connection")
-    .lt("invited_at", new Date(now.getTime() - INVITE_EXPIRY_DAYS * 86400_000).toISOString());
+  // Invitations not accepted in time: end the sequence or start the "not accepted" steps.
+  await applyInviteTimeouts(c, now);
   if (!isWithinWindow(now, c)) return 0;
 
   const { data: stepRows } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
@@ -132,12 +127,13 @@ async function scheduleCampaign(c: Campaign, now: Date): Promise<number> {
 
 async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: CampaignProspect): Promise<boolean> {
   const admin = createAdminClient();
-  const step = steps[cp.current_step];
+  const track = trackOf(cp);
+  const step = stepsForTrack(steps, track)[cp.current_step];
   if (!step) {
     await admin.from("campaign_prospects").update({ status: "completed", completed_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
     return false;
   }
-  if (WAITS_FOR_CONNECTION.includes(step.action) && cp.connection_status === "pending") {
+  if (cp.connection_status === "pending" && waitsForConnection(step.action, track, triggersOf(c))) {
     await admin.from("campaign_prospects").update({ status: "waiting_connection", next_action_at: null }).eq("id", cp.id);
     return false;
   }
@@ -208,6 +204,15 @@ async function maybeComplete(c: Campaign) {
     .in("status", ["pending", "in_progress", "waiting_connection", "unassigned", "paused"]);
   const { count: total } = await admin.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", c.id);
   if ((total ?? 0) > 0 && (open ?? 0) === 0) {
+    // With trigger steps, late events (a reply, a late acceptance) can still restart a prospect: wait a grace period.
+    if (anyBranch(triggersOf(c))) {
+      const { count: recent } = await admin
+        .from("campaign_prospects")
+        .select("id", { count: "exact", head: true })
+        .eq("campaign_id", c.id)
+        .gt("completed_at", new Date(Date.now() - TRIGGER_GRACE_DAYS * 86400_000).toISOString());
+      if ((recent ?? 0) > 0) return false;
+    }
     await completeCampaign(c, "all prospects processed");
     return true;
   }

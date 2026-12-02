@@ -16,7 +16,8 @@ import { getUnipile, UnipileError, describeUnipileError } from "@/lib/unipile";
 import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { CampaignProspect, CampaignStep, EmailAccount, LinkedInAccount, Prospect, SendingJob } from "@/lib/db/types";
-import { WAITS_FOR_CONNECTION } from "@/lib/campaigns/sequence";
+import { stepsForTrack, trackOf, triggersOf, waitsForConnection } from "@/lib/campaigns/triggers";
+import { applyAccept } from "@/lib/campaigns/transitions";
 import { normalizeEmail } from "@/lib/email/address";
 import { claimJob } from "./safety";
 import { emailHtmlFromText } from "./render";
@@ -326,7 +327,10 @@ export async function advanceCampaignProspect(ctx: Pick<Ctx, "job">, r: ActionRe
   if (!cp) return;
   const c = cp as CampaignProspect;
   const { data: steps } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.campaign_id).order("position");
-  const list = (steps ?? []) as CampaignStep[];
+  const track = trackOf(c);
+  const list = stepsForTrack((steps ?? []) as CampaignStep[], track);
+  const { data: camp } = await admin.from("campaigns").select("on_accept").eq("id", c.campaign_id).single();
+  const triggers = triggersOf(camp);
   const now = new Date();
   const patch: Record<string, unknown> = { last_error: null };
 
@@ -336,18 +340,22 @@ export async function advanceCampaignProspect(ctx: Pick<Ctx, "job">, r: ActionRe
   }
   const connection = (patch.connection_status as string) ?? c.connection_status;
   const nextIndex = c.current_step + 1;
-  const next = list.find((s) => s.position === nextIndex) ?? list[nextIndex];
+  const next = list[nextIndex];
   patch.current_step = nextIndex;
 
   if (!next) {
     Object.assign(patch, { status: "completed", completed_at: now.toISOString(), next_action_at: null });
-  } else if (WAITS_FOR_CONNECTION.includes(next.action) && connection !== "connected") {
+  } else if (connection !== "connected" && waitsForConnection(next.action, track, triggers)) {
     Object.assign(patch, { status: connection === "pending" ? "waiting_connection" : "in_progress", next_action_at: connection === "pending" ? null : new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() });
   } else {
     Object.assign(patch, { status: "in_progress", next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() });
   }
   if (["replied", "completed", "failed", "skipped"].includes(c.status)) return; // terminal; don't resurrect
   await admin.from("campaign_prospects").update(patch).eq("id", c.id);
+  // Already a connection when we tried to invite: that counts as accepted for the campaign's trigger.
+  if (ctx.job.action === "connection_request" && r.alreadyConnected && triggers.on_accept === "branch") {
+    await applyAccept(c.id, now.toISOString());
+  }
 }
 
 async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {

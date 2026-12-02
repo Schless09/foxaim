@@ -1,9 +1,10 @@
 /** Sequence validation (pure, shared by the builder UI and server actions). */
 import { validateSpintax } from "@/lib/spintax";
 import type { StepAction } from "@/lib/db/types";
+import { isBranch, stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
 
-export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null };
-export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string };
+export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack };
+export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string; track?: StepTrack };
 
 export const STEP_LABEL: Record<StepAction, string> = {
   connection_request: "Connection request",
@@ -13,11 +14,13 @@ export const STEP_LABEL: Record<StepAction, string> = {
   email: "Email",
 };
 
-/** Steps that wait for a pending invitation to be accepted before they run. */
-export const WAITS_FOR_CONNECTION: readonly StepAction[] = ["message", "email"];
 export const EMAIL_SUBJECT_MAX = 200;
 
-export function validateSequence(steps: StepInput[], opts: { anySenderCanInmail?: boolean; hasEmailAccount?: boolean } = {}): SequenceIssue[] {
+type ValidateOpts = { anySenderCanInmail?: boolean; hasEmailAccount?: boolean; track?: StepTrack; acceptBranch?: boolean };
+
+/** Validates ONE track's steps. `track` adapts connection-related checks to what's known about the prospect there. */
+export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): SequenceIssue[] {
+  const track = opts.track ?? "main";
   const issues: SequenceIssue[] = [];
   if (steps.length === 0) issues.push({ step: null, level: "error", message: "Add at least one step." });
   if (steps.length > 12) issues.push({ step: null, level: "error", message: "A sequence can have at most 12 steps." });
@@ -40,14 +43,54 @@ export function validateSequence(steps: StepInput[], opts: { anySenderCanInmail?
       }
       if (!s.body.trim()) issues.push({ step: n, level: "error", message: "Email body is empty." });
       if (opts.hasEmailAccount === false) issues.push({ step: n, level: "error", message: "Choose an email account to send from (Senders step)." });
-      if (firstInvite === -1 || firstInvite > i) {
+      if (track === "main" && !opts.acceptBranch && (firstInvite === -1 || firstInvite > i)) {
         issues.push({ step: n, level: "warning", message: "No connection request before this email: it is sent after the delay, without waiting for a connection." });
       }
     }
-    if (s.action === "message" && (firstInvite === -1 || firstInvite > i)) {
-      issues.push({ step: n, level: "warning", message: "No connection request before this message: only prospects who are already 1st-degree connections will receive it." });
+    if (s.action === "message") {
+      if (track === "main" && (firstInvite === -1 || firstInvite > i)) {
+        issues.push({ step: n, level: "warning", message: "No connection request before this message: only prospects who are already 1st-degree connections will receive it." });
+      } else if (track === "main" && opts.acceptBranch) {
+        issues.push({ step: n, level: "warning", message: "Acceptance starts the “When they accept” steps, so this message never runs. Move it there." });
+      } else if (track === "not_accepted") {
+        issues.push({ step: n, level: "warning", message: "LinkedIn messages need a connection: this only sends if they accept later." });
+      } else if (track === "email_reply") {
+        issues.push({ step: n, level: "warning", message: "Only sent if the prospect is a 1st-degree connection." });
+      }
     }
+    if (s.action === "connection_request" && track === "accepted") issues.push({ step: n, level: "error", message: "They're already connected at this point." });
+    if (s.action === "connection_request" && track === "not_accepted") issues.push({ step: n, level: "error", message: "Their invitation is still pending at this point." });
     if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
   });
   return issues;
 }
+
+/** Validates the main sequence and every trigger's steps; issues carry their track. */
+export function validateCampaign(steps: StepInput[], triggers: CampaignTriggers, opts: Omit<ValidateOpts, "track" | "acceptBranch"> = {}): SequenceIssue[] {
+  const issues: SequenceIssue[] = [];
+  const main = stepsForTrack(steps, "main");
+  const hasInvite = main.some((s) => s.action === "connection_request");
+  for (const track of STEP_TRACKS) {
+    const list = stepsForTrack(steps, track);
+    if (track === "main") {
+      issues.push(...validateSequence(list, { ...opts, track, acceptBranch: isBranch(triggers, "accepted") }).map((i) => ({ ...i, track })));
+      continue;
+    }
+    const on = isBranch(triggers, track);
+    if (!on) {
+      if (list.length) issues.push({ step: null, track, level: "warning", message: `${TRACK_LABEL[track]}: ${list.length} step${list.length === 1 ? "" : "s"} won't run because the trigger isn't set to run steps.` });
+      continue;
+    }
+    if ((track === "accepted" || track === "not_accepted") && !hasInvite) {
+      issues.push({ step: null, track, level: "error", message: `${TRACK_LABEL[track]}: add a connection request to the sequence to use this trigger.` });
+    }
+    if (!list.length) {
+      issues.push({ step: null, track, level: "error", message: `${TRACK_LABEL[track]}: add at least one step, or choose another option.` });
+      continue;
+    }
+    issues.push(...validateSequence(list, { ...opts, track }).map((i) => ({ ...i, track })));
+  }
+  return issues;
+}
+
+export const issueLabel = (i: SequenceIssue) => `${i.track && i.track !== "main" && i.step ? `${TRACK_LABEL[i.track]}, step ${i.step}: ` : i.step ? `Step ${i.step}: ` : ""}${i.message}`;

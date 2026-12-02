@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { CampaignStatusBadge } from "@/components/status";
 import { PageBody, Section } from "@/components/shell/page";
 import { STEP_LABEL } from "@/lib/campaigns/sequence";
+import { isBranch, STEP_TRACKS, stepsForTrack, TRACK_LABEL, triggersOf, type TriggerTrack } from "@/lib/campaigns/triggers";
 import { CampaignControls } from "./controls";
 import { SendersPanel } from "./senders-panel";
 import { CampaignProspects } from "./prospects";
@@ -24,19 +25,24 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }] = await Promise.all([
     supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position"),
     supabase.from("campaign_senders").select("account_id, is_paused, linkedin_accounts(*)").eq("campaign_id", id),
-    supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, last_error, replied_at, connected_at, prospects(id, first_name, last_name, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
+    supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, track, last_error, replied_at, connected_at, prospects(id, first_name, last_name, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
     supabase.from("sending_logs").select("id, account_id, action, outcome, message, created_at, detail, prospects(first_name, last_name)").eq("campaign_id", id).order("created_at", { ascending: false }).limit(40),
   ]);
 
   const rows = (cps ?? []) as unknown as {
-    id: string; status: string; connection_status: string; assigned_account_id: string | null; current_step: number; last_error: string | null;
+    id: string; status: string; connection_status: string; assigned_account_id: string | null; current_step: number; track: string; replied_at: string | null; last_error: string | null;
     prospects: { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; avatar_url: string | null; linkedin_url_normalized: string };
   }[];
+  const allSteps = (steps ?? []) as CampaignStep[];
+  const triggers = triggersOf(campaign);
+  const triggerNote = (t: TriggerTrack) =>
+    t === "accepted" ? "Starts when they accept the invitation" : t === "not_accepted" ? `Starts if they haven't accepted after ${triggers.invite_timeout_days} days` : t === "linkedin_reply" ? "Starts when they reply on LinkedIn" : "Starts when they reply by email";
   const count = (f: (r: (typeof rows)[number]) => boolean) => rows.filter(f).length;
   const total = rows.length;
   const invited = count((r) => r.connection_status === "pending" || r.connection_status === "connected");
   const connected = count((r) => r.connection_status === "connected");
-  const replied = count((r) => r.status === "replied");
+  // A reply counts whatever the trigger did with it (stop, keep going, follow-ups).
+  const replied = count((r) => Boolean(r.replied_at));
   const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : "—");
 
   const senderViews = (senders ?? []).map((s) => {
@@ -48,7 +54,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
       assigned: mine.length,
       invited: mine.filter((r) => r.connection_status !== "unknown" && r.connection_status !== "not_connected").length,
       connected: mine.filter((r) => r.connection_status === "connected").length,
-      replied: mine.filter((r) => r.status === "replied").length,
+      replied: mine.filter((r) => Boolean(r.replied_at)).length,
       sent: (logs ?? []).filter((l) => l.account_id === s.account_id && (l.outcome === "success" || l.outcome === "simulated")).length,
     };
   });
@@ -112,20 +118,24 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
               )}
             </Section>
           </div>
-          <Section title="Sequence">
-            <ol className="divide-y">
-              {((steps ?? []) as CampaignStep[]).map((s, i) => (
-                <li key={s.id} className="px-5 py-3">
-                  <p className="text-sm font-medium">{i + 1}. {STEP_LABEL[s.action]}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {i === 0 ? "Immediately" : `${Math.floor(s.delay_minutes / 1440)}d ${Math.floor((s.delay_minutes % 1440) / 60)}h later`} · {rows.filter((r) => r.current_step === i && ["pending", "in_progress", "waiting_connection"].includes(r.status)).length} at this step
-                  </p>
-                  {s.action === "email" && s.subject && <p className="mt-1 truncate text-xs">Subject: {s.subject}</p>}
-                  {s.body && <p className="mt-1 line-clamp-2 font-mono text-[11px] text-muted-foreground">{s.body}</p>}
-                </li>
-              ))}
-            </ol>
-          </Section>
+          <div className="space-y-6">
+            {STEP_TRACKS.filter((t) => t === "main" || (isBranch(triggers, t as TriggerTrack) && stepsForTrack(allSteps, t).length > 0)).map((t) => (
+              <Section key={t} title={TRACK_LABEL[t]} description={t === "main" ? undefined : triggerNote(t as TriggerTrack)}>
+                <ol className="divide-y">
+                  {stepsForTrack(allSteps, t).map((s, i) => (
+                    <li key={s.id} className="px-5 py-3">
+                      <p className="text-sm font-medium">{i + 1}. {STEP_LABEL[s.action]}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {i === 0 && t === "main" ? "Immediately" : `${Math.floor(s.delay_minutes / 1440)}d ${Math.floor((s.delay_minutes % 1440) / 60)}h later`} · {rows.filter((r) => (r.track ?? "main") === t && r.current_step === i && ["pending", "in_progress", "waiting_connection"].includes(r.status)).length} at this step
+                      </p>
+                      {s.action === "email" && s.subject && <p className="mt-1 truncate text-xs">Subject: {s.subject}</p>}
+                      {s.body && <p className="mt-1 line-clamp-2 font-mono text-[11px] text-muted-foreground">{s.body}</p>}
+                    </li>
+                  ))}
+                </ol>
+              </Section>
+            ))}
+          </div>
         </div>
       ) : (
         <CampaignProspects

@@ -8,7 +8,6 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Field, FormError } from "@/components/forms";
@@ -17,8 +16,10 @@ import { AccountStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { ImportWizard } from "@/components/import-wizard";
 import { SequenceBuilder } from "./sequence-builder";
+import { TriggersPanel } from "./triggers-panel";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
-import { validateSequence, STEP_LABEL, type StepInput } from "@/lib/campaigns/sequence";
+import { issueLabel, validateCampaign, STEP_LABEL, type StepInput } from "@/lib/campaigns/sequence";
+import { describeTriggers, isBranch, STEP_TRACKS, stepsForTrack, trackOf, triggersOf, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "@/lib/campaigns/triggers";
 import { estimateWorkload } from "@/lib/campaigns/assignment";
 import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIABLES, type ProspectVariables } from "@/lib/personalization";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
@@ -38,7 +39,7 @@ type Props = {
   settings: AccountSettings[];
   templates: Template[];
   tags: { id: string; name: string }[];
-  prospects: { id: string; status: string; assigned: string | null }[];
+  prospects: { id: string; status: string; assigned: string | null; track?: string; step?: number }[];
   customFields: string[];
   sample: SampleProspect[];
 };
@@ -62,21 +63,27 @@ export function CampaignBuilder(p: Props) {
     window_start: p.campaign.window_start.slice(0, 5),
     window_end: p.campaign.window_end.slice(0, 5),
     assignment_mode: p.campaign.assignment_mode,
-    stop_on_reply: p.campaign.stop_on_reply,
     missing_variable_policy: p.campaign.missing_variable_policy,
     variable_fallbacks: p.campaign.variable_fallbacks ?? {},
   });
   const [senders, setSenders] = useState<string[]>(p.senderIds);
   const [emailAccountId, setEmailAccountId] = useState<string | null>(p.campaign.email_account_id ?? null);
-  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id })));
+  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s) })));
+  const [triggers, setTriggers] = useState<CampaignTriggers>(triggersOf(p.campaign));
+  const stepsFor = (t: StepTrack) => stepsForTrack(steps, t);
+  const setStepsFor = (t: StepTrack, list: StepInput[]) => setSteps(STEP_TRACKS.flatMap((x) => (x === t ? list.map((s) => ({ ...s, track: t })) : stepsForTrack(steps, x))));
+  const mainSteps = stepsFor("main");
   const [existingTag, setExistingTag] = useState<string>("all");
 
   const selectedAccounts = p.accounts.filter((a) => senders.includes(a.id));
   const anyInmail = selectedAccounts.some((a) => a.can_send_inmail);
-  const issues = validateSequence(steps, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId) });
-  const hasEmailStep = steps.some((s) => s.action === "email");
+  const issues = validateCampaign(steps, triggers, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId) });
+  const hasEmailStep = steps.some((s) => s.action === "email" && (trackOf(s) === "main" || isBranch(triggers, trackOf(s) as Exclude<StepTrack, "main">)));
   const mailbox = p.emailAccounts.find((m) => m.id === emailAccountId) ?? null;
-  const locked = p.campaign.status !== "draft" && p.prospects.some((x) => !["pending", "unassigned"].includes(x.status));
+  const live = p.campaign.status !== "draft";
+  const lockedTracks = Object.fromEntries(
+    STEP_TRACKS.map((t) => [t, live && p.prospects.some((x) => (x.track ?? "main") === t && (t !== "main" || !["pending", "unassigned"].includes(x.status)))]),
+  ) as Record<StepTrack, boolean>;
   const firstSample: ProspectVariables = p.sample[0] ? { ...p.sample[0], custom: p.sample[0].custom } : SAMPLE_PROSPECT;
 
   const save = async (which: number): Promise<boolean> => {
@@ -89,7 +96,7 @@ export function CampaignBuilder(p: Props) {
       r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
       if (r.ok) r = await setCampaignEmailAccount({ id: p.campaign.id, emailAccountId });
     } else if (which === 4) {
-      r = await saveSteps({ id: p.campaign.id, steps });
+      r = await saveSteps({ id: p.campaign.id, steps: steps.map((s) => ({ ...s, track: trackOf(s) })), triggers });
     }
     if (!r.ok) setError(r.error ?? "Could not save");
     return r.ok;
@@ -119,8 +126,8 @@ export function CampaignBuilder(p: Props) {
   const unassigned = p.prospects.filter((x) => !x.assigned).length;
   const workload = estimateWorkload({
     prospects: p.prospects.length,
-    stepsPerProspect: steps.length,
-    hasConnectionStep: steps.some((s) => s.action === "connection_request"),
+    stepsPerProspect: mainSteps.length,
+    hasConnectionStep: mainSteps.some((s) => s.action === "connection_request"),
     senders: selectedAccounts.filter((a) => a.status === "running" && !a.is_paused).map((a) => {
       const s = p.settings.find((x) => x.account_id === a.id);
       return { dailyActionCeiling: s?.daily_action_limit ?? 0, dailyInviteCeiling: s?.daily_invite_limit ?? 0 };
@@ -136,7 +143,7 @@ export function CampaignBuilder(p: Props) {
   selectedAccounts.filter((a) => a.is_paused).forEach((a) => warnings.push(`${a.display_name ?? "An account"} is paused.`));
   if (p.prospects.length === 0) warnings.push("No prospects in this campaign yet.");
   if (details.assignment_mode === "manual" && unassigned > 0) warnings.push(`${unassigned} prospects have no sender assigned and won't be contacted until you assign them.`);
-  issues.filter((i) => i.level === "warning").forEach((i) => warnings.push(`Step ${i.step}: ${i.message}`));
+  issues.filter((i) => i.level === "warning").forEach((i) => warnings.push(issueLabel(i)));
   if (hasEmailStep && mailbox && (mailbox.status !== "running" || mailbox.is_paused)) warnings.push(`${mailbox.email_address ?? "The email account"} is ${mailbox.is_paused ? "paused" : mailbox.status}. Emails wait until it's healthy again.`);
   const noEmail = p.sample.filter((x) => !x.email?.trim()).length;
   if (hasEmailStep && noEmail > 0) warnings.push(`${noEmail} of ${p.sample.length} sampled prospects have no email address: they skip the email step (unless their LinkedIn profile shares one) and continue the sequence.`);
@@ -198,10 +205,6 @@ export function CampaignBuilder(p: Props) {
               <p className="text-xs text-muted-foreground">Each sender account&apos;s own working hours and limits also apply.</p>
             </div>
             <div className="space-y-4 rounded-xl border p-4">
-              <label className="flex items-center justify-between gap-4">
-                <span><span className="block text-sm font-medium">Stop sequence when the prospect replies</span><span className="text-xs text-muted-foreground">Recommended. Remaining steps are cancelled on the first reply.</span></span>
-                <Switch checked={details.stop_on_reply} onCheckedChange={(v) => setDetails({ ...details, stop_on_reply: v })} />
-              </label>
               <div className="space-y-2">
                 <span className="block text-sm font-medium">When a personalization variable is empty</span>
                 <Select value={details.missing_variable_policy} onValueChange={(v) => setDetails({ ...details, missing_variable_policy: v as "skip" | "fallback" })}>
@@ -330,7 +333,33 @@ export function CampaignBuilder(p: Props) {
         )}
 
         {step === 4 && (
-          <SequenceBuilder steps={steps} onChange={setSteps} templates={p.templates} customFields={p.customFields} issues={issues} locked={locked} sample={firstSample} emailSender={mailbox?.email_address ?? null} />
+          <div className="space-y-10">
+            <SequenceBuilder
+              steps={mainSteps}
+              onChange={(s) => setStepsFor("main", s)}
+              templates={p.templates}
+              customFields={p.customFields}
+              issues={issues.filter((i) => (i.track ?? "main") === "main")}
+              locked={lockedTracks.main}
+              sample={firstSample}
+              emailSender={mailbox?.email_address ?? null}
+              acceptBranch={triggers.on_accept === "branch"}
+            />
+            <TriggersPanel
+              triggers={triggers}
+              onTriggersChange={setTriggers}
+              stepsFor={stepsFor}
+              setStepsFor={setStepsFor}
+              issues={issues}
+              lockedTracks={lockedTracks}
+              hasInvite={mainSteps.some((s) => s.action === "connection_request")}
+              hasMailbox={Boolean(emailAccountId)}
+              templates={p.templates}
+              customFields={p.customFields}
+              sample={firstSample}
+              emailSender={mailbox?.email_address ?? null}
+            />
+          </div>
         )}
 
         {step === 5 && (
@@ -361,7 +390,7 @@ export function CampaignBuilder(p: Props) {
             <div className="rounded-xl border">
               <p className="border-b px-4 py-2.5 text-sm font-medium">Sequence</p>
               <ol className="divide-y">
-                {steps.map((s, i) => (
+                {mainSteps.map((s, i) => (
                   <li key={i} className="flex gap-3 px-4 py-2.5 text-sm">
                     <span className="w-5 text-muted-foreground tabular-nums">{i + 1}.</span>
                     <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}</span>
@@ -370,15 +399,33 @@ export function CampaignBuilder(p: Props) {
                 ))}
               </ol>
             </div>
+            {STEP_TRACKS.filter((t) => t !== "main" && isBranch(triggers, t as Exclude<StepTrack, "main">) && stepsFor(t).length > 0).map((t) => (
+              <div key={t} className="rounded-xl border">
+                <p className="border-b px-4 py-2.5 text-sm font-medium">{TRACK_LABEL[t]}</p>
+                <ol className="divide-y">
+                  {stepsFor(t).map((s, i) => (
+                    <li key={i} className="flex gap-3 px-4 py-2.5 text-sm">
+                      <span className="w-5 text-muted-foreground tabular-nums">{i + 1}.</span>
+                      <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}</span>
+                      <span className="flex-1 truncate text-muted-foreground">{`after ${Math.round(s.delay_minutes / 60)}h · `}{s.action === "email" && s.subject ? `${s.subject} · ` : ""}{s.body.replace(/\s+/g, " ").slice(0, 90)}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            ))}
+            <div className="rounded-xl border px-4 py-3 text-sm">
+              <p className="font-medium">Triggers</p>
+              <ul className="text-muted-foreground">{describeTriggers(triggers).map((d) => <li key={d}>{d}</li>)}</ul>
+            </div>
             <div className="rounded-xl border px-4 py-3 text-sm">
               <p className="font-medium">Schedule</p>
               <p className="text-muted-foreground">
-                {details.working_days.map((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).join(", ")} · {details.window_start}–{details.window_end} ({details.timezone}) · {details.stop_on_reply ? "stops on reply" : "continues after replies"} · {details.assignment_mode === "round_robin" ? "round robin" : "manual assignment"}
+                {details.working_days.map((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).join(", ")} · {details.window_start}–{details.window_end} ({details.timezone}) · {details.assignment_mode === "round_robin" ? "round robin" : "manual assignment"}
               </p>
             </div>
             {(warnings.length > 0 || blocking.length > 0) && (
               <div className="space-y-1.5 rounded-xl border border-warning/40 bg-warning/5 p-4">
-                {blocking.map((b, i) => <p key={`b${i}`} className="flex gap-2 text-sm text-destructive"><AlertTriangle className="mt-0.5 size-4 shrink-0" />{b.step ? `Step ${b.step}: ` : ""}{b.message}</p>)}
+                {blocking.map((b, i) => <p key={`b${i}`} className="flex gap-2 text-sm text-destructive"><AlertTriangle className="mt-0.5 size-4 shrink-0" />{issueLabel(b)}</p>)}
                 {warnings.map((w, i) => <p key={i} className="flex gap-2 text-sm"><AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />{w}</p>)}
               </div>
             )}

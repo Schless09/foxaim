@@ -1,4 +1,5 @@
 import "server-only";
+import { applyReply } from "@/lib/campaigns/transitions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
@@ -183,26 +184,17 @@ export async function storeMessage(args: {
   return { inserted: true };
 }
 
-/** Prospect replied: stop the campaign sequence for them if configured. */
+/** Prospect replied on LinkedIn: the campaign's reply trigger decides (stop, keep going, or run follow-ups). */
 async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">, conversation: Conversation) {
   if (!conversation.prospect_id) return;
-  const admin = createAdminClient();
-  const { data: cps } = await admin
+  const { data: cps } = await createAdminClient()
     .from("campaign_prospects")
-    .select("id, campaign_id, status, campaigns(stop_on_reply, name)")
+    .select("id")
     .eq("prospect_id", conversation.prospect_id)
     .eq("assigned_account_id", account.id)
-    .in("status", ["pending", "in_progress", "waiting_connection"]);
-  for (const cp of cps ?? []) {
-    const camp = cp.campaigns as unknown as { stop_on_reply: boolean; name: string } | null;
-    if (!camp?.stop_on_reply) continue;
-    await admin.from("campaign_prospects").update({ status: "replied", replied_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
-    await admin
-      .from("sending_jobs")
-      .update({ status: "cancelled", last_error: "prospect_replied", completed_at: new Date().toISOString() })
-      .eq("campaign_prospect_id", cp.id)
-      .eq("status", "scheduled");
-  }
+    .in("status", ["pending", "in_progress", "waiting_connection", "completed"]);
+  const at = new Date().toISOString();
+  for (const cp of cps ?? []) await applyReply(cp.id as string, "linkedin", at);
 }
 
 /** Entry point for message.new webhooks and reconciliation. */

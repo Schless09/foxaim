@@ -174,15 +174,34 @@ Each acceptance creates a `connection_event`, a NEW CONNECTION timeline entry in
 even with no messages), a notification naming the receiving account and the campaign, and advances the
 prospect's sequence. The next step is still scheduled through the safety gate.
 
+### Campaign triggers
+
+Every prospect follows their own thread through a campaign. They start on the main sequence, and four events,
+configured per campaign in the builder's Sequence step, can switch them onto other steps:
+
+| Trigger | Options | Example |
+|---|---|---|
+| Invitation accepted | continue the sequence (default), or run the “When they accept” steps | Email them the moment they connect |
+| Not accepted after N days | end (default), or run the “If not accepted” steps | Reach them by email instead |
+| Reply on LinkedIn | stop (default), keep going, or run follow-up steps | Send a calendar link by email |
+| Reply by email | stop (default), keep going, or run follow-up steps | Send a LinkedIn message |
+
+Each trigger's steps are a full sequence (LinkedIn or email actions, delays counted from the event). Switching
+cancels the pending steps being left, a reply while reply follow-ups are running stops everything, and a late
+acceptance after the “not accepted” path still starts the “accept” steps. All transitions go through
+`lib/campaigns/transitions.ts`, and the decision rules are pure functions in `lib/campaigns/triggers.ts`. Campaigns
+with trigger steps stay open for 14 days after the last prospect finishes so late events still fire.
+
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn
 (`providers: ["google", "outlook", "imap"]`); Foxaim never sees the password. In the campaign builder, pick the
 **Email sender** on the Senders step, then add **Email** steps (subject + body, both with spintax and `{{variables}}`).
 
-- **Send on acceptance.** An email step placed after the connection request waits for the invitation to be accepted,
-  like a LinkedIn message. With a wait of 0 it is scheduled as soon as any of the acceptance signals above fires, and
-  sent inside the campaign's sending window.
+- **Send on acceptance.** Either set the “Invitation accepted” trigger to run steps and put the email there, or place
+  the email after the connection request in the main sequence (it waits for acceptance, like a LinkedIn message). With
+  a wait of 0 it is scheduled as soon as any of the acceptance signals above fires, and sent inside the campaign's
+  sending window.
 - **Recipient.** The prospect's `email` (CSV import or API). If it's empty, Foxaim asks LinkedIn once, in live mode, for
   the address a 1st-degree connection chose to share (best effort) and saves it. Prospects without an address skip the
   email step and continue the sequence; they are never dropped from the campaign.
@@ -191,8 +210,8 @@ Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Au
   LinkedIn quotas, and mailbox errors (expired auth, throttling) pause the mailbox, not the LinkedIn account.
 - **Never resent blindly.** A timeout or 5xx on send is an unknown outcome. There is no reliable way to look the email up,
   so it is not retried: after a few checks it is marked dead, managers are notified, and the sequence moves on.
-- **Replies and bounces.** `email.new` from a prospect's address to the campaign mailbox marks them replied (when *stop on
-  reply* is on), cancels their pending steps and shows **EMAIL REPLY** in their Unibox conversation. `email.new.bounce`
+- **Replies and bounces.** `email.new` from a prospect's address to the campaign mailbox is an email reply: the
+  campaign's “Reply by email” trigger decides what happens, and it shows **EMAIL REPLY** in their Unibox conversation. `email.new.bounce`
   is matched to the sent job and shown as **EMAIL BOUNCED**. Email bodies are not stored.
 - Removing a mailbox, or clearing a campaign's email sender, puts prospects waiting for an email on hold; choosing a
   mailbox again resumes them with the same stored subject and body.

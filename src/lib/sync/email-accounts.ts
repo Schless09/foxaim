@@ -9,6 +9,7 @@ import { getUnipile, UnipileError } from "@/lib/unipile";
 import { audit, notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import { escapeLike, firstAddress, normalizeEmail } from "@/lib/email/address";
+import { applyReply } from "@/lib/campaigns/transitions";
 import type { AccountStatus, EmailAccount } from "@/lib/db/types";
 import { EMAIL_PROVIDERS, type UnipileAccount, type UnipileEmail } from "@/lib/unipile/types";
 
@@ -198,7 +199,7 @@ async function handleInboundEmail(account: EmailAccount, email: UnipileEmail): P
 
   const { data: cps } = await admin
     .from("campaign_prospects")
-    .select("id, campaign_id, prospect_id, assigned_account_id, status, campaigns!inner(name, stop_on_reply, email_account_id)")
+    .select("id, campaign_id, prospect_id, assigned_account_id, status, campaigns!inner(name, email_account_id)")
     .in("prospect_id", prospects.map((x) => x.id as string))
     .eq("campaigns.email_account_id", account.id)
     .in("status", ["pending", "in_progress", "waiting_connection", "completed"]);
@@ -206,15 +207,10 @@ async function handleInboundEmail(account: EmailAccount, email: UnipileEmail): P
 
   const at = email.date ?? new Date().toISOString();
   for (const cp of cps) {
-    const camp = cp.campaigns as unknown as { name: string; stop_on_reply: boolean };
+    const camp = cp.campaigns as unknown as { name: string };
     const p = prospects.find((x) => x.id === cp.prospect_id)!;
     const who = [p.first_name, p.last_name].filter(Boolean).join(" ") || from;
-    if (camp.stop_on_reply && cp.status !== "completed") {
-      await admin.from("campaign_prospects").update({ status: "replied", replied_at: at, next_action_at: null }).eq("id", cp.id);
-      await admin.from("sending_jobs").update({ status: "cancelled", last_error: "prospect_replied", completed_at: new Date().toISOString() }).eq("campaign_prospect_id", cp.id).eq("status", "scheduled");
-    } else if (cp.status === "completed") {
-      await admin.from("campaign_prospects").update({ replied_at: at }).eq("id", cp.id).is("replied_at", null);
-    }
+    const outcome = await applyReply(cp.id as string, "email", at);
     let conversationId: string | null = null;
     if (cp.assigned_account_id && p.provider_id) {
       const { data: conv } = await admin.from("conversations").select("id, status").eq("account_id", cp.assigned_account_id).eq("attendee_provider_id", p.provider_id).maybeSingle();
@@ -227,7 +223,7 @@ async function handleInboundEmail(account: EmailAccount, email: UnipileEmail): P
     await notifyWorkspace(account.workspace_id, {
       kind: "email_reply",
       title: `${who} replied by email`,
-      body: `${email.subject ? `“${email.subject.slice(0, 120)}” · ` : ""}Campaign: ${camp.name}`,
+      body: `${email.subject ? `“${email.subject.slice(0, 120)}” · ` : ""}Campaign: ${camp.name}${outcome === "branched" ? " · follow-up steps started" : outcome === "stopped" ? " · sequence stopped" : ""}`,
       link: conversationId ? `/unibox?c=${conversationId}` : `/campaigns/${cp.campaign_id}`,
     });
     await recordActivity({ workspaceId: account.workspace_id, kind: "email_reply", title: `${who} replied by email`, campaignId: cp.campaign_id as string, prospectId: p.id as string, conversationId });

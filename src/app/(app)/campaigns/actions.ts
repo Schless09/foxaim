@@ -7,7 +7,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
-import { validateSequence } from "@/lib/campaigns/sequence";
+import { validateCampaign } from "@/lib/campaigns/sequence";
+import { orderByTrack, STEP_TRACKS, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
 import type { Campaign } from "@/lib/db/types";
 import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
 
@@ -52,7 +53,7 @@ export const saveCampaignDetails = action(
       window_start: time,
       window_end: time,
       assignment_mode: z.enum(["round_robin", "manual"]),
-      stop_on_reply: z.boolean(),
+      stop_on_reply: z.boolean().optional(), // superseded by the reply triggers (saved with the sequence)
       missing_variable_policy: z.enum(["skip", "fallback"]),
       variable_fallbacks: z.record(z.string().regex(/^[a-z0-9_]{1,64}$/), z.string().max(200)),
     })
@@ -94,6 +95,7 @@ async function removeSenderInternal(campaign: Campaign, accountId: string, reass
     .update(reassign ? { assigned_account_id: null, status: "unassigned", next_action_at: null } : { status: "paused", last_error: "Sender removed from campaign", next_action_at: null })
     .eq("campaign_id", campaign.id)
     .eq("assigned_account_id", accountId)
+    .eq("track", "main")
     .eq("current_step", 0)
     .in("status", ["pending", "in_progress", "unassigned"]);
   // Already-contacted prospects stay with their account (the relationship lives there) but pause.
@@ -102,7 +104,6 @@ async function removeSenderInternal(campaign: Campaign, accountId: string, reass
     .update({ status: "paused", last_error: "Sender removed from campaign", next_action_at: null })
     .eq("campaign_id", campaign.id)
     .eq("assigned_account_id", accountId)
-    .gt("current_step", 0)
     .in("status", ["pending", "in_progress", "waiting_connection"]);
   await admin.from("campaign_senders").delete().eq("campaign_id", campaign.id).eq("account_id", accountId);
 }
@@ -153,19 +154,38 @@ const stepSchema = z.object({
   body: z.string().max(8000),
   subject: z.string().max(200).nullable().optional(),
   template_id: z.string().uuid().nullable().optional(),
+  track: z.enum(STEP_TRACKS).default("main"),
 });
 
-export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(12) }), async ({ id, steps }) => {
-  const { supabase, campaign, workspace } = await loadCampaign(id);
-  const errors = validateSequence(steps, { anySenderCanInmail: true }).filter((i) => i.level === "error");
-  if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
-  const { data: existing } = await supabase.from("campaign_steps").select("id, action, position").eq("campaign_id", id).order("position");
-  const structural =
-    (existing ?? []).length !== steps.length || (existing ?? []).some((s, i) => s.action !== steps[i]?.action || s.id !== steps[i]?.id);
+const triggersSchema = z.object({
+  on_accept: z.enum(["continue", "branch"]),
+  on_not_accepted: z.enum(["stop", "branch"]),
+  invite_timeout_days: z.number().int().min(1, "At least 1 day").max(90, "At most 90 days"),
+  on_linkedin_reply: z.enum(["stop", "continue", "branch"]),
+  on_email_reply: z.enum(["stop", "continue", "branch"]),
+});
 
-  if (campaign.status !== "draft" && structural) {
-    const { count } = await supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).gt("current_step", 0);
-    if ((count ?? 0) > 0) throw new UserFacingError("Prospects are already progressing through this sequence. You can edit messages and delays, but not add, remove or reorder steps.");
+/** Saves the main sequence, every trigger's steps and the trigger settings together. */
+export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(60), triggers: triggersSchema.optional() }), async ({ id, steps: input, triggers: triggerInput }) => {
+  const { supabase, campaign, workspace } = await loadCampaign(id);
+  const triggers = triggerInput ?? triggersOf(campaign);
+  const steps = orderByTrack(input);
+  const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");
+  if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
+  const { data: existing } = await supabase.from("campaign_steps").select("id, action, position, track").eq("campaign_id", id).order("position");
+
+  // Structure (add / remove / reorder) is frozen per track once prospects are on it.
+  if (campaign.status !== "draft") {
+    for (const track of STEP_TRACKS) {
+      const before = (existing ?? []).filter((s) => (s.track ?? "main") === track);
+      const after = steps.filter((s) => s.track === track);
+      const structural = before.length !== after.length || before.some((s, i) => s.action !== after[i]?.action || s.id !== after[i]?.id);
+      if (!structural) continue;
+      let q = supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("track", track);
+      if (track === "main") q = q.gt("current_step", 0);
+      const { count } = await q;
+      if ((count ?? 0) > 0) throw new UserFacingError(`Prospects are already on “${trackName(track)}”. You can edit its messages and delays, but not add, remove or reorder its steps.`);
+    }
   }
 
   const keepIds = steps.map((s) => s.id).filter(Boolean) as string[];
@@ -174,13 +194,17 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   // positions are a deferrable unique constraint; shift existing out of the way first
   for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
   for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i };
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track };
     if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
     else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
   }
+  // stop_on_reply is kept for API readers: true when a LinkedIn reply ends the main sequence.
+  check(await supabase.from("campaigns").update({ ...triggers, stop_on_reply: triggers.on_linkedin_reply !== "continue" }).eq("id", id).eq("workspace_id", workspace.id));
   refresh(id);
   return { ok: true };
 });
+
+const trackName = (t: StepTrack) => ({ main: "the main sequence", accepted: "When they accept", not_accepted: "If not accepted", linkedin_reply: "After a LinkedIn reply", email_reply: "After an email reply" })[t];
 
 export const assignProspects = action(
   z.object({ id: z.string().uuid(), campaignProspectIds: z.array(z.string().uuid()).min(1).max(1000), accountId: z.string().uuid().nullable() }),
@@ -197,6 +221,7 @@ export const assignProspects = action(
         .update(accountId ? { assigned_account_id: accountId, status: "pending", next_action_at: new Date().toISOString(), last_error: null } : { assigned_account_id: null, status: "unassigned", next_action_at: null })
         .eq("campaign_id", id)
         .eq("workspace_id", campaign.workspace_id)
+        .eq("track", "main")
         .eq("current_step", 0)
         .in("status", ["pending", "unassigned", "paused", "in_progress"])
         .in("id", campaignProspectIds)
@@ -220,7 +245,7 @@ export const launchCampaign = action(z.object({ id: z.string().uuid() }), async 
   const { supabase, campaign, workspace, user } = await loadCampaign(id);
   if (!["draft", "paused"].includes(campaign.status)) throw new UserFacingError("Only draft or paused campaigns can be launched");
   const { data: steps } = await supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position");
-  const errors = validateSequence((steps ?? []) as never, { anySenderCanInmail: true, hasEmailAccount: Boolean(campaign.email_account_id) }).filter((i) => i.level === "error");
+  const errors = validateCampaign((steps ?? []) as never, triggersOf(campaign), { anySenderCanInmail: true, hasEmailAccount: Boolean(campaign.email_account_id) }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(`Fix the sequence first: ${errors[0].message}`);
   const senders = await eligibleSenders(campaign);
   if (!senders.some((s) => s.eligible)) throw new UserFacingError("Select at least one connected, unpaused LinkedIn account as a sender");

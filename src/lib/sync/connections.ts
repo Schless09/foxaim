@@ -6,6 +6,7 @@ import { getUnipile } from "@/lib/unipile";
 import type { LinkedInAccount } from "@/lib/db/types";
 import type { UnipileUser } from "@/lib/unipile/types";
 import { attendeeFromUser, upsertConversation } from "./inbox";
+import { applyAccept } from "@/lib/campaigns/transitions";
 
 export type ConnectionSource = "webhook_relation" | "webhook_message" | "reconcile_relations" | "reconcile_profile";
 
@@ -75,27 +76,17 @@ export async function recordNewConnection(args: {
   if (error) throw new Error(`connection event insert failed: ${error.message}`);
   const created = (inserted?.length ?? 0) > 0;
 
-  // Campaign progression is idempotent and only moves forward.
+  // Campaign progression is idempotent and only moves forward; the campaign's
+  // acceptance trigger decides whether the sequence resumes or branches.
+  let triggered: "branched" | "resumed" | "none" = "none";
   if (cp) {
-    const { data: full } = await admin
+    const { data: updated } = await admin
       .from("campaign_prospects")
-      .select("connection_status, status, current_step, campaign_id")
+      .update({ connection_status: "connected", connected_at: occurredAt })
       .eq("id", cp.id)
-      .single();
-    if (full && full.connection_status !== "connected") {
-      const patch: Record<string, unknown> = { connection_status: "connected", connected_at: occurredAt };
-      if (full.status === "waiting_connection") {
-        const { data: step } = await admin
-          .from("campaign_steps")
-          .select("delay_minutes")
-          .eq("campaign_id", full.campaign_id)
-          .eq("position", full.current_step)
-          .maybeSingle();
-        const delay = (step?.delay_minutes as number | undefined) ?? 0;
-        Object.assign(patch, { status: "in_progress", next_action_at: new Date(Date.parse(occurredAt) + delay * 60_000).toISOString() });
-      }
-      await admin.from("campaign_prospects").update(patch).eq("id", cp.id);
-    }
+      .neq("connection_status", "connected")
+      .select("id");
+    if (updated?.length) triggered = await applyAccept(cp.id, occurredAt);
   }
 
   if (!created) return { created: false, conversationId: conversation.id };
@@ -108,7 +99,7 @@ export async function recordNewConnection(args: {
     workspace_id: account.workspace_id,
     conversation_id: conversation.id,
     kind: "new_connection",
-    detail: { account_id: account.id, account_name: account.display_name, campaign_id: cp?.campaign_id ?? null, source },
+    detail: { account_id: account.id, account_name: account.display_name, campaign_id: cp?.campaign_id ?? null, source, trigger: triggered },
     occurred_at: occurredAt,
   });
 
@@ -134,7 +125,7 @@ export async function recordNewConnection(args: {
     prospectId: conversation.prospect_id,
     conversationId: conversation.id,
   });
-  logger.info("connection.new", { account: account.id, source, campaign: cp?.campaign_id ?? null });
+  logger.info("connection.new", { account: account.id, source, campaign: cp?.campaign_id ?? null, trigger: triggered });
   return { created: true, conversationId: conversation.id };
 }
 
