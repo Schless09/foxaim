@@ -73,7 +73,10 @@ Schema changes go **local first, then prod**:
 > **First push only:** run `npx supabase migration list --linked`. If the *Remote* column is empty
 > but the hosted database already has the tables (schema applied by hand, e.g. in the SQL editor),
 > mark the existing migrations as applied so they are not run twice:
-> `npx supabase migration repair --linked --status applied 20261201000001 20261201000002 20261201000003 20261201000004 20261201000005 20261201000006`
+> `npx supabase migration repair --linked --status applied 20261201000001 20261201000002 20261201000003 20261201000004 20261201000005 20261201000006 20261201000007 20261201000008 20261201000009 20261201000010 20261201000011`
+> (list only migrations that are really applied). Migrations applied by pasting SQL in the editor, such as
+> `supabase/manual/apply_20261201000008_to_011.sql`, record themselves only when the CLI's history table already
+> exists; otherwise repair them as above before the first `db:push:prod`.
 
 With `UNIPILE_MODE=mock` (the default), Hosted Auth, profile lookups and sends are served by an
 in-memory mock, so you can click through the whole product without a Unipile key. New workspaces also
