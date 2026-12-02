@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
-  Building2, FileText, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, UserRoundCheck, Users, FlaskConical,
+  Building2, FileText, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, Sparkles, UserRoundCheck, Users, FlaskConical,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,8 @@ const NAV = [
   { href: "/prospects", label: "Prospects", icon: Users },
   { href: "/network", label: "Network", icon: Network },
   { href: "/unibox", label: "Unibox", icon: Inbox, badge: "inbox" as const },
-  { href: "/accounts", label: "LinkedIn Accounts", icon: UserRoundCheck },
+  { href: "/drafts", label: "Drafts", icon: Sparkles, badge: "drafts" as const },
+  { href: "/accounts", label: "Accounts", icon: UserRoundCheck },
   { href: "/templates", label: "Templates", icon: FileText },
   { href: "/workspaces", label: "Workspaces", icon: Building2 },
   { href: "/settings", label: "Settings", icon: Settings },
@@ -36,6 +37,7 @@ type Props = {
   emergencyStop: boolean;
   unreadNotifications: number;
   unreadInbox: number;
+  pendingDrafts: number;
   defaultCollapsed: boolean;
 };
 
@@ -101,7 +103,8 @@ function SidebarContent(p: Props & { collapsed: boolean; onToggle?: () => void; 
       <nav className={cn("flex-1 space-y-0.5 overflow-y-auto px-2 py-2", p.collapsed && "px-1.5")}>
         {NAV.map((item) => {
           const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-          const badge = item.badge === "inbox" && p.unreadInbox > 0 ? p.unreadInbox : null;
+          const count = item.badge === "inbox" ? p.unreadInbox : item.badge === "drafts" ? p.pendingDrafts : 0;
+          const badge = count > 0 ? count : null;
           const link = (
             <Link
               key={item.href}

@@ -1,7 +1,7 @@
 import "server-only";
 /**
- * Global sending protection. Every outbound LinkedIn action — campaign steps
- * AND manual inbox replies — must be claimed here first. The decision itself is
+ * Global sending protection. Every outbound action — LinkedIn campaign steps,
+ * manual inbox replies AND campaign emails — must be claimed here first. The decision itself is
  * made inside Postgres (engine_claim_job) within one transaction that locks the
  * job and the LinkedIn account row, so concurrent workers and campaigns sharing
  * an account can never exceed its configured ceilings.
@@ -13,8 +13,13 @@ export type ClaimResult =
   | { ok: true; job_id: string; usage_date: string }
   | { ok: false; reason: string; final?: boolean; retry_at?: string };
 
-export async function claimJob(jobId: string): Promise<ClaimResult> {
-  const { data, error } = await createAdminClient().rpc("engine_claim_job", { p_job_id: jobId });
+/**
+ * Email jobs are claimed by engine_claim_email_job (locks the mailbox, enforces
+ * its own ceiling and pacing). Everything else goes through the LinkedIn gate.
+ */
+export async function claimJob(jobId: string, action?: string): Promise<ClaimResult> {
+  const fn = action === "email" ? "engine_claim_email_job" : "engine_claim_job";
+  const { data, error } = await createAdminClient().rpc(fn, { p_job_id: jobId });
   if (error) {
     logger.error("safety.claim_failed", { job: jobId, error: error.message });
     return { ok: false, reason: "claim_error" };
@@ -37,4 +42,8 @@ export const DEFER_REASON_LABELS: Record<string, string> = {
   daily_inmail_limit: "Daily InMail limit reached",
   daily_profile_visit_limit: "Daily profile visit limit reached",
   error_backoff: "Retrying after an error",
+  email_account_unavailable: "Email account paused or not connected",
+  email_account_removed: "Email account removed",
+  daily_email_limit: "Daily email limit reached",
+  no_email_account: "No email account selected",
 };

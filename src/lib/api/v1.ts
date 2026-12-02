@@ -6,6 +6,7 @@ import "server-only";
  * `ctx.db` is the service-role client: every query is scoped to ctx.workspaceId.
  */
 import { z } from "zod";
+import { trackOf, triggersOf, type CampaignTriggers } from "@/lib/campaigns/triggers";
 import { audit } from "@/lib/audit";
 import { extractVariables, normalizeVariableKey, STANDARD_VARIABLES } from "@/lib/personalization";
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
@@ -73,18 +74,18 @@ export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaign
 // GET /campaigns/:id
 // ---------------------------------------------------------------------------
 
-type StepRow = Pick<CampaignStep, "id" | "position" | "action" | "delay_minutes" | "body" | "subject">;
+type StepRow = Pick<CampaignStep, "id" | "position" | "action" | "delay_minutes" | "body" | "subject"> & { track?: string | null };
 type CampaignRow = Pick<
   Campaign,
   | "id" | "name" | "description" | "status" | "timezone" | "working_days" | "window_start" | "window_end"
   | "stop_on_reply" | "missing_variable_policy" | "variable_fallbacks" | "created_at" | "launched_at"
->;
+> & Partial<CampaignTriggers>;
 
 async function loadCampaign(ctx: Ctx, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const { data, error } = await ctx.db
     .from("campaigns")
-    .select("id, name, description, status, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at")
+    .select("id, name, description, status, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, on_linkedin_reply, on_email_reply, reply_routes")
     .eq("id", id)
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null)
@@ -95,7 +96,7 @@ async function loadCampaign(ctx: Ctx, id: string) {
 
   const steps = await ctx.db
     .from("campaign_steps")
-    .select("id, position, action, delay_minutes, body, subject")
+    .select("id, position, action, delay_minutes, body, subject, track")
     .eq("workspace_id", ctx.workspaceId)
     .eq("campaign_id", id)
     .order("position", { ascending: true });
@@ -155,6 +156,7 @@ export async function getCampaign(ctx: Ctx, id: string) {
         window_end: campaign.window_end,
       },
       stop_on_reply: campaign.stop_on_reply,
+      triggers: triggersOf(campaign),
       prospect_count: prospectCount,
       sender_count: senderCount,
       created_at: campaign.created_at,
@@ -162,6 +164,7 @@ export async function getCampaign(ctx: Ctx, id: string) {
     },
     variables: campaignVariables(campaign, steps),
     steps: steps.map((s) => ({
+      track: trackOf(s),
       position: s.position,
       action: s.action as StepAction,
       delay_minutes: s.delay_minutes,

@@ -70,8 +70,33 @@ export type DailyUsage = {
   total_actions: number;
 };
 
+export type EmailAccount = {
+  id: string;
+  workspace_id: string;
+  unipile_account_id: string;
+  provider: string;
+  email_address: string | null;
+  display_name: string | null;
+  status: AccountStatus;
+  status_reason: string | null;
+  status_changed_at: string | null;
+  is_paused: boolean;
+  paused_reason: string | null;
+  daily_email_limit: number;
+  min_interval_seconds: number;
+  max_interval_seconds: number;
+  timezone: string;
+  next_action_at: string | null;
+  last_action_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  created_at: string;
+  deleted_at: string | null;
+};
+
 export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
-export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail";
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email";
 
 export type Campaign = {
   id: string;
@@ -89,6 +114,18 @@ export type Campaign = {
   stop_on_reply: boolean;
   missing_variable_policy: "skip" | "fallback";
   variable_fallbacks: Record<string, string>;
+  /** Mailbox that sends this campaign's email steps (null = no email steps possible). */
+  email_account_id: string | null;
+  /** Campaign context for AI drafts, on top of the workspace AI knowledge (e.g. the role being recruited for). */
+  ai_brief?: string;
+  /** Intent → route, see lib/campaigns/intents.ts. */
+  reply_routes: Record<string, string>;
+  /** Triggers: see lib/campaigns/triggers.ts. */
+  on_accept: "continue" | "branch";
+  on_not_accepted: "stop" | "branch";
+  invite_timeout_days: number;
+  on_linkedin_reply: "stop" | "continue" | "branch";
+  on_email_reply: "stop" | "continue" | "branch";
   launched_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -105,6 +142,9 @@ export type CampaignStep = {
   template_id: string | null;
   subject: string | null;
   body: string;
+  track: import("@/lib/campaigns/triggers").StepTrack;
+  /** AI writes this step from `body` (the instructions); a person reviews every draft before it's sent. */
+  ai_mode?: "review" | null;
 };
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
@@ -119,6 +159,10 @@ export type CampaignProspect = {
   prospect_id: string;
   assigned_account_id: string | null;
   status: CpStatus;
+  track: CampaignStep["track"];
+  track_started_at: string | null;
+  replied_via: "linkedin" | "email" | null;
+  reply_intent?: string | null;
   current_step: number;
   next_action_at: string | null;
   connection_status: ConnectionState;
@@ -142,10 +186,11 @@ export type Prospect = {
   email: string | null;
   avatar_url: string | null;
   headline: string | null;
+  do_not_contact?: boolean;
   created_at: string;
 };
 
-export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message";
+export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message" | "email";
 export type JobStatus = "scheduled" | "executing" | "succeeded" | "failed" | "unknown" | "cancelled" | "dead";
 
 export type SendingJob = {
@@ -161,6 +206,8 @@ export type SendingJob = {
   prospect_id: string | null;
   conversation_id: string | null;
   target_provider_id: string | null;
+  email_account_id: string | null;
+  target_email: string | null;
   template_body: string | null;
   rendered_subject: string | null;
   rendered_message: string | null;
@@ -192,6 +239,7 @@ export type Conversation = {
   last_message_direction: "inbound" | "outbound" | null;
   is_new_connection: boolean;
   new_connection_at: string | null;
+  last_reply_intent?: string | null;
   last_activity_at: string;
   created_at: string;
 };

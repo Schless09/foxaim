@@ -18,6 +18,23 @@ const schema = z.object({
   /** "live" talks to Unipile; "mock" never makes network calls (dev/staging/tests). */
   UNIPILE_MODE: z.enum(["live", "mock"]).default("mock"),
   CRON_SECRET: z.string().min(16).optional(),
+  /** Gemini API key: the default (cheapest) reply classifier. */
+  GEMINI_API_KEY: z.string().optional(),
+  /** Claude API key: reply classifier, or the backup when Gemini fails. */
+  ANTHROPIC_API_KEY: z.string().optional(),
+  /**
+   * Reply classifier: "gemini", "claude", "mock" (keyword rules, dev only) or "off".
+   * Default: gemini with GEMINI_API_KEY, else claude with ANTHROPIC_API_KEY, else mock in Unipile mock mode, else off.
+   */
+  FOXAIM_REPLY_CLASSIFIER: z.enum(["gemini", "claude", "mock", "off"]).optional(),
+  /** Model(s) for the primary classifier; for Gemini, a comma-separated list tried in order. */
+  FOXAIM_CLASSIFIER_MODEL: z.string().optional(),
+  /** OpenAI API key: writes AI-drafted messages. */
+  OPENAI_API_KEY: z.string().optional(),
+  /** Drafter: "openai", "mock" (fixed text, dev only) or "off". Default: openai with a key, mock in Unipile mock mode, else off. */
+  FOXAIM_DRAFTER: z.enum(["openai", "mock", "off"]).optional(),
+  /** Model that writes drafts (default gpt-6.1-terra). */
+  FOXAIM_DRAFT_MODEL: z.string().optional(),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
 });

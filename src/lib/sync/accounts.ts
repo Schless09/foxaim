@@ -6,7 +6,8 @@ import { appUrl } from "@/lib/env";
 import { audit, notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import type { AccountStatus, LinkedInAccount } from "@/lib/db/types";
-import type { UnipileAccount } from "@/lib/unipile/types";
+import { EMAIL_PROVIDERS, type UnipileAccount } from "@/lib/unipile/types";
+import { completeEmailHostedAuth } from "./email-accounts";
 
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const HOSTED_AUTH_TTL_MINUTES = 30;
@@ -16,10 +17,37 @@ const HOSTED_AUTH_TTL_MINUTES = 30;
  * the workspace + user that requested it; the account is only attached to that
  * workspace when the same state comes back.
  */
-export async function startHostedAuth(args: { workspaceId: string; userId: string; reconnectAccountId?: string }) {
+export async function startHostedAuth(args: { workspaceId: string; userId: string; reconnectAccountId?: string; channel?: "linkedin" | "email" }) {
   const admin = createAdminClient();
   const state = randomBytes(24).toString("base64url");
   const expires = new Date(Date.now() + HOSTED_AUTH_TTL_MINUTES * 60_000);
+  const channel = args.channel ?? "linkedin";
+
+  if (channel === "email") {
+    let target: { id: string; unipile_account_id: string } | null = null;
+    if (args.reconnectAccountId) {
+      const { data } = await admin.from("email_accounts").select("id, unipile_account_id").eq("id", args.reconnectAccountId).eq("workspace_id", args.workspaceId).is("deleted_at", null).single();
+      if (!data) throw new Error("Email account not found in this workspace");
+      target = data as { id: string; unipile_account_id: string };
+    }
+    await admin.from("unipile_auth_sessions").insert({
+      workspace_id: args.workspaceId,
+      user_id: args.userId,
+      state_hash: sha256(state),
+      channel: "email",
+      kind: target ? "reconnect" : "create",
+      target_email_account_id: target?.id ?? null,
+      expires_at: expires.toISOString(),
+    });
+    const { link } = await getUnipile().createHostedAuthLink({
+      redirectUri: appUrl("/api/accounts/callback"),
+      state,
+      expiresOn: expires,
+      reconnectAccountId: target?.unipile_account_id,
+      providers: EMAIL_PROVIDERS,
+    });
+    return link;
+  }
 
   let target: LinkedInAccount | null = null;
   if (args.reconnectAccountId) {
@@ -85,9 +113,10 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
     remote = await getUnipile().getAccount(args.unipileAccountId);
   } catch (e) {
     logger.warn("hosted_auth.verify_failed", { error: (e as Error).message });
-    return { ok: false as const, error: "Could not verify the LinkedIn account with Unipile" };
+    return { ok: false as const, error: session.channel === "email" ? "Could not verify the email account with Unipile" : "Could not verify the LinkedIn account with Unipile" };
   }
-  if (remote.provider && remote.provider.toLowerCase() !== "linkedin") return { ok: false as const, error: "Only LinkedIn accounts are supported" };
+  if (session.channel === "email") return completeEmailHostedAuth(session, remote);
+  if (remote.provider && remote.provider.toLowerCase() !== "linkedin") return { ok: false as const, error: "Only LinkedIn accounts are supported here. Use “Connect email” for mailboxes." };
 
   const workspaceId = session.workspace_id as string;
   const status = mapUnipileStatus(remote);

@@ -1,4 +1,5 @@
 import "server-only";
+import { processProspectReply } from "@/lib/campaigns/reply-intake";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
@@ -184,26 +185,25 @@ export async function storeMessage(args: {
   return { inserted: true };
 }
 
-/** Prospect replied: stop the campaign sequence for them if configured. */
-async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">, conversation: Conversation) {
+/** Prospect replied on LinkedIn: classify it and let the campaign's routes decide (stop, keep going, follow-ups...). */
+async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">, conversation: Conversation, msg: Pick<UnipileMessage, "id" | "text" | "timestamp">) {
   if (!conversation.prospect_id) return;
-  const admin = createAdminClient();
-  const { data: cps } = await admin
+  const { data: cps } = await createAdminClient()
     .from("campaign_prospects")
-    .select("id, campaign_id, status, campaigns(stop_on_reply, name)")
+    .select("id")
     .eq("prospect_id", conversation.prospect_id)
     .eq("assigned_account_id", account.id)
-    .in("status", ["pending", "in_progress", "waiting_connection"]);
-  for (const cp of cps ?? []) {
-    const camp = cp.campaigns as unknown as { stop_on_reply: boolean; name: string } | null;
-    if (!camp?.stop_on_reply) continue;
-    await admin.from("campaign_prospects").update({ status: "replied", replied_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
-    await admin
-      .from("sending_jobs")
-      .update({ status: "cancelled", last_error: "prospect_replied", completed_at: new Date().toISOString() })
-      .eq("campaign_prospect_id", cp.id)
-      .eq("status", "scheduled");
-  }
+    .in("status", ["pending", "in_progress", "waiting_connection", "completed"]);
+  await processProspectReply({
+    workspaceId: account.workspace_id,
+    prospectId: conversation.prospect_id,
+    channel: "linkedin",
+    text: msg.text ?? "",
+    at: new Date().toISOString(),
+    sourceRef: msg.id,
+    conversationId: conversation.id,
+    campaignProspectIds: (cps ?? []).map((c) => c.id as string),
+  });
 }
 
 /** Entry point for message.new webhooks and reconciliation. */
@@ -250,7 +250,7 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
   });
 
   if (inserted && !outbound) {
-    await handleReply(account, conversation);
+    await handleReply(account, conversation, msg);
     const who = conversation.attendee_name ?? attendee.name ?? "A contact";
     await notifyWorkspace(account.workspace_id, {
       kind: "message_received",

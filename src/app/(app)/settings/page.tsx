@@ -8,7 +8,7 @@ import { appUrl, env } from "@/lib/env";
 import { Button } from "@/components/ui/button";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Pill } from "@/components/status";
-import { EmergencyStop, ProfileForm, WorkspaceSettingsForm } from "./client";
+import { AiKnowledgeForm, EmergencyStop, ProfileForm, WorkspaceSettingsForm } from "./client";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -40,6 +40,15 @@ export default async function SettingsPage() {
         <Section title="Workspace" description="Applies to everyone in this workspace">
           <div className="p-5">
             <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14 }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
+          </div>
+        </Section>
+
+        <Section
+          title="AI knowledge"
+          description="What AI-drafted messages may say: your company, offer, links, answers to common questions and tone. Used for every draft in this workspace, together with each campaign's brief."
+        >
+          <div className="p-5">
+            <AiKnowledgeForm initial={(settings?.ai_knowledge as string) ?? ""} canEdit={hasRole(workspace.role, "manager")} updatedAt={(settings?.ai_knowledge_updated_at as string) ?? null} />
           </div>
         </Section>
 

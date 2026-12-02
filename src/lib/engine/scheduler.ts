@@ -10,17 +10,24 @@ import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
+import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
+import { applyInviteTimeouts } from "@/lib/campaigns/transitions";
+import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
+import { normalizeEmail } from "@/lib/email/address";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
+
+const AI_ACTIONS: readonly string[] = ["message", "inmail", "email"];
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 
 const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
-export const INVITE_EXPIRY_DAYS = 30;
+export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
 
 export async function scheduleCampaigns(now = new Date()) {
   const admin = createAdminClient();
   const { data: campaigns } = await admin.from("campaigns").select("*").eq("status", "active").is("deleted_at", null);
   const stats = { campaigns: 0, jobs: 0, completed: 0 };
+  const budget: TickBudget = { drafts: MAX_DRAFTS_PER_TICK };
   for (const c of (campaigns ?? []) as Campaign[]) {
     try {
       if (c.end_at && Date.parse(c.end_at) <= now.getTime()) {
@@ -30,7 +37,7 @@ export async function scheduleCampaigns(now = new Date()) {
       }
       if (c.start_at && Date.parse(c.start_at) > now.getTime()) continue;
       stats.campaigns++;
-      stats.jobs += await scheduleCampaign(c, now);
+      stats.jobs += await scheduleCampaign(c, now, budget);
       if (await maybeComplete(c)) stats.completed++;
     } catch (e) {
       logger.error("scheduler.campaign_failed", { campaign: c.id, error: (e as Error).message });
@@ -110,16 +117,14 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   return assignment.size;
 }
 
-async function scheduleCampaign(c: Campaign, now: Date): Promise<number> {
+/** Shared across campaigns in one tick: AI drafting calls a model, so it's capped. */
+type TickBudget = { drafts: number };
+
+async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Promise<number> {
   const admin = createAdminClient();
   await assignUnassigned(c);
-  // Invitations never accepted within the expiry window end the sequence for that prospect.
-  await admin
-    .from("campaign_prospects")
-    .update({ status: "completed", completed_at: now.toISOString(), last_error: "Invitation not accepted" })
-    .eq("campaign_id", c.id)
-    .eq("status", "waiting_connection")
-    .lt("invited_at", new Date(now.getTime() - INVITE_EXPIRY_DAYS * 86400_000).toISOString());
+  // Invitations not accepted in time: end the sequence or start the "not accepted" steps.
+  await applyInviteTimeouts(c, now);
   if (!isWithinWindow(now, c)) return 0;
 
   const { data: stepRows } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
@@ -141,21 +146,26 @@ async function scheduleCampaign(c: Campaign, now: Date): Promise<number> {
       .order("next_action_at")
       .limit(MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK);
     for (const cp of (due ?? []) as CampaignProspect[]) {
-      if (await scheduleProspect(c, steps, cp)) created++;
+      if (await scheduleProspect(c, steps, cp, budget)) created++;
     }
   }
   return created;
 }
 
-async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: CampaignProspect): Promise<boolean> {
+async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: CampaignProspect, budget: TickBudget): Promise<boolean> {
   const admin = createAdminClient();
-  const step = steps[cp.current_step];
+  const track = trackOf(cp);
+  const step = stepsForTrack(steps, track)[cp.current_step];
   if (!step) {
     await admin.from("campaign_prospects").update({ status: "completed", completed_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
     return false;
   }
-  if (step.action === "message" && cp.connection_status === "pending") {
+  if (cp.connection_status === "pending" && waitsForConnection(step.action, track, triggersOf(c))) {
     await admin.from("campaign_prospects").update({ status: "waiting_connection", next_action_at: null }).eq("id", cp.id);
+    return false;
+  }
+  if (step.action === "email" && !c.email_account_id) {
+    await admin.from("campaign_prospects").update({ status: "paused", last_error: NO_EMAIL_ACCOUNT, next_action_at: null }).eq("id", cp.id);
     return false;
   }
 
@@ -165,7 +175,9 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   if (existing) {
     if (existing.status === "cancelled") {
       // Revive: same job, same stored message (never regenerated).
-      await admin.from("sending_jobs").update({ status: "scheduled", scheduled_at: new Date().toISOString(), last_error: null, completed_at: null }).eq("id", existing.id).eq("status", "cancelled");
+      // Email jobs follow the campaign's current mailbox (it may have been switched).
+      const revive = { status: "scheduled", scheduled_at: new Date().toISOString(), last_error: null, completed_at: null, ...(step.action === "email" ? { email_account_id: c.email_account_id } : {}) };
+      await admin.from("sending_jobs").update(revive).eq("id", existing.id).eq("status", "cancelled");
       await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null }).eq("id", cp.id);
       return true;
     }
@@ -176,6 +188,20 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
 
   const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
   if (!prospect) return false;
+  if ((prospect as Prospect).do_not_contact) {
+    await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Do not contact", next_action_at: null }).eq("id", cp.id);
+    return false;
+  }
+  // AI-written step: the model drafts it and a person reviews it on the Drafts page.
+  if (step.ai_mode && AI_ACTIONS.includes(step.action)) {
+    if (budget.drafts <= 0) return false; // stays due: next tick
+    budget.drafts--;
+    const out = await draftForStep(c, step, cp, prospect as Prospect);
+    if (out === "drafted") await notifyDraftsWaiting(c.workspace_id);
+    void out;
+    return false; // a job is only created when the draft is approved
+  }
+
   const { data: customRows } = await admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", cp.prospect_id);
   const custom = Object.fromEntries((customRows ?? []).map((r) => [r.key as string, (r.value as string) ?? ""]));
   const rendered = renderStep({ step, campaign: c, campaignProspectId: cp.id, vars: prospectVariables(prospect as Prospect, custom) });
@@ -196,6 +222,7 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     step_id: step.id,
     prospect_id: cp.prospect_id,
     target_provider_id: (prospect as Prospect).provider_id,
+    ...(step.action === "email" ? { email_account_id: c.email_account_id, target_email: normalizeEmail((prospect as Prospect).email) } : {}),
     template_body: step.body,
     rendered_message: rendered.message,
     rendered_subject: rendered.subject,
@@ -218,6 +245,15 @@ async function maybeComplete(c: Campaign) {
     .in("status", ["pending", "in_progress", "waiting_connection", "unassigned", "paused"]);
   const { count: total } = await admin.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", c.id);
   if ((total ?? 0) > 0 && (open ?? 0) === 0) {
+    // With trigger steps, late events (a reply, a late acceptance) can still restart a prospect: wait a grace period.
+    if (anyBranch(triggersOf(c))) {
+      const { count: recent } = await admin
+        .from("campaign_prospects")
+        .select("id", { count: "exact", head: true })
+        .eq("campaign_id", c.id)
+        .gt("completed_at", new Date(Date.now() - TRIGGER_GRACE_DAYS * 86400_000).toISOString());
+      if ((recent ?? 0) > 0) return false;
+    }
     await completeCampaign(c, "all prospects processed");
     return true;
   }
