@@ -43,6 +43,11 @@ describe.skipIf(!dbEnabled)("AI drafts schema", () => {
 
   it("keeps AI modes, knowledge and brief within bounds", async () => {
     await expect(pool.query("update campaign_steps set ai_mode = 'yolo' where id = $1", [step])).rejects.toThrow(/check/);
+    // AI-written steps are always reviewed: there is no automatic mode.
+    await expect(pool.query("update campaign_steps set ai_mode = 'auto' where id = $1", [step])).rejects.toThrow(/check/);
+    await pool.query("update campaigns set ai_brief = repeat('x', 20000) where id = $1", [campaign]);
+    await expect(pool.query("update campaigns set ai_brief = repeat('x', 20001) where id = $1", [campaign])).rejects.toThrow(/check/);
+    await pool.query("update campaigns set ai_brief = 'Angle: speed' where id = $1", [campaign]);
     await pool.query("update workspace_settings set ai_knowledge = 'About us' where workspace_id = $1", [ws]);
     await expect(pool.query("update workspace_settings set ai_knowledge = repeat('x', 20001) where workspace_id = $1", [ws])).rejects.toThrow(/check/);
     expect((await pool.query("select ai_brief from campaigns where id = $1", [campaign])).rows[0].ai_brief).toBe("Angle: speed");

@@ -172,13 +172,14 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Do not contact", next_action_at: null }).eq("id", cp.id);
     return false;
   }
-  // AI-written step: the model drafts it (sent directly in auto mode, else reviewed first).
+  // AI-written step: the model drafts it and a person reviews it on the Drafts page.
   if (step.ai_mode && AI_ACTIONS.includes(step.action)) {
     if (budget.drafts <= 0) return false; // stays due: next tick
     budget.drafts--;
-    const out = await draftForStep(c, step, cp, prospect as Prospect, idempotencyKey);
+    const out = await draftForStep(c, step, cp, prospect as Prospect);
     if (out === "drafted") await notifyDraftsWaiting(c.workspace_id);
-    return out === "sent";
+    void out;
+    return false; // a job is only created when the draft is approved
   }
 
   const { data: customRows } = await admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", cp.prospect_id);

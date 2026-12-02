@@ -229,15 +229,17 @@ OpenAI (`lib/ai/drafter.ts`, default model `gpt-6.1-terra`, low reasoning effort
 in two places:
 
 - **Campaign steps.** Any message, InMail or email step can be **Written by AI**. Its text becomes instructions
-  ("thank them, mention X, offer a call"). Choose *you review before it's sent* (a draft waits on the Drafts page) or
-  *sent automatically*. Even in automatic mode a draft waits for a person when the AI flags it (missing facts,
-  pricing, negative tone) or when code finds a problem (a placeholder left in, an email without a subject).
+  ("thank them, mention X, offer a call"). **Every draft waits on the Drafts page for a person**: there is no
+  automatic sending of AI-written messages. Drafts the AI is unsure about (missing facts, pricing, negative tone) or
+  where code finds a problem (a placeholder left in, an email without a subject) carry a warning.
 - **Replies.** When a LinkedIn reply is classified *interested* or *question*, a suggested answer appears above the
   Unibox composer and on the Drafts page (unless the campaign already started its own follow-up steps). "Draft with
   AI" in the composer writes one on demand.
 
 What the AI knows, per draft: the step instructions, the workspace's **AI knowledge** (Settings: company, offer,
-booking link, pricing policy, FAQs, tone, never-do list), the campaign's **AI brief** (builder, Details step), the
+booking link, pricing policy, FAQs, tone, never-do list), the campaign's **campaign context** (builder, Details step,
+up to 20,000 characters, e.g. the role being recruited for or a pasted job description; it wins over the workspace
+knowledge where they disagree), the
 prospect's profile, the last 20 messages across LinkedIn and email, and the latest reply's label. It is told to use only
 those facts; the prospect's messages are passed as data, not instructions.
 

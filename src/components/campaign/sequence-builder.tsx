@@ -135,8 +135,7 @@ export function SequenceBuilder({
                       <SelectTrigger size="sm" className="w-64"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="template">You (template with variables)</SelectItem>
-                        <SelectItem value="review">AI, you review before it&apos;s sent</SelectItem>
-                        <SelectItem value="auto">AI, sent automatically</SelectItem>
+                        <SelectItem value="review">AI (you review every draft before it&apos;s sent)</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -152,7 +151,7 @@ export function SequenceBuilder({
                       placeholder="What should this message do? e.g. Thank them for connecting, say we help recruiting teams book more interviews, and ask if a 15 minute call next week works. Our calendar: https://cal.example.com/alex"
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      The AI writes a message for each prospect from these instructions, their profile, the campaign and the conversation so far. It only uses facts you give it, never uses em dashes, and anything it&apos;s unsure about waits on the Drafts page{s.ai_mode === "auto" ? " even in automatic mode" : ""}.
+                      The AI writes a message for each prospect from these instructions, your workspace AI knowledge (Settings), this campaign&apos;s context (Details step), their profile and the conversation so far. It only uses facts you give it and never uses em dashes. Every draft waits on the Drafts page for you to approve, edit or discard.
                     </p>
                   </div>
                 ) : (s.action === "inmail" || s.action === "email") && (

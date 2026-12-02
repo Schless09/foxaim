@@ -47,7 +47,7 @@ export const saveCampaignDetails = action(
       id: z.string().uuid(),
       name: z.string().trim().min(1).max(120),
       description: z.string().max(1000).nullable().optional(),
-      ai_brief: z.string().max(5000).optional(),
+      ai_brief: z.string().max(20000, "Keep the campaign context under 20,000 characters").optional(),
       start_at: z.string().datetime({ offset: true }).nullable(),
       end_at: z.string().datetime({ offset: true }).nullable(),
       timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
@@ -157,7 +157,7 @@ const stepSchema = z.object({
   subject: z.string().max(200).nullable().optional(),
   template_id: z.string().uuid().nullable().optional(),
   track: z.enum(STEP_TRACKS).default("main"),
-  ai_mode: z.enum(["review", "auto"]).nullable().optional(),
+  ai_mode: z.literal("review").nullable().optional(),
 });
 
 const triggersSchema = z.object({

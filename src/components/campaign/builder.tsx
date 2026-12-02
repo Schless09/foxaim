@@ -189,8 +189,17 @@ export function CampaignBuilder(p: Props) {
           <div className="grid gap-5">
             <Field label="Campaign name"><Input value={details.name} onChange={(e) => setDetails({ ...details, name: e.target.value })} /></Field>
             <Field label="Description"><Textarea rows={2} value={details.description} onChange={(e) => setDetails({ ...details, description: e.target.value })} placeholder="Who you're targeting and why" /></Field>
-            <Field label="Brief for AI-written messages (optional)" hint="What the AI should know for this campaign on top of your workspace AI knowledge (Settings): the angle, the audience's pain points, the offer, the call to action.">
-              <Textarea rows={3} maxLength={5000} value={details.ai_brief} onChange={(e) => setDetails({ ...details, ai_brief: e.target.value })} placeholder="e.g. Heads of Talent at Series B SaaS companies. Angle: they're hiring fast and interviewers are swamped. Offer: a free audit of their interview loop. CTA: 15 minute call." />
+            <Field
+              label="Campaign context for AI (optional)"
+              hint={`Used by AI-written messages in this campaign, on top of your workspace AI knowledge (Settings). Where they disagree, this wins. ${details.ai_brief.length.toLocaleString()} / 20,000`}
+            >
+              <Textarea
+                rows={8}
+                maxLength={20000}
+                value={details.ai_brief}
+                onChange={(e) => setDetails({ ...details, ai_brief: e.target.value })}
+                placeholder={"e.g. Recruiting a Senior Backend Engineer (Go, Postgres) for Acme, remote in the US, $180-210k + equity.\nWhy it's interesting: small team, owns the payments platform, Series B.\nWho we want: 5+ years backend, has run production Postgres at scale.\nCall to action: 15 minute intro call with the hiring manager.\n\nPaste the job description below:"}
+              />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Start" hint="Leave empty to start as soon as you launch."><Input type="datetime-local" value={details.start_at} onChange={(e) => setDetails({ ...details, start_at: e.target.value })} /></Field>

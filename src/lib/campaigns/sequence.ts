@@ -4,7 +4,8 @@ import type { StepAction } from "@/lib/db/types";
 import { isTrackActive } from "./intents";
 import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
 
-export type AiMode = "review" | "auto";
+/** AI-written steps are always reviewed by a person before sending. */
+export type AiMode = "review";
 export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null };
 /** Step types the AI can write. */
 export const AI_WRITABLE: readonly StepAction[] = ["message", "inmail", "email"];

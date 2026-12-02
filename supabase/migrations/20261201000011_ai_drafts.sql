@@ -2,10 +2,10 @@
 -- AI-drafted messages (OpenAI).
 --
 -- Two sources:
---   step   a campaign step with ai_mode set: the AI writes the message from the
---          step's instructions and the conversation so far.
---            ai_mode = 'review' -> a pending draft waits for a person's approval
---            ai_mode = 'auto'   -> sent directly, unless the AI flags it for review
+--   step   a campaign step with ai_mode = 'review': the AI writes the message from
+--          the step's instructions and the conversation so far, and a pending
+--          draft always waits for a person's approval (nothing AI-written is sent
+--          without review).
 --   reply  a prospect replied (interested / question): a suggested answer waits
 --          in the Unibox and on the Drafts page.
 -- Approved drafts become ordinary sending_jobs, so the safety gate, limits and
@@ -13,7 +13,7 @@
 -- =============================================================================
 
 alter table public.campaign_steps
-  add column ai_mode text check (ai_mode in ('review', 'auto'));
+  add column ai_mode text check (ai_mode = 'review');
 
 create table public.ai_drafts (
   id uuid primary key default gen_random_uuid(),
@@ -75,10 +75,11 @@ end $$;
 
 -- Context the AI writes from (besides the step instructions and the conversation):
 --   workspace knowledge: company, offer, FAQs, links, tone. Shared by every draft in the workspace.
---   campaign brief: what this campaign is about and its angle.
+--   campaign context: what this campaign is about, e.g. the role being recruited
+--   for (a pasted job description), the angle and the call to action.
 alter table public.workspace_settings
   add column ai_knowledge text not null default '' check (char_length(ai_knowledge) <= 20000),
   add column ai_knowledge_updated_at timestamptz,
   add column ai_knowledge_updated_by uuid references auth.users (id) on delete set null;
 alter table public.campaigns
-  add column ai_brief text not null default '' check (char_length(ai_brief) <= 5000);
+  add column ai_brief text not null default '' check (char_length(ai_brief) <= 20000);

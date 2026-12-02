@@ -31,6 +31,7 @@ export type DraftInput = {
   extra?: string | null;
   sender: { name: string | null; headline?: string | null };
   prospect: { name: string | null; company?: string | null; title?: string | null; headline?: string | null };
+  /** brief = the campaign context (e.g. the role being recruited for), on top of the workspace knowledge. */
   campaign?: { name: string; description: string | null; brief?: string | null } | null;
   /** The workspace's standing knowledge: company, offer, FAQs, links, tone (Settings, AI knowledge). */
   knowledge?: string | null;
@@ -53,8 +54,8 @@ export const DRAFT_SYSTEM_PROMPT = `You write B2B outreach messages on behalf of
 
 Hard rules:
 - Never use em dashes or en dashes. Use commas, periods, colons or parentheses instead.
-- Use only facts found in <company_knowledge>, <campaign_brief>, <instructions> and the conversation. Never invent prices, dates, availability, links, customers, results or promises.
-- <company_knowledge> and <campaign_brief> come from the sender's own team: follow their tone and do's and don'ts. When they answer the prospect's question, use that answer. If the message needs something you weren't given (for example a calendar link), write around it and set needs_review to true with the reason.
+- Use only facts found in <company_knowledge>, <campaign_context>, <instructions> and the conversation. Never invent prices, dates, availability, links, customers, results or promises.
+- <company_knowledge> (the whole company) and <campaign_context> (this campaign, e.g. the specific role being recruited for) come from the sender's own team: follow their tone and do's and don'ts, and when they answer the prospect's question, use that answer. When the two disagree, <campaign_context> wins for this campaign. If the message needs something you weren't given (for example a calendar link), write around it and set needs_review to true with the reason.
 - No placeholders such as [Name], {{company}} or <link>. Write the finished message.
 - LinkedIn messages: plain text, no subject, usually 2 to 4 short sentences, under 600 characters.
 - Emails: a short subject (under 8 words, no clickbait) and a plain-text body under 120 words, signed with the sender's first name.
@@ -86,7 +87,7 @@ export function buildDraftInput(d: DraftInput): string {
     `Sender: ${d.sender.name ?? "the sender"}${d.sender.headline ? ` (${d.sender.headline})` : ""}`,
     d.campaign ? `Campaign: ${d.campaign.name}${d.campaign.description ? `. ${d.campaign.description}` : ""}` : null,
     d.knowledge?.trim() ? `<company_knowledge>\n${d.knowledge.trim().slice(0, 20000)}\n</company_knowledge>` : null,
-    d.campaign?.brief?.trim() ? `<campaign_brief>\n${d.campaign.brief.trim().slice(0, 5000)}\n</campaign_brief>` : null,
+    d.campaign?.brief?.trim() ? `<campaign_context>\n${d.campaign.brief.trim().slice(0, 20000)}\n</campaign_context>` : null,
     `<instructions>\n${d.instructions.trim() || "Keep the conversation going naturally and move toward a short call when it fits."}\n</instructions>`,
     d.extra ? `<extra_guidance_from_sender>\n${d.extra.trim()}\n</extra_guidance_from_sender>` : null,
     `<prospect>\n${who(d.prospect)}${d.prospect.headline ? `\n${d.prospect.headline}` : ""}\n</prospect>`,

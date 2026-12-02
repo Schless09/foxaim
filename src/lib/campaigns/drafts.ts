@@ -94,13 +94,13 @@ async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, 
   };
 }
 
-export type StepDraftOutcome = "waiting" | "drafted" | "sent" | "retry" | "off";
+export type StepDraftOutcome = "waiting" | "drafted" | "retry" | "off";
 
 /**
- * Called by the scheduler for a due step with ai_mode. Creates the job directly
- * in "auto" mode when the draft passes every check, otherwise a pending draft.
+ * Called by the scheduler for a due step with ai_mode. The draft always waits
+ * for a person: nothing AI-written is sent without review.
  */
-export async function draftForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, idempotencyKey: string): Promise<StepDraftOutcome> {
+export async function draftForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   const { data: pending } = await admin.from("ai_drafts").select("id").eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "pending").maybeSingle();
   if (pending) {
@@ -122,13 +122,6 @@ export async function draftForStep(c: Campaign, step: CampaignStep, cp: Campaign
     subject: draft.subject, body: draft.body, ai_subject: draft.subject, ai_body: draft.body, review_reason: draft.reviewReason, model: draft.model,
   };
 
-  if (step.ai_mode === "auto" && !draft.needsReview) {
-    const job = await insertStepJob(c, step, cp, p, idempotencyKey, draft.subject, draft.body);
-    if (!job) return "waiting";
-    await admin.from("ai_drafts").insert({ ...base, status: "sent", job_id: job, decided_at: new Date().toISOString() });
-    await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null, last_error: null }).eq("id", cp.id);
-    return "sent";
-  }
   const { error } = await admin.from("ai_drafts").insert({ ...base, status: "pending" });
   if (error && error.code !== "23505") throw new Error(`draft insert failed: ${error.message}`);
   await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null, last_error: "AI draft waiting for review" }).eq("id", cp.id);
