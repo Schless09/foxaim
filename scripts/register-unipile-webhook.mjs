@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * Platform-operator script: registers ONE Unipile v2 webhook endpoint for the
- * whole application (all tenants). Unipile returns a signing secret: store it
+ * whole application (all tenants). Needs a Unipile *service* API key (account
+ * keys can't manage webhooks). Keep EVENTS in sync with SUBSCRIBED_WEBHOOK_EVENTS
+ * in src/lib/unipile/types.ts (a unit test checks this). Unipile returns a signing secret: store it
  * as UNIPILE_WEBHOOK_SECRET in your deployment environment.
  *
  *   FOXAIM_UNIPILE_API_KEY=... FOXAIM_APP_URL=https://app.example.com node scripts/register-unipile-webhook.mjs
@@ -10,6 +12,7 @@ const EVENTS = [
   "account.add", "account.reconnect", "account.remove", "account.locked", "account.unlocked",
   "account.status.running", "account.status.errored", "account.status.disconnected", "account.status.degraded", "account.status.partial",
   "message.new", "message.update", "message.receipt.read", "message.receipt.delivery", "chat.update", "relation.new",
+  "email.new", "email.new.bounce",
 ];
 const base = (process.env.UNIPILE_API_URL ?? "https://api.unipile.com/v2").replace(/\/+$/, "");
 const key = process.env.FOXAIM_UNIPILE_API_KEY;

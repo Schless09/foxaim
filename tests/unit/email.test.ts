@@ -47,6 +47,12 @@ describe("Unipile email client", () => {
     expect((await make(f).listEmailSenders("acc_1"))[0].email).toBe("me@work.com");
   });
 
+  it("the webhook registration script subscribes to every event the app handles", async () => {
+    const { readFileSync } = await import("node:fs");
+    const script = readFileSync(new URL("../../scripts/register-unipile-webhook.mjs", import.meta.url), "utf8");
+    for (const e of SUBSCRIBED_WEBHOOK_EVENTS) expect(script).toContain(`"${e}"`);
+  });
+
   it("subscribes to email webhooks", () => {
     expect(SUBSCRIBED_WEBHOOK_EVENTS).toContain("email.new");
     expect(SUBSCRIBED_WEBHOOK_EVENTS).toContain("email.new.bounce");
