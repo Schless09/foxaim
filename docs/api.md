@@ -23,12 +23,19 @@ working if they lose the manager role there, or when it is revoked or expires.
 
 | Scope | Allows |
 |---|---|
-| `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id` |
-| `prospects:write` | `POST /campaigns/:id/prospects` |
-| `prospects:read` | Reserved for upcoming prospect lookups |
+| `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id`, `GET /templates` |
+| `prospects:read` | `GET /prospects`, `GET /network` |
+| `prospects:write` | `POST /campaigns/:id/prospects`, `POST /prospects/tags` |
 
 Rate limit: 120 requests per minute per key. Over the limit you get `429` with a
 `Retry-After` header.
+
+## OpenAPI
+
+A machine-readable OpenAPI 3.1 spec is published at
+`https://foxaim.vercel.app/api/v1/openapi.json` (no key needed). Import it into
+Postman, Zapier, Make or an SDK generator. It is generated from the same
+definitions as the API and the MCP tools, so it is always current.
 
 ## Errors
 
@@ -43,7 +50,8 @@ Every error has the same shape and a `x-request-id` response header:
 | 400 | `validation_error` |
 | 401 | `unauthorized` |
 | 403 | `insufficient_scope`, `forbidden` |
-| 404 | `campaign_not_found` |
+| 404 | `campaign_not_found`, `not_found` (unknown endpoint) |
+| 405 | `method_not_allowed` |
 | 409 | `campaign_closed` (completed or archived) |
 | 413 | `batch_too_large` |
 | 429 | `rate_limited` |
@@ -129,6 +137,9 @@ curl -X POST "$FOXAIM_URL/api/v1/campaigns/$CAMPAIGN_ID/prospects" \
 | `prospects[].custom_fields` | Optional object. Keys are normalized (`"Pain Point"` → `pain_point`). |
 | `dry_run` | Default `false`. When `true`, nothing is written and a message `preview` is returned. |
 | `tag` | Optional tag applied to every prospect. |
+| `first_degree` | `keep` (default), `split` or `skip`. What to do with leads who are already 1st-degree LinkedIn connections of someone on your team. See below. |
+| `split_campaign_id` | With `split`: an existing message-only campaign to move them into, instead of creating one. |
+| `split_campaign_name` | With `split`: name for the new campaign. Default `"<campaign> · 1st connections"`. |
 
 Response (`201`, or `200` for dry runs):
 
@@ -137,7 +148,15 @@ Response (`201`, or `200` for dry runs):
   "dry_run": false,
   "campaign": { "id": "…", "name": "Founders", "status": "active", "sending": "…" },
   "summary": { "received": 5, "valid": 3, "invalid": 1, "duplicates_in_request": 1, "created": 2, "existing": 1,
-               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1 },
+               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1, "first_degree": 1 },
+  "first_degree": {
+    "count": 1, "connected_to_campaign_sender": 0, "mode": "keep", "handled": "kept in this campaign",
+    "by_teammate": [{ "account_id": "…", "name": "Sarah", "count": 1, "is_campaign_sender": false, "is_primary_sender": true }],
+    "primary_sender": { "account_id": "…", "name": "Sarah", "usable": true },
+    "still_syncing": [],
+    "prospects": [{ "linkedin_url": "https://www.linkedin.com/in/jane-doe", "connected_to": ["Sarah"] }],
+    "suggestion": "1 of these leads are already 1st-degree connections (1 with Sarah). …"
+  },
   "errors": [{ "index": 3, "linkedin_url": "https://example.com/x", "error": "Not a linkedin.com URL: …" }],
   "duplicates": [{ "index": 4, "linkedin_url": "https://www.linkedin.com/in/jane-doe" }],
   "missing_variables": [{ "linkedin_url": "https://www.linkedin.com/in/sam", "missing": ["pain_point"] }]
@@ -153,3 +172,112 @@ Behaviour:
 - Adding prospects never launches or resumes a campaign. In a draft or paused
   campaign they wait until someone starts it in FoxAim.
 - `missing_variables` is based on the data in the request.
+
+#### Leads your team is already connected to
+
+Every request checks the leads against the LinkedIn connections of every account
+in the workspace, and `first_degree` reports who is already connected to whom.
+`first_degree` in the request decides what happens to them:
+
+- `keep`: they're added to this campaign. When a connected teammate is a sender
+  on it, they're assigned to that teammate and the connection request step is
+  skipped. Otherwise they may get a connection request from someone else, which
+  `suggestion` points out.
+- `split`: they go into a separate message-only campaign (the source sequence
+  without its connection requests), each assigned to the teammate who knows them.
+  A new campaign is created as a draft and is never launched for you. Leads
+  connected only to teammates who can't send right now stay in this campaign.
+  A dry run reports what would happen as `split`.
+- `skip`: they're left out.
+
+**Primary sender.** On the LinkedIn Accounts page, a manager can mark one account
+as the workspace's primary sender ("Make primary sender"). When several teammates
+are connected to a lead, the primary sender takes it whenever it can send
+(connected, not paused). If it can't, or isn't connected to that lead, the lead
+goes to another connected teammate: a sender on the campaign first, then
+whoever has the lightest load. In a regular campaign the same rule applies among
+that campaign's senders. Leads nobody knows are still assigned round robin.
+
+Each account's full connection list is imported in the background after it is
+connected. Until that finishes, the account is listed in `still_syncing` and
+the check may miss some connections. FoxAim still checks each lead's connection
+status before sending, so nobody connected to the assigned sender gets a
+connection request.
+
+### `GET /prospects`
+
+Look up prospects by LinkedIn URL, text, campaign or tag. Returns each one's
+tags, custom fields and campaign enrollments. Needs `prospects:read`.
+
+Query: `linkedin_url` (exact profile), `query` (searches name, company, job
+title and email), `campaign_id`, `tag`, `limit` (1 to 100, default 25).
+Filters combine.
+
+```bash
+curl -H "Authorization: Bearer $FOXAIM_API_KEY" \
+  "https://foxaim.vercel.app/api/v1/prospects?linkedin_url=linkedin.com/in/jane-doe"
+```
+
+```json
+{
+  "count": 1,
+  "prospects": [{
+    "id": "…", "first_name": "Jane", "last_name": "Doe", "linkedin_url": "https://www.linkedin.com/in/jane-doe",
+    "company": "Acme", "job_title": "CTO", "email": null,
+    "tags": ["From Claude"], "custom_fields": { "pain_point": "hiring" },
+    "campaigns": [{ "campaign_id": "…", "name": "Founders", "status": "in_progress", "connection_status": "pending" }]
+  }]
+}
+```
+
+### `GET /network`
+
+Search everyone your team is connected to on LinkedIn. One entry per person,
+with the teammates who know them. Needs `prospects:read`.
+
+Query: `query` (name, headline or username), `headline` (words that must all
+appear in the headline, e.g. `VP Sales Stripe`), `location`, `industry`,
+`linkedin_url`,
+`teammate_account_id`, `connected_after` / `connected_before` (ISO dates),
+`status` (`not_in_foxaim`, `prospect`, `in_campaign`, `not_in_campaign`,
+`has_conversation`, `no_conversation`), `min_teammates` (2 = shared
+connections), `sort` (`recent`, `oldest`, `name`, `most_shared`), `limit` (1 to
+100, default 25), `offset`.
+
+```json
+{
+  "total": 1,
+  "people": [{
+    "provider_id": "ACoAAB…", "name": "Jane Doe", "headline": "VP Sales at Acme",
+    "location": "San Francisco Bay Area", "industry": "Software Development",
+    "profile_url": "https://www.linkedin.com/in/jane-doe", "connected_at": "2024-03-02T…",
+    "teammates": [{ "account_id": "…", "name": "Sarah" }],
+    "prospect": { "id": "…", "campaigns": [{ "campaign_id": "…", "name": "Founders", "status": "in_progress" }] },
+    "conversations": [{ "conversation_id": "…", "account_id": "…", "teammate": "Sarah", "last_message_at": null }]
+  }]
+}
+```
+
+Each LinkedIn account's connections are imported once when it is connected,
+spread out at random through the day (about 1,500 a day, within Unipile's
+recommended limits), and every new connection is added as it happens.
+
+### `POST /prospects/tags`
+
+Add tags to existing prospects. Tags are created if needed; existing tags stay.
+Needs `prospects:write`.
+
+```json
+{ "linkedin_urls": ["https://www.linkedin.com/in/jane-doe"], "prospect_ids": [], "tags": ["Hot lead"] }
+```
+
+Send `prospect_ids`, `linkedin_urls` or both (up to 500 each) and 1 to 10 `tags`.
+Response: `{ "tagged": 1, "tags": ["Hot lead"], "not_found": [] }`.
+
+### `GET /templates`
+
+Saved message templates (connection notes, messages, InMails), newest first.
+Needs `campaigns:read`.
+
+Query: `kind` (`connection_request`, `message`, `inmail`, `general`), `query`
+(searches names), `limit` (1 to 200, default 100).

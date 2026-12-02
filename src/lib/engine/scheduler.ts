@@ -13,9 +13,10 @@ import { roundRobinAssign } from "@/lib/campaigns/assignment";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
 import { applyInviteTimeouts } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
+import { normalizeEmail } from "@/lib/email/address";
+import { findTeamConnections } from "@/lib/campaigns/team-connections";
 
 const AI_ACTIONS: readonly string[] = ["message", "inmail", "email"];
-import { normalizeEmail } from "@/lib/email/address";
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 
@@ -69,7 +70,7 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   if (!senders.some((s) => s.eligible)) return 0;
   const { data: unassigned } = await admin
     .from("campaign_prospects")
-    .select("id")
+    .select("id, prospects(provider_id, public_identifier)")
     .eq("campaign_id", campaign.id)
     .is("assigned_account_id", null)
     .in("status", ["pending", "unassigned"])
@@ -85,9 +86,28 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   for (const l of loads ?? []) loadMap.set(l.assigned_account_id as string, (loadMap.get(l.assigned_account_id as string) ?? 0) + 1);
   const { data: settings } = await admin.from("account_settings").select("account_id, daily_action_limit").in("account_id", senders.map((s) => s.accountId));
   const cap = new Map((settings ?? []).map((s) => [s.account_id as string, s.daily_action_limit as number]));
+  // Prefer a sender who is already connected to the prospect.
+  let connectedTo = new Map<string, string[]>();
+  let primaryAccountId: string | null = null;
+  try {
+    const tc = await findTeamConnections(
+      admin,
+      campaign.workspace_id,
+      unassigned.map((u) => {
+        const p = u.prospects as unknown as { provider_id: string | null; public_identifier: string | null } | null;
+        return { key: u.id as string, providerId: p?.provider_id, publicIdentifier: p?.public_identifier };
+      }),
+    );
+    connectedTo = tc.matches;
+    primaryAccountId = tc.primaryAccountId;
+  } catch (e) {
+    logger.warn("scheduler.team_connections_failed", { campaign: campaign.id, error: (e as Error).message });
+  }
   const assignment = roundRobinAssign(
     unassigned.map((u) => u.id as string),
     senders.map((s) => ({ ...s, currentLoad: loadMap.get(s.accountId) ?? 0, dailyCapacity: cap.get(s.accountId) ?? 1 })),
+    connectedTo,
+    primaryAccountId,
   );
   const byAccount = new Map<string, string[]>();
   for (const [cp, acc] of assignment) byAccount.set(acc, [...(byAccount.get(acc) ?? []), cp]);

@@ -10,10 +10,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/shell/page";
 import { PersonAvatar } from "@/components/person-avatar";
 import type { Prospect } from "@/lib/db/types";
-import { addProspectsToCampaign, deleteProspects } from "./actions";
+import { addProspectsToCampaign, checkFirstDegree, deleteProspects } from "./actions";
 
 type Row = Prospect & { tags: string[]; campaigns: { name: string; status: string }[] };
 
@@ -23,6 +24,7 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [q, setQ] = useState(p.q);
   const [pending, start] = useTransition();
+  const [warm, setWarm] = useState<{ campaignId: string; count: number; teammates: { name: string; count: number }[]; stillSyncing: string[] } | null>(null);
   const pages = Math.max(1, Math.ceil(p.total / p.pageSize));
 
   const nav = (patch: Record<string, string | null>) => {
@@ -35,6 +37,37 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
   };
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allOnPage = p.rows.length > 0 && p.rows.every((r) => selected.has(r.id));
+
+  const add = (campaignId: string, firstDegree: "keep" | "split" | "skip") => start(async () => {
+    const r = await addProspectsToCampaign({ ids: [...selected], campaignId, firstDegree });
+    setWarm(null);
+    if (!r.ok) {
+      toast.error(r.error);
+      return;
+    }
+    const parts = [`Added ${r.data.added} to campaign`];
+    if (r.data.skippedFirstDegree) parts.push(`${r.data.skippedFirstDegree} 1st connections left out`);
+    if (r.data.skipped > 0) parts.push(`${r.data.skipped} already there`);
+    if (r.data.split) {
+      const s = r.data.split;
+      toast.success(parts.join(" · "), {
+        description: `${s.moved} 1st connections moved to “${s.campaignName}”${s.created ? ", a new draft: review the message, then launch it" : ""}.`,
+        action: { label: "Open", onClick: () => router.push(`/campaigns/${s.campaignId}`) },
+      });
+    } else toast.success(parts.join(" · "));
+    setSelected(new Set());
+    router.refresh();
+  });
+
+  // Before adding, check whether teammates already know some of these leads.
+  const pickCampaign = (campaignId: string) => start(async () => {
+    const c = await checkFirstDegree({ ids: [...selected], campaignId });
+    if (c.ok && c.data.count > 0 && c.data.campaignSendsInvites) {
+      setWarm({ campaignId, count: c.data.count, teammates: c.data.by_teammate, stillSyncing: c.data.still_syncing.map((a) => a.name) });
+      return;
+    }
+    add(campaignId, "keep");
+  });
 
   return (
     <div className="space-y-3">
@@ -56,10 +89,7 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
           <span className="font-medium">{selected.size} selected</span>
           {p.canManageCampaigns && p.campaigns.length > 0 && (
-            <Select onValueChange={(campaignId) => start(async () => {
-              const r = await addProspectsToCampaign({ ids: [...selected], campaignId });
-              if (r.ok) { toast.success(`Added ${r.data.added} to campaign${r.data.skipped ? ` (${r.data.skipped} already there)` : ""}`); setSelected(new Set()); router.refresh(); } else toast.error(r.error);
-            })}>
+            <Select value="" disabled={pending} onValueChange={pickCampaign}>
               <SelectTrigger size="sm" className="w-52"><Send className="size-3.5" /><SelectValue placeholder="Add to campaign…" /></SelectTrigger>
               <SelectContent>{p.campaigns.map((c) => <SelectItem key={c.id} value={c.id}>{c.name} <span className="text-muted-foreground">· {c.status}</span></SelectItem>)}</SelectContent>
             </Select>
@@ -73,6 +103,28 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
           <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setSelected(new Set())}>Clear</Button>
         </div>
       )}
+
+      <Dialog open={!!warm} onOpenChange={(o) => { if (!o && !pending) setWarm(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{warm?.count === 1 ? "1 lead is" : `${warm?.count} leads are`} already 1st connections</DialogTitle>
+            <DialogDescription>
+              Your team already knows {warm?.count === 1 ? "this person" : "these people"}, so a connection request isn&apos;t needed. Put them in a separate message campaign and each gets a direct message from the teammate who knows them.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-1 text-sm">
+            {warm?.teammates.map((t) => <li key={t.name} className="flex justify-between rounded-md bg-muted/50 px-3 py-1.5"><span>{t.name}</span><span className="tabular-nums text-muted-foreground">{t.count}</span></li>)}
+          </ul>
+          {!!warm?.stillSyncing.length && <p className="text-xs text-muted-foreground">Still importing connections for {warm.stillSyncing.join(", ")}, so there may be more.</p>}
+          <DialogFooter className="gap-2 sm:justify-between">
+            <div className="flex gap-2">
+              <Button variant="ghost" disabled={pending} onClick={() => warm && add(warm.campaignId, "skip")}>Leave them out</Button>
+              <Button variant="outline" disabled={pending} onClick={() => warm && add(warm.campaignId, "keep")}>Add all here</Button>
+            </div>
+            <Button disabled={pending} onClick={() => warm && add(warm.campaignId, "split")}>Create message campaign</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {p.rows.length === 0 ? (
         <EmptyState icon={Users} title={p.q || p.tag ? "No prospects match your filters" : "No prospects yet"} description="Import a CSV with LinkedIn profile URLs to get started." />

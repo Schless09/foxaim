@@ -14,6 +14,9 @@ import { STEP_TRACKS, stepsForTrack, TRACK_LABEL, triggersOf, type StepTrack } f
 import { CampaignControls } from "./controls";
 import { SendersPanel } from "./senders-panel";
 import { CampaignProspects } from "./prospects";
+import { FirstDegreeBanner } from "./first-degree-banner";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { describeTeammates, findTeamConnections, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
 
 export default async function CampaignPage({ params, searchParams }: PageProps<"/campaigns/[id]">) {
   const { id } = await params;
@@ -67,6 +70,33 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   });
   const canManage = hasRole(workspace.role, "manager");
 
+  // Never-contacted prospects a teammate is already connected to (only matters
+  // when this campaign would send them a connection request).
+  let firstDegree: { count: number; teammates: string; stillSyncing: string[] } | null = null;
+  const sendsInvites = ((steps ?? []) as CampaignStep[]).some((s) => s.action === "connection_request");
+  if (sendsInvites && !["completed", "archived"].includes(campaign.status)) {
+    const { data: fresh } = await supabase
+      .from("campaign_prospects")
+      .select("prospect_id, prospects(provider_id, public_identifier)")
+      .eq("campaign_id", id)
+      .eq("current_step", 0)
+      .is("invited_at", null)
+      .in("status", ["unassigned", "pending"])
+      .limit(2000);
+    if (fresh?.length) {
+      const tc = await findTeamConnections(
+        createAdminClient(),
+        workspace.id,
+        fresh.map((r) => {
+          const p = r.prospects as unknown as { provider_id: string | null; public_identifier: string | null } | null;
+          return { key: r.prospect_id as string, providerId: p?.provider_id, publicIdentifier: p?.public_identifier };
+        }),
+      );
+      const s = summarizeTeamConnections(tc);
+      if (s.count > 0) firstDegree = { count: s.count, teammates: describeTeammates(s), stillSyncing: s.still_syncing.map((a) => a.name) };
+    }
+  }
+
   return (
     <PageBody className="max-w-7xl">
       <div className="flex flex-wrap items-start justify-between gap-4 pb-6">
@@ -83,6 +113,8 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
           </div>
         )}
       </div>
+
+      {firstDegree && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
         {[["Prospects", total.toLocaleString(), ""], ["Invited", invited.toLocaleString(), pct(invited, total)], ["Connected", connected.toLocaleString(), pct(connected, invited)], ["Replied", replied.toLocaleString(), pct(replied, total)], ["Awaiting acceptance", count((r) => r.status === "waiting_connection").toLocaleString(), ""]].map(([l, v, sub]) => (

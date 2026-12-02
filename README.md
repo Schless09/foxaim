@@ -323,6 +323,8 @@ Known limitations:
 
 See [docs/api.md](docs/api.md) for the `/api/v1` reference (API keys, campaigns, adding prospects) and [docs/mcp.md](docs/mcp.md) for connecting Claude, Cursor and Codex via MCP. These files are also published as public pages at `/docs`, `/docs/api` and `/docs/mcp` (rendered at build time, so editing the Markdown updates the site on the next deploy).
 
+The API surface is defined once in `src/lib/api/operations.ts`: each operation becomes a REST endpoint, an MCP tool and an entry in the OpenAPI spec at `/api/v1/openapi.json`. A test makes every new server action either exposed there or listed as internal-only; see "Public API and MCP" in `AGENTS.md`.
+
 ## Testing
 
 ```bash

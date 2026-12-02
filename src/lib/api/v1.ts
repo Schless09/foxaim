@@ -10,7 +10,9 @@ import { trackOf, triggersOf, type CampaignTriggers } from "@/lib/campaigns/trig
 import { audit } from "@/lib/audit";
 import { extractVariables, normalizeVariableKey, STANDARD_VARIABLES } from "@/lib/personalization";
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
-import { IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
+import { enrollProspects, IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
+import { describeTeammates, findTeamConnections, leadsForCandidates, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
+import { splitWarmLeads, warmCampaignName, type WarmSplitResult } from "@/lib/campaigns/warm-split";
 import { prospectVariables, renderStep } from "@/lib/engine/render";
 import type { Campaign, CampaignStatus, CampaignStep, Prospect, StepAction } from "@/lib/db/types";
 import type { ApiContext } from "./auth";
@@ -47,12 +49,9 @@ function sendingNote(status: CampaignStatus): string {
 // ---------------------------------------------------------------------------
 
 export const listCampaignsQuery = z.object({
-  status: z.enum(CAMPAIGN_STATUSES).optional(),
-  include_archived: z
-    .enum(["true", "false", "1", "0"])
-    .optional()
-    .transform((v) => v === "true" || v === "1"),
-  limit: z.coerce.number().int().min(1).max(200).default(100),
+  status: z.enum(CAMPAIGN_STATUSES).optional().describe("Only return campaigns with this status"),
+  include_archived: z.boolean().optional().describe("Include archived campaigns (default false)"),
+  limit: z.number().int().min(1).max(200).optional().describe("Maximum number of campaigns (default 100)"),
 });
 
 export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaignsQuery>) {
@@ -63,7 +62,7 @@ export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaign
     .is("deleted_at", null);
   if (query.status) q = q.eq("status", query.status);
   else if (!query.include_archived) q = q.neq("status", "archived");
-  const { data, error } = await q.order("created_at", { ascending: false }).limit(query.limit);
+  const { data, error } = await q.order("created_at", { ascending: false }).limit(query.limit ?? 100);
   dbError(error);
   const rows = (data ?? []) as Pick<Campaign, "id" | "name" | "description" | "status" | "created_at" | "launched_at">[];
   return {
@@ -179,15 +178,14 @@ export async function getCampaign(ctx: Ctx, id: string) {
 // POST /campaigns/:id/prospects
 // ---------------------------------------------------------------------------
 
-const optionalText = (max: number) =>
-  z
-    .string()
-    .max(max)
-    .nullish()
-    .transform((v) => v ?? undefined);
+const optionalText = (max: number) => z.string().max(max).nullish();
 
 export const prospectInput = z.object({
-  linkedin_url: z.string().min(1, "linkedin_url is required").max(500),
+  linkedin_url: z
+    .string()
+    .min(1, "linkedin_url is required")
+    .max(500)
+    .describe("LinkedIn profile URL, e.g. https://www.linkedin.com/in/jane-doe (Sales Navigator lead URLs also work)"),
   first_name: optionalText(200),
   last_name: optionalText(200),
   company: optionalText(200),
@@ -196,13 +194,22 @@ export const prospectInput = z.object({
   custom_fields: z
     .record(z.string().min(1).max(64), z.union([z.string().max(1000), z.number(), z.boolean(), z.null()]))
     .optional()
-    .refine((o) => !o || Object.keys(o).length <= 50, "At most 50 custom fields per prospect"),
+    .refine((o) => !o || Object.keys(o).length <= 50, "At most 50 custom fields per prospect")
+    .describe('Values for custom variables used in the campaign\'s messages, e.g. {"pain_point": "hiring"}'),
 });
 
 export const addProspectsBody = z.object({
   prospects: z.array(prospectInput).min(1, "Send at least one prospect").max(MAX_INGEST_BATCH, `At most ${MAX_INGEST_BATCH} prospects per request`),
-  dry_run: z.boolean().default(false),
-  tag: z.string().trim().min(1).max(40).optional(),
+  dry_run: z.boolean().optional().describe("Preview only: nothing is saved. Defaults to false on the REST API and true over MCP."),
+  tag: z.string().trim().min(1).max(40).optional().describe("Tag to apply to every prospect, e.g. 'From Claude'"),
+  first_degree: z
+    .enum(["keep", "split", "skip"])
+    .optional()
+    .describe(
+      "Leads who are already 1st-degree LinkedIn connections of a teammate. keep (default): add them here, assigned to the connected teammate when that teammate is a sender. split: move them into a separate message-only draft campaign, each assigned to the teammate who knows them (the workspace's primary sender first). skip: leave them out.",
+    ),
+  split_campaign_id: z.string().uuid().optional().describe("With first_degree=split: an existing message-only campaign to use instead of creating a new one"),
+  split_campaign_name: z.string().trim().min(1).max(120).optional().describe("With first_degree=split: name for the new campaign (default '<campaign> · 1st connections')"),
 });
 
 export type AddProspectsInput = z.input<typeof addProspectsBody>;
@@ -227,6 +234,7 @@ function toImportRows(prospects: z.infer<typeof prospectInput>[]) {
 }
 
 export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input: z.infer<typeof addProspectsBody>) {
+  const dryRun = input.dry_run === true;
   const { campaign, steps } = await loadCampaign(ctx, campaignId);
   if (CLOSED.includes(campaign.status)) throw new IngestError("campaign_closed", "Cannot add prospects to a completed or archived campaign");
 
@@ -246,21 +254,63 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     })
     .filter((x): x is { linkedin_url: string; missing: string[] } => x !== null);
 
+  // Team connection check: which of these leads already know someone on the team?
+  const senderRows = await ctx.db.from("campaign_senders").select("account_id").eq("workspace_id", ctx.workspaceId).eq("campaign_id", campaign.id);
+  dbError(senderRows.error);
+  const campaignSenders = (senderRows.data ?? []).map((r) => r.account_id as string);
+  const tc = await findTeamConnections(ctx.db, ctx.workspaceId, await leadsForCandidates(ctx.db, ctx.workspaceId, plan.valid));
+  const firstDegree = summarizeTeamConnections(tc, campaignSenders);
+  const mode = input.first_degree ?? "keep";
+  const warm = mode === "keep" ? [] : plan.valid.filter((c) => tc.matches.has(c.linkedin_url_normalized));
+  const warmUrls = new Set(warm.map((c) => c.linkedin_url_normalized));
+  const cold = plan.valid.filter((c) => !warmUrls.has(c.linkedin_url_normalized));
+  const source = ctx.client === "unknown" ? "api" : `api:${ctx.client}`.slice(0, 64);
+
   let result: IngestResult = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, prospectIds: [] };
-  if (plan.valid.length) {
-    result = await ingestProspects(ctx.db, plan.valid, {
-      workspaceId: ctx.workspaceId,
-      campaignId: campaign.id,
-      tagName: input.tag,
-      source: ctx.client === "unknown" ? "api" : `api:${ctx.client}`.slice(0, 64),
-      dryRun: input.dry_run,
-    });
+  if (cold.length) {
+    result = await ingestProspects(ctx.db, cold, { workspaceId: ctx.workspaceId, campaignId: campaign.id, tagName: input.tag, source, dryRun });
+  }
+  let split: Pick<WarmSplitResult, "campaign" | "would_create" | "moved" | "removed_from_source" | "already_contacted" | "no_usable_teammate"> | null = null;
+  if (mode === "split" && warm.length) {
+    if (dryRun) {
+      const w = await ingestProspects(ctx.db, warm, { workspaceId: ctx.workspaceId, tagName: input.tag, source, dryRun: true });
+      result.created += w.created;
+      result.existing += w.existing;
+      split = {
+        campaign: null,
+        would_create: input.split_campaign_id ? null : input.split_campaign_name ?? warmCampaignName(campaign.name),
+        moved: warm.length,
+        removed_from_source: 0,
+        already_contacted: 0,
+        no_usable_teammate: 0,
+      };
+    } else {
+      const w = await ingestProspects(ctx.db, warm, { workspaceId: ctx.workspaceId, tagName: input.tag, source });
+      result.created += w.created;
+      result.existing += w.existing;
+      const r = await splitWarmLeads(ctx.db, ctx.db, {
+        workspaceId: ctx.workspaceId,
+        sourceCampaignId: campaign.id,
+        prospectIds: w.prospectIds,
+        target: { campaignId: input.split_campaign_id, name: input.split_campaign_name },
+        createdBy: ctx.userId,
+      });
+      split = r;
+      // Connected only to teammates who can't send right now: fall back to this campaign.
+      const moved = new Set(r.assignments.map((a) => a.prospect_id));
+      const fallback = w.prospectIds.filter((id) => !moved.has(id));
+      if (fallback.length) {
+        const e = await enrollProspects(ctx.db, ctx.workspaceId, campaign.id, fallback, { campaignChecked: true });
+        result.addedToCampaign += e.added;
+        result.alreadyInCampaign += e.alreadyInCampaign;
+      }
+    }
   }
 
   // Preview the first personalized message for the first valid prospect.
   let preview: { action: StepAction; message: string | null; error?: string } | null = null;
   const firstMessageStep = steps.find((s) => s.action !== "profile_visit" && s.body.trim());
-  if (input.dry_run && firstMessageStep && plan.valid[0]) {
+  if (dryRun && firstMessageStep && plan.valid[0]) {
     const c = plan.valid[0];
     const r = renderStep({
       step: firstMessageStep,
@@ -281,10 +331,32 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     added_to_campaign: result.addedToCampaign,
     already_in_campaign: result.alreadyInCampaign,
     missing_variables: missing.length,
+    first_degree: firstDegree.count,
+  };
+
+  const viaOthers = firstDegree.count - firstDegree.connected_to_campaign_sender;
+  const firstDegreeReport = {
+    ...firstDegree,
+    mode,
+    handled: mode === "keep" ? "kept in this campaign" : mode === "skip" ? "skipped (not added)" : "moved to a separate message campaign",
+    prospects: plan.valid
+      .filter((c) => tc.matches.has(c.linkedin_url_normalized))
+      .slice(0, 100)
+      .map((c) => ({ linkedin_url: c.linkedin_url_normalized, connected_to: tc.matches.get(c.linkedin_url_normalized)!.map((id) => tc.accounts.get(id)?.name ?? "LinkedIn account") })),
+    suggestion:
+      firstDegree.count === 0
+        ? null
+        : mode === "keep"
+          ? `${firstDegree.count} of these leads are already 1st-degree connections (${describeTeammates(firstDegree)}). ` +
+            (viaOthers > 0
+              ? `${viaOthers} are connected only to teammates who aren't senders on this campaign, so they'd get a cold connection request from someone else. `
+              : "They'll be assigned to the connected sender and skip the invite step. ") +
+            `Ask the user whether to move them into a separate message-only campaign sent by the connected teammate (first_degree: "split"), skip them ("skip"), or keep them here.`
+          : null,
   };
 
   // Audit real changes only: a retry that adds nothing is not logged.
-  if (!input.dry_run && (result.created > 0 || result.addedToCampaign > 0)) {
+  if (!dryRun && (result.created > 0 || result.addedToCampaign > 0 || (split?.moved ?? 0) > 0)) {
     await audit({
       workspaceId: ctx.workspaceId,
       actorId: ctx.userId,
@@ -293,18 +365,20 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
       action: "prospects.added_via_api",
       entityType: "campaign",
       entityId: campaign.id,
-      metadata: { client: ctx.client, ...summary },
+      metadata: { client: ctx.client, ...summary, first_degree_mode: mode, ...(split?.campaign ? { split_campaign_id: split.campaign.id, split_moved: split.moved } : {}) },
     });
   }
 
   return {
-    dry_run: input.dry_run,
+    dry_run: dryRun,
     campaign: { id: campaign.id, name: campaign.name, status: campaign.status, sending: sendingNote(campaign.status) },
     summary,
+    first_degree: firstDegreeReport,
+    ...(split ? { split } : {}),
     errors,
     duplicates,
     missing_variables: missing.slice(0, 100),
-    ...(input.dry_run ? { preview } : {}),
+    ...(dryRun ? { preview } : {}),
   };
 }
 

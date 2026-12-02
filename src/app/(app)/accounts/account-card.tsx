@@ -1,9 +1,11 @@
 "use client";
 import { useState, useTransition } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
-import { CircleAlert, ExternalLink, MoreHorizontal, Pause, Play, Settings2, Trash2 } from "lucide-react";
+import { CircleAlert, ExternalLink, MoreHorizontal, Pause, Play, Settings2, Star, StarOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { AccountStatusBadge } from "@/components/status";
@@ -12,7 +14,7 @@ import { UsageBar } from "@/components/usage-bar";
 import type { AccountSettings, DailyUsage, LinkedInAccount } from "@/lib/db/types";
 import { ConnectAccountButton } from "./connect-button";
 import { AccountSettingsDialog } from "./settings-dialog";
-import { disconnectAccount, setAccountPaused } from "./actions";
+import { disconnectAccount, setAccountPaused, setPrimarySender } from "./actions";
 
 export type AccountView = {
   account: LinkedInAccount;
@@ -27,7 +29,7 @@ const ACTION_LABEL: Record<string, string> = { connection_request: "Invitation",
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const ago = (d?: string | null) => (d ? formatDistanceToNowStrict(new Date(d), { addSuffix: true }) : "Never");
 
-export function AccountCard({ view, canManage, canAdmin }: { view: AccountView; canManage: boolean; canAdmin: boolean }) {
+export function AccountCard({ view, canManage, canAdmin, isPrimary = false }: { view: AccountView; canManage: boolean; canAdmin: boolean; isPrimary?: boolean }) {
   const { account: a, settings: s, usage: u } = view;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -42,6 +44,13 @@ export function AccountCard({ view, canManage, canAdmin }: { view: AccountView; 
       else toast.error(r.error);
     });
 
+  const togglePrimary = () =>
+    start(async () => {
+      const r = await setPrimarySender({ accountId: isPrimary ? null : a.id });
+      if (r.ok) toast.success(isPrimary ? "Primary sender removed" : `${a.display_name ?? "This account"} is now the primary sender`);
+      else toast.error(r.error);
+    });
+
   return (
     <div className="flex flex-col rounded-xl border bg-card">
       <div className="flex items-start gap-3 p-5 pb-4">
@@ -50,6 +59,12 @@ export function AccountCard({ view, canManage, canAdmin }: { view: AccountView; 
           <div className="flex items-center gap-2">
             <h3 className="truncate font-medium">{a.display_name ?? "LinkedIn account"}</h3>
             <AccountStatusBadge status={a.status} paused={a.is_paused} locked={a.is_locked} />
+            {isPrimary && (
+              <Tooltip>
+                <TooltipTrigger asChild><Badge variant="secondary" className="gap-1 font-normal"><Star className="size-3" /> Primary sender</Badge></TooltipTrigger>
+                <TooltipContent className="max-w-64">When several teammates are already connected to a lead, this account messages them whenever it can send.</TooltipContent>
+              </Tooltip>
+            )}
           </div>
           <p className="truncate text-xs text-muted-foreground">{a.headline ?? a.public_identifier ?? a.unipile_account_id}</p>
         </div>
@@ -58,6 +73,7 @@ export function AccountCard({ view, canManage, canAdmin }: { view: AccountView; 
             <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Account actions"><MoreHorizontal /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setSettingsOpen(true)}><Settings2 className="size-4" /> Limits & schedule</DropdownMenuItem>
+              <DropdownMenuItem onSelect={togglePrimary} disabled={pending}>{isPrimary ? <><StarOff className="size-4" /> Remove as primary sender</> : <><Star className="size-4" /> Make primary sender</>}</DropdownMenuItem>
               <DropdownMenuItem onSelect={togglePause} disabled={pending}>{a.is_paused ? <><Play className="size-4" /> Resume sending</> : <><Pause className="size-4" /> Pause sending</>}</DropdownMenuItem>
               {a.profile_url && <DropdownMenuItem asChild><a href={a.profile_url} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> View on LinkedIn</a></DropdownMenuItem>}
               {canAdmin && (

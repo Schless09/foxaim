@@ -15,17 +15,19 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
   const { supabase, workspace } = await requirePageContext();
   const sp = await searchParams;
   const ws = workspace.id;
-  const [{ data: accounts }, { data: settings }, { data: usage }, { data: senders }, { data: logs }, { data: mailboxes }, { data: mailUsage }, { data: mailCampaigns }, { data: mailLogs }] = await Promise.all([
+  const [{ data: accounts }, { data: settings }, { data: usage }, { data: senders }, { data: logs }, { data: wsSettings }, { data: mailboxes }, { data: mailUsage }, { data: mailCampaigns }, { data: mailLogs }] = await Promise.all([
     supabase.from("linkedin_accounts").select("*").eq("workspace_id", ws).is("deleted_at", null).order("created_at"),
     supabase.from("account_settings").select("*").eq("workspace_id", ws),
     supabase.from("account_daily_usage").select("*").eq("workspace_id", ws).gte("usage_date", daysAgoDate(2)),
     supabase.from("campaign_senders").select("account_id, is_paused, campaigns!inner(id, name, status)").eq("workspace_id", ws),
     supabase.from("sending_logs").select("id, account_id, action, outcome, created_at, detail").eq("workspace_id", ws).neq("action", "email").order("created_at", { ascending: false }).limit(300),
+    supabase.from("workspace_settings").select("primary_sender_account_id").eq("workspace_id", ws).maybeSingle(),
     supabase.from("email_accounts").select("*").eq("workspace_id", ws).is("deleted_at", null).order("created_at"),
     supabase.from("email_daily_usage").select("email_account_id, usage_date, emails").eq("workspace_id", ws).gte("usage_date", daysAgoDate(2)),
     supabase.from("campaigns").select("id, name, email_account_id").eq("workspace_id", ws).is("deleted_at", null).in("status", ["draft", "active", "paused"]).not("email_account_id", "is", null),
     supabase.from("sending_logs").select("id, email_account_id, outcome, created_at, detail").eq("workspace_id", ws).eq("action", "email").order("created_at", { ascending: false }).limit(100),
   ]);
+  const primaryId = (wsSettings?.primary_sender_account_id as string | null | undefined) ?? null;
 
   const emailViews: EmailAccountView[] = ((mailboxes ?? []) as EmailAccount[]).map((m) => {
     const today = localParts(new Date(), m.timezone ?? "UTC").date;
@@ -79,7 +81,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
         />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
-          {views.map((v) => <AccountCard key={v.account.id} view={v} canManage={canManage} canAdmin={canAdmin} />)}
+          {views.map((v) => <AccountCard key={v.account.id} view={v} canManage={canManage} canAdmin={canAdmin} isPrimary={v.account.id === primaryId} />)}
         </div>
       )}
       <div className="mt-10 mb-3 flex items-end justify-between gap-4">

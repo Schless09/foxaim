@@ -17,6 +17,12 @@ const UNIQUE: Record<string, string[][]> = {
   prospect_tags: [["prospect_id", "tag_id"]],
 };
 
+/** SQL ILIKE with % wildcards (case-insensitive). */
+function likeMatch(value: string, pattern: string) {
+  const re = new RegExp(`^${pattern.split("%").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "i");
+  return re.test(value);
+}
+
 export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
@@ -25,7 +31,7 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
 
   function builder(table: string) {
     const filters: Filter[] = [];
-    let op: "select" | "insert" | "update" | "upsert" = "select";
+    let op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
     let payload: Row[] = [];
     let patch: Row = {};
     let upsertOpts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
@@ -41,7 +47,10 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
       calls.push({ table, op });
       let out: Row[] = [];
       if (op === "select") out = t(table).filter((r) => filters.every((f) => f(r)));
-      else if (op === "update") {
+      else if (op === "delete") {
+        out = t(table).filter((r) => filters.every((f) => f(r)));
+        tables[table] = t(table).filter((r) => !out.includes(r));
+      } else if (op === "update") {
         out = t(table).filter((r) => filters.every((f) => f(r)));
         for (const r of out) Object.assign(r, patch);
       } else {
@@ -116,6 +125,10 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         upsertOpts = o;
         return b;
       },
+      delete() {
+        op = "delete";
+        return b;
+      },
       update(p: Row) {
         op = "update";
         patch = p;
@@ -134,7 +147,16 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         return b;
       },
       ilike(c: string, v: string) {
-        filters.push((r) => String(r[c] ?? "").toLowerCase() === v.toLowerCase());
+        filters.push((r) => likeMatch(String(r[c] ?? ""), v));
+        return b;
+      },
+      /** Supports "col.ilike.pattern,col2.eq.value" lists. */
+      or(expr: string) {
+        const parts = expr.split(",").map((p) => {
+          const [col, op, ...rest] = p.split(".");
+          return { col, op, val: rest.join(".") };
+        });
+        filters.push((r) => parts.some(({ col, op, val }) => (op === "ilike" ? likeMatch(String(r[col] ?? ""), val) : op === "eq" ? String(r[col]) === val : false)));
         return b;
       },
       single() {

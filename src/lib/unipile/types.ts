@@ -54,6 +54,10 @@ export type UnipileUser = {
   profile_url?: string | null;
   public_picture_url?: string | null;
   headline?: string | null;
+  /** v2: the member's LinkedIn headline. */
+  description?: string | null;
+  /** v2 relations include these for LinkedIn members. */
+  specifics?: { location?: string | null; industry?: string | null; [k: string]: unknown } | null;
   [k: string]: unknown;
 };
 

@@ -24,7 +24,8 @@ export function attendeeFromUser(u: UnipileUser | null | undefined): Attendee | 
     name,
     avatarUrl: u.public_picture_url ?? null,
     profileUrl: u.profile_url ?? (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null),
-    headline: (u.headline as string | undefined) ?? null,
+    // v2 sends the LinkedIn headline as `description`.
+    headline: u.headline ?? u.description ?? null,
     publicIdentifier: u.public_identifier ?? null,
   };
 }

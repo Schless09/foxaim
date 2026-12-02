@@ -8,6 +8,47 @@ import type { UnipileUser } from "@/lib/unipile/types";
 import { attendeeFromUser, upsertConversation } from "./inbox";
 import { applyAccept } from "@/lib/campaigns/transitions";
 
+/** LinkedIn public identifiers are matched case-insensitively (prospects store them lowercased). */
+export function normalizePublicIdentifier(v: string | null | undefined): string | null {
+  if (!v) return null;
+  let id = v.trim();
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    /* keep as is */
+  }
+  return id ? id.toLowerCase() : null;
+}
+
+/**
+ * A linkedin_relations row with the person's profile details. Null details are
+ * left out so a sparse payload (e.g. from a message webhook) never erases
+ * names saved from a fuller one.
+ */
+export function relationRow(account: Pick<LinkedInAccount, "id" | "workspace_id">, user: UnipileUser, connectedAt?: string | null) {
+  const a = attendeeFromUser(user);
+  const row: Record<string, unknown> = {
+    account_id: account.id,
+    workspace_id: account.workspace_id,
+    provider_id: user.id,
+    updated_at: new Date().toISOString(),
+  };
+  const details: Record<string, unknown> = {
+    public_identifier: normalizePublicIdentifier(user.public_identifier),
+    first_name: user.first_name ?? null,
+    last_name: user.last_name ?? null,
+    display_name: a?.name ?? null,
+    headline: a?.headline ?? null,
+    profile_url: a?.profileUrl ?? null,
+    avatar_url: a?.avatarUrl ?? null,
+    location: typeof user.specifics?.location === "string" ? user.specifics.location : null,
+    industry: typeof user.specifics?.industry === "string" ? user.specifics.industry : null,
+    connected_at: connectedAt ?? null,
+  };
+  for (const [k, v] of Object.entries(details)) if (v !== null && v !== undefined && v !== "") row[k] = v;
+  return row;
+}
+
 export type ConnectionSource = "webhook_relation" | "webhook_message" | "reconcile_relations" | "reconcile_profile";
 
 /**
@@ -30,12 +71,8 @@ export async function recordNewConnection(args: {
   if (!attendee) return { created: false };
   const occurredAt = args.occurredAt ?? new Date().toISOString();
 
-  await admin
-    .from("linkedin_relations")
-    .upsert(
-      { account_id: account.id, workspace_id: account.workspace_id, provider_id: attendee.providerId, public_identifier: attendee.publicIdentifier ?? null },
-      { onConflict: "account_id,provider_id", ignoreDuplicates: true },
-    );
+  // Every new connection joins the team network with their profile details.
+  await admin.from("linkedin_relations").upsert(relationRow(account, args.user, args.occurredAt ?? occurredAt), { onConflict: "account_id,provider_id" });
 
   const conversation = await upsertConversation(account, attendee, args.chatId ?? null);
 
@@ -190,10 +227,7 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
       }
       knownStreak = 0;
       if (!account.relations_bootstrapped) {
-        await admin.from("linkedin_relations").upsert(
-          { account_id: account.id, workspace_id: account.workspace_id, provider_id: rel.user.id, public_identifier: rel.user.public_identifier ?? null },
-          { onConflict: "account_id,provider_id", ignoreDuplicates: true },
-        );
+        await admin.from("linkedin_relations").upsert(relationRow(account, rel.user, rel.created_at), { onConflict: "account_id,provider_id" });
       } else {
         const r = await recordNewConnection({ account, user: rel.user, source: "reconcile_relations", occurredAt: rel.created_at });
         if (r.created) newCount++;
@@ -209,6 +243,71 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
     .update({ relations_bootstrapped: true, last_relations_sync_at: new Date().toISOString() })
     .eq("id", account.id);
   return { newCount };
+}
+
+/**
+ * Pacing of the full connection import. Unipile recommends at most 100 calls
+ * per account per route per day and warns that regular, fixed-time polling of
+ * relations looks automated. So each hourly run skips at random (40% of the
+ * time) and otherwise reads 1 to 3 pages of 50. That averages ~29 pages
+ * (~1,450 connections) a day, and even the worst case (72 pages) plus the
+ * incremental sync stays under 100 calls a day.
+ */
+export const BACKFILL_RUN_CHANCE = 0.6;
+export const BACKFILL_MAX_PAGES_PER_RUN = 3;
+export function backfillPagesThisRun(random = Math.random) {
+  if (random() >= BACKFILL_RUN_CHANCE) return 0;
+  return 1 + Math.floor(random() * BACKFILL_MAX_PAGES_PER_RUN);
+}
+
+/**
+ * One-time import of an account's FULL connection list, so "is anyone on the
+ * team already connected to this lead?" can be answered without a profile read
+ * per lead. Resumable: the cursor is saved after every page, a few pages run
+ * per cron tick, and `relations_backfilled_at` is set at the end. Afterwards
+ * the incremental sync above keeps the set current.
+ *
+ * Rows are written silently (no connection events) with each person's profile
+ * details, and existing rows are refreshed. A relation created after
+ * the last incremental sync is left for reconcileRelations, which announces it
+ * as a new connection; that keeps fresh acceptances from being swallowed here.
+ */
+export async function backfillRelations(account: LinkedInAccount, opts: { maxPages?: number } = {}) {
+  const admin = createAdminClient();
+  if (account.relations_backfilled_at || !account.relations_bootstrapped) return { done: !!account.relations_backfilled_at, added: 0 };
+  const unipile = getUnipile();
+  const maxPages = opts.maxPages ?? backfillPagesThisRun();
+  if (maxPages <= 0) return { done: false, added: 0 };
+  const lastSync = account.last_relations_sync_at ? Date.parse(account.last_relations_sync_at) : null;
+  let cursor = account.relations_backfill_cursor ?? undefined;
+  let added = 0;
+
+  for (let page = 0; page < maxPages; page++) {
+    const res = await unipile.listRelations(account.unipile_account_id, { cursor, limit: 50 });
+    const rows = res.data
+      .filter((r) => r.user?.id)
+      .filter((r) => lastSync === null || !r.created_at || Date.parse(r.created_at) <= lastSync)
+      .map((r) => relationRow(account, r.user, r.created_at));
+    // Batch rows that carry the same columns: a mixed batch would null out any
+    // column a row happens to lack. Existing rows get their details refreshed.
+    const groups = new Map<string, Record<string, unknown>[]>();
+    for (const row of rows) {
+      const key = Object.keys(row).sort().join(",");
+      groups.set(key, [...(groups.get(key) ?? []), row]);
+    }
+    for (const group of groups.values()) {
+      const { error } = await admin.from("linkedin_relations").upsert(group, { onConflict: "account_id,provider_id" });
+      if (error) throw new Error(`relations upsert failed: ${error.message}`);
+      added += group.length;
+    }
+    cursor = res.next_cursor ?? undefined;
+    if (!cursor || res.data.length === 0) {
+      await admin.from("linkedin_accounts").update({ relations_backfill_cursor: null, relations_backfilled_at: new Date().toISOString() }).eq("id", account.id);
+      return { done: true, added };
+    }
+    await admin.from("linkedin_accounts").update({ relations_backfill_cursor: cursor }).eq("id", account.id);
+  }
+  return { done: false, added };
 }
 
 /**

@@ -4,7 +4,7 @@ import { logger } from "@/lib/logger";
 import type { EmailAccount, LinkedInAccount } from "@/lib/db/types";
 import { refreshEmailAccountStatus } from "./email-accounts";
 import { refreshAccountStatus } from "./accounts";
-import { checkPendingInvitations, reconcileRelations } from "./connections";
+import { backfillRelations, checkPendingInvitations, reconcileRelations } from "./connections";
 
 /**
  * Low-frequency reconciliation (cron, hourly). Unipile v2 does not cache
@@ -14,7 +14,7 @@ import { checkPendingInvitations, reconcileRelations } from "./connections";
 export async function runPeriodicSync() {
   const admin = createAdminClient();
   const { data: accounts } = await admin.from("linkedin_accounts").select("*").is("deleted_at", null).neq("status", "removed");
-  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0 };
+  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0, backfilledRelations: 0 };
   for (const a of (accounts ?? []) as LinkedInAccount[]) {
     summary.accounts++;
     await refreshAccountStatus(a);
@@ -25,14 +25,28 @@ export async function runPeriodicSync() {
     if (ws?.test_mode) continue; // test mode never reads from LinkedIn
     const last = acc.last_relations_sync_at ? Date.parse(acc.last_relations_sync_at) : 0;
     const spacing = (3 + Math.random() * 2) * 3600_000;
-    if (Date.now() - last < spacing) continue;
-    try {
-      const r = await reconcileRelations(acc);
-      summary.newConnections += r.newCount;
-      const p = await checkPendingInvitations(acc);
-      summary.profileChecks += p.found;
-    } catch (e) {
-      logger.warn("sync.account_failed", { account: acc.id, error: (e as Error).message });
+    if (Date.now() - last >= spacing) {
+      try {
+        const r = await reconcileRelations(acc);
+        summary.newConnections += r.newCount;
+        const p = await checkPendingInvitations(acc);
+        summary.profileChecks += p.found;
+      } catch (e) {
+        logger.warn("sync.account_failed", { account: acc.id, error: (e as Error).message });
+        continue;
+      }
+    }
+    // One-time full connection import (resumable), so leads can be matched
+    // against every teammate's network. Runs every tick until finished.
+    const { data: latest } = await admin.from("linkedin_accounts").select("*").eq("id", acc.id).single();
+    const cur = latest as LinkedInAccount | null;
+    if (cur && cur.relations_bootstrapped && !cur.relations_backfilled_at) {
+      try {
+        const b = await backfillRelations(cur);
+        summary.backfilledRelations += b.added;
+      } catch (e) {
+        logger.warn("sync.backfill_failed", { account: acc.id, error: (e as Error).message });
+      }
     }
   }
   const { data: mailboxes } = await admin.from("email_accounts").select("*").is("deleted_at", null).neq("status", "removed");
