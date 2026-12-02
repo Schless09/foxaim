@@ -81,7 +81,7 @@ describe("MCP server", () => {
 
     scopes = ["prospects:read"];
     const lookup = await connect();
-    expect((await lookup.listTools()).tools.map((t) => t.name).sort()).toEqual(["find_prospects", "whoami"]);
+    expect((await lookup.listTools()).tools.map((t) => t.name).sort()).toEqual(["find_connections", "find_prospects", "whoami"]);
   });
 
   it("lists and reads campaigns", async () => {

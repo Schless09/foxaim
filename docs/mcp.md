@@ -21,6 +21,7 @@ up campaigns and add LinkedIn prospects for you.
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
 | `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems, a message preview and which leads are already 1st-degree connections of a teammate, without saving. The assistant is instructed to show you the preview, offer to move already-connected leads into a separate message campaign sent by the teammate who knows them, and only add for real after you confirm. |
 | `find_prospects` | `prospects:read` | Looks people up by LinkedIn URL, name, company, campaign or tag, with their tags and campaign status. Handy for "is this person already in a campaign?" |
+| `find_connections` | `prospects:read` | Searches the team's whole LinkedIn network: who knows whom, headline (title or company), when they connected, and whether they're already in FoxAim. Handy for "who do we know at Acme?" |
 | `tag_prospects` | `prospects:write` | Adds tags to existing prospects by id or LinkedIn URL. |
 | `list_templates` | `campaigns:read` | Lists saved message templates. |
 | `whoami` | any | Shows which workspace and permissions the connection has. |
@@ -122,6 +123,7 @@ Bridge through `mcp-remote`, which runs locally and adds the header:
 - "Which FoxAim campaigns are active?"
 - "Add these 12 people from this spreadsheet to the Founders campaign. Show me a preview first."
 - "What variables does the Q1 Agencies campaign need? Fill pain_point from the notes column."
+- "Who on the team knows someone at Stripe? Add the VPs to the Founders campaign."
 - "Add these leads to Founders. Anyone we're already connected to should get a direct message from whoever knows them instead."
 
 ## Notes

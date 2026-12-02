@@ -7,7 +7,7 @@ const listRelations = vi.fn();
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations }) }));
 
-const { backfillRelations, normalizePublicIdentifier } = await import("@/lib/sync/connections");
+const { backfillRelations, normalizePublicIdentifier, relationRow } = await import("@/lib/sync/connections");
 const { findTeamConnections, pickConnectedSender, summarizeTeamConnections, describeTeammates } = await import("@/lib/campaigns/team-connections");
 const { warmSteps, warmCampaignName, DEFAULT_WARM_MESSAGE } = await import("@/lib/campaigns/warm-split");
 
@@ -48,6 +48,30 @@ describe("full connection import", () => {
     expect(await backfillRelations(account({ relations_bootstrapped: false }))).toEqual({ done: false, added: 0 });
     expect(await backfillRelations(account({ relations_backfilled_at: "2026-12-01" }))).toEqual({ done: true, added: 0 });
     expect(listRelations).not.toHaveBeenCalled();
+  });
+
+  it("saves each connection's profile details and refreshes people already saved", async () => {
+    db.tables.linkedin_relations.push({ account_id: "acc1", workspace_id: WS, provider_id: "A1", public_identifier: "ann" });
+    listRelations.mockResolvedValueOnce({
+      data: [
+        { created_at: "2024-05-01T00:00:00Z", user: { id: "A1", public_identifier: "Ann", first_name: "Ann", last_name: "Lee", headline: "VP Sales at Acme", public_picture_url: "https://img/ann" } },
+        { user: { id: "B2", public_identifier: "bob", display_name: "Bob Ray" } },
+      ],
+      next_cursor: null,
+    });
+    await backfillRelations(account());
+    expect(db.tables.linkedin_relations).toHaveLength(2);
+    expect(db.tables.linkedin_relations[0]).toMatchObject({
+      provider_id: "A1", first_name: "Ann", last_name: "Lee", display_name: "Ann Lee", headline: "VP Sales at Acme",
+      avatar_url: "https://img/ann", profile_url: "https://www.linkedin.com/in/Ann", connected_at: "2024-05-01T00:00:00Z",
+    });
+    expect(db.tables.linkedin_relations[1]).toMatchObject({ provider_id: "B2", display_name: "Bob Ray" });
+    expect(db.tables.linkedin_relations[1].connected_at).toBeUndefined();
+  });
+
+  it("never blanks out saved details with a sparse payload", () => {
+    const row = relationRow({ id: "acc1", workspace_id: WS }, { id: "X", headline: null, first_name: "" });
+    expect(Object.keys(row).sort()).toEqual(["account_id", "provider_id", "updated_at", "workspace_id"]);
   });
 
   it("normalizes public identifiers like prospect URLs do", () => {

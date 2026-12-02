@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
-  Building2, FileText, Inbox, LayoutDashboard, Menu, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, UserRoundCheck, Users, FlaskConical,
+  Building2, FileText, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, UserRoundCheck, Users, FlaskConical,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/campaigns", label: "Campaigns", icon: Send },
   { href: "/prospects", label: "Prospects", icon: Users },
+  { href: "/network", label: "Network", icon: Network },
   { href: "/unibox", label: "Unibox", icon: Inbox, badge: "inbox" as const },
   { href: "/accounts", label: "LinkedIn Accounts", icon: UserRoundCheck },
   { href: "/templates", label: "Templates", icon: FileText },

@@ -75,6 +75,10 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   deleteProspects: { reason: "Destructive; keep in the app until there is a reviewed delete flow." },
   addNote: { reason: "Internal notes; candidate for a notes:write operation.", later: true },
 
+  // Network
+  openNetworkConversation: { reason: "Opens or creates an empty Unibox conversation for a person in the network; inbox UI only, and sending stays a human action." },
+  saveConnectionsAsProspects: { reason: "API clients do this with find_connections followed by add_prospects_to_campaign (or tag_prospects)." },
+
   // Inbox
   sendReply: { reason: "Sends a LinkedIn message as the user: never from an assistant without a review flow." },
   markRead: { reason: "Inbox UI state: whether someone has read a conversation." },

@@ -24,7 +24,7 @@ working if they lose the manager role there, or when it is revoked or expires.
 | Scope | Allows |
 |---|---|
 | `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id`, `GET /templates` |
-| `prospects:read` | `GET /prospects` |
+| `prospects:read` | `GET /prospects`, `GET /network` |
 | `prospects:write` | `POST /campaigns/:id/prospects`, `POST /prospects/tags` |
 
 Rate limit: 120 requests per minute per key. Over the limit you get `429` with a
@@ -213,6 +213,35 @@ curl -H "Authorization: Bearer $FOXAIM_API_KEY" \
   }]
 }
 ```
+
+### `GET /network`
+
+Search everyone your team is connected to on LinkedIn. One entry per person,
+with the teammates who know them. Needs `prospects:read`.
+
+Query: `query` (name, headline or username), `headline` (words that must all
+appear in the headline, e.g. `VP Sales Stripe`), `linkedin_url`,
+`teammate_account_id`, `connected_after` / `connected_before` (ISO dates),
+`status` (`not_in_foxaim`, `prospect`, `in_campaign`, `not_in_campaign`,
+`has_conversation`, `no_conversation`), `min_teammates` (2 = shared
+connections), `sort` (`recent`, `oldest`, `name`, `most_shared`), `limit` (1 to
+100, default 25), `offset`.
+
+```json
+{
+  "total": 1,
+  "people": [{
+    "provider_id": "ACoAAB…", "name": "Jane Doe", "headline": "VP Sales at Acme",
+    "profile_url": "https://www.linkedin.com/in/jane-doe", "connected_at": "2024-03-02T…",
+    "teammates": [{ "account_id": "…", "name": "Sarah" }],
+    "prospect": { "id": "…", "campaigns": [{ "campaign_id": "…", "name": "Founders", "status": "in_progress" }] },
+    "conversations": [{ "conversation_id": "…", "account_id": "…", "teammate": "Sarah", "last_message_at": null }]
+  }]
+}
+```
+
+Each LinkedIn account's connections are imported once when it is connected
+(about 500 an hour), and every new connection is added as it happens.
 
 ### `POST /prospects/tags`
 

@@ -69,6 +69,40 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     expect((await pool.query("select primary_sender_account_id from workspace_settings where workspace_id = $1", [ws])).rows[0].primary_sender_account_id).toBeNull();
   });
 
+  it("team_network maps each person to every teammate and their FoxAim status, within the workspace", async () => {
+    const a2 = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_net2','running') returning id", [ws])).rows[0].id;
+    const rel = "insert into linkedin_relations (account_id, workspace_id, provider_id, public_identifier, display_name, headline, connected_at) values ($1,$2,$3,$4,$5,$6,$7)";
+    await pool.query(rel, [account, ws, "ACoNet1", "net-one", "Net One", "VP Sales at Acme", "2024-01-01"]);
+    await pool.query(rel, [a2, ws, "ACoNet1", "net-one", "Net One", "VP Sales at Acme", "2025-06-01"]);
+    await pool.query(rel, [a2, ws, "ACoNet2", "net-two", "Net Two", "CTO at Beta", "2026-11-01"]);
+    await pool.query(rel, [account, ws, "ACoNet3", "net-three", "Net Three", "Founder", null]);
+    // Net One is a prospect in a campaign; Net Two has a conversation.
+    const p1 = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized, public_identifier) values ($1,'n1','n1','net-one') returning id", [ws])).rows[0].id;
+    await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id) values ($1,$2,$3)", [ws, campaign, p1]);
+    await pool.query("insert into conversations (workspace_id, account_id, attendee_provider_id) values ($1,$2,'ACoNet2')", [ws, a2]);
+
+    const rows = (await pool.query("select provider_id, teammate_count, account_ids, is_prospect, in_campaign, has_conversation, first_connected_at, sort_name from team_network where workspace_id = $1 and provider_id like 'ACoNet%' order by provider_id", [ws])).rows;
+    expect(rows.map((r) => [r.provider_id, r.teammate_count, r.is_prospect, r.in_campaign, r.has_conversation])).toEqual([
+      ["ACoNet1", 2, true, true, false],
+      ["ACoNet2", 1, false, false, true],
+      ["ACoNet3", 1, false, false, false],
+    ]);
+    expect(rows[0].account_ids).toEqual([account, a2]);
+    expect(rows[0].first_connected_at.toISOString().slice(0, 10)).toBe("2024-01-01");
+    expect(rows[2].first_connected_at).not.toBeNull(); // falls back to first_seen_at
+    expect(rows[0].sort_name).toBe("Net One");
+
+    // Members see their own workspace's network through RLS, and nobody else's.
+    const member = await createUser(pool, "net@x.com");
+    const other = (await asUser(pool, member, (c) => c.query("select create_company('Other') as r"))).rows[0].r.workspace_id;
+    const seen = await asUser(pool, member, (c) => c.query("select count(*)::int as n from team_network where provider_id like 'ACoNet%'"));
+    expect(seen.rows[0].n).toBe(0);
+    await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_net_other')", [other]);
+    const owner = (await pool.query("select user_id from workspace_members where workspace_id = $1 limit 1", [ws])).rows[0].user_id;
+    const mine = await asUser(pool, owner, (c) => c.query("select count(*)::int as n from team_network where provider_id like 'ACoNet%'"));
+    expect(mine.rows[0].n).toBe(3);
+  });
+
   it("account settings are created automatically with the workspace timezone", async () => {
     await pool.query("update workspace_settings set default_timezone = 'Europe/Paris' where workspace_id = $1", [ws]);
     const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_tz') returning id", [ws])).rows[0].id;

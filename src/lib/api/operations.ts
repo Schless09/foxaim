@@ -16,6 +16,21 @@ import { MAX_INGEST_BATCH } from "@/lib/prospects/ingest";
 import type { ApiContext } from "./auth";
 import { addProspectsBody, addProspectsToCampaign, getCampaign, listCampaigns, listCampaignsQuery, whoAmI } from "./v1";
 import { findProspects, findProspectsInput, listTemplates, listTemplatesInput, tagProspects, tagProspectsInput } from "./library";
+import { findConnections, NETWORK_SORTS, NETWORK_STATUSES } from "@/lib/network";
+
+const findConnectionsInput = z.object({
+  query: z.string().max(100).optional().describe("Search name, headline or LinkedIn username"),
+  headline: z.string().max(100).optional().describe("Words that must all appear in the person's LinkedIn headline, e.g. a title or company: 'VP Sales Stripe'"),
+  linkedin_url: z.string().max(500).optional().describe("Exact LinkedIn profile URL to look up"),
+  teammate_account_id: z.string().optional().describe("Only people this teammate's LinkedIn account is connected to (account ids come from the result's teammates)"),
+  connected_after: z.string().optional().describe("Only people connected on or after this date (ISO 8601)"),
+  connected_before: z.string().optional().describe("Only people connected before this date (ISO 8601)"),
+  status: z.enum(NETWORK_STATUSES).optional().describe("Where they stand in FoxAim: not_in_foxaim, prospect, in_campaign, not_in_campaign, has_conversation, no_conversation"),
+  min_teammates: z.number().int().min(1).max(50).optional().describe("Only people at least this many teammates are connected to (2 = shared connections)"),
+  sort: z.enum(NETWORK_SORTS).optional().describe("recent (default), oldest, name or most_shared"),
+  limit: z.number().int().min(1).max(100).optional().describe("Maximum results (default 25)"),
+  offset: z.number().int().min(0).optional().describe("Skip this many results, for paging"),
+});
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -135,6 +150,20 @@ export const OPERATIONS: Operation[] = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     covers: [],
     handler: (ctx, input) => findProspects(ctx, input),
+  }),
+
+  op({
+    name: "find_connections",
+    title: "Search the team's LinkedIn network",
+    description:
+      "Search everyone the team is connected to on LinkedIn: one entry per person with their headline, which teammates know them, when they connected, whether they're already a prospect (and in which campaigns) and any conversations. Filter by name, headline words (title or company), teammate, connection date, FoxAim status or shared connections. Use it to answer 'who do we know at Acme?' or to find warm leads; add them with add_prospects_to_campaign using their profile_url.",
+    method: "GET",
+    path: "/network",
+    scope: "prospects:read",
+    input: findConnectionsInput,
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    covers: [],
+    handler: (ctx, input) => findConnections(ctx.db, ctx.workspaceId, input),
   }),
 
   op({

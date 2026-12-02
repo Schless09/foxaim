@@ -23,7 +23,14 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
   else q = q.neq("status", "archived");
   if (account) q = q.eq("account_id", account);
   if (campaign) q = q.eq("campaign_id", campaign);
-  const { data: conversations } = await q;
+  const { data: listed } = await q;
+  // A conversation opened by link (e.g. from Network) shows even if it's older than the list.
+  const selectedId = typeof sp.c === "string" ? sp.c : null;
+  let conversations = (listed ?? []) as Conversation[];
+  if (selectedId && !conversations.some((c) => c.id === selectedId)) {
+    const { data: extra } = await supabase.from("conversations").select("*").eq("id", selectedId).in("workspace_id", workspaces.map((w) => w.id)).maybeSingle();
+    if (extra) conversations = [extra as Conversation, ...conversations];
+  }
 
   const wsIds = allWorkspaces ? workspaces.map((w) => w.id) : [workspace.id];
   const [{ data: accounts }, { data: campaigns }, newCount] = await Promise.all([
@@ -39,12 +46,12 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
       workspaceId={workspace.id}
       workspaceNames={Object.fromEntries(workspaces.map((w) => [w.id, w.name]))}
       canReplyIn={Object.fromEntries(Object.entries(roles).map(([id, r]) => [id, hasRole(r, "member")]))}
-      conversations={(conversations ?? []) as Conversation[]}
+      conversations={conversations}
       accounts={(accounts ?? []) as { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string }[]}
       campaigns={(campaigns ?? []) as { id: string; name: string }[]}
       newConnections={newCount.count ?? 0}
       filters={{ f: filter, account, campaign, ws: allWorkspaces ? "all" : "" }}
-      selectedId={typeof sp.c === "string" ? sp.c : null}
+      selectedId={selectedId}
       multiWorkspace={workspaces.length > 1}
     />
   );

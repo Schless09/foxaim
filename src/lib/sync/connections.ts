@@ -19,6 +19,33 @@ export function normalizePublicIdentifier(v: string | null | undefined): string 
   return id ? id.toLowerCase() : null;
 }
 
+/**
+ * A linkedin_relations row with the person's profile details. Null details are
+ * left out so a sparse payload (e.g. from a message webhook) never erases
+ * names saved from a fuller one.
+ */
+export function relationRow(account: Pick<LinkedInAccount, "id" | "workspace_id">, user: UnipileUser, connectedAt?: string | null) {
+  const a = attendeeFromUser(user);
+  const row: Record<string, unknown> = {
+    account_id: account.id,
+    workspace_id: account.workspace_id,
+    provider_id: user.id,
+    updated_at: new Date().toISOString(),
+  };
+  const details: Record<string, unknown> = {
+    public_identifier: normalizePublicIdentifier(user.public_identifier),
+    first_name: user.first_name ?? null,
+    last_name: user.last_name ?? null,
+    display_name: a?.name ?? null,
+    headline: a?.headline ?? null,
+    profile_url: a?.profileUrl ?? null,
+    avatar_url: a?.avatarUrl ?? null,
+    connected_at: connectedAt ?? null,
+  };
+  for (const [k, v] of Object.entries(details)) if (v !== null && v !== undefined && v !== "") row[k] = v;
+  return row;
+}
+
 export type ConnectionSource = "webhook_relation" | "webhook_message" | "reconcile_relations" | "reconcile_profile";
 
 /**
@@ -41,12 +68,8 @@ export async function recordNewConnection(args: {
   if (!attendee) return { created: false };
   const occurredAt = args.occurredAt ?? new Date().toISOString();
 
-  await admin
-    .from("linkedin_relations")
-    .upsert(
-      { account_id: account.id, workspace_id: account.workspace_id, provider_id: attendee.providerId, public_identifier: normalizePublicIdentifier(attendee.publicIdentifier) },
-      { onConflict: "account_id,provider_id", ignoreDuplicates: true },
-    );
+  // Every new connection joins the team network with their profile details.
+  await admin.from("linkedin_relations").upsert(relationRow(account, args.user, args.occurredAt ?? occurredAt), { onConflict: "account_id,provider_id" });
 
   const conversation = await upsertConversation(account, attendee, args.chatId ?? null);
 
@@ -211,10 +234,7 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
       }
       knownStreak = 0;
       if (!account.relations_bootstrapped) {
-        await admin.from("linkedin_relations").upsert(
-          { account_id: account.id, workspace_id: account.workspace_id, provider_id: rel.user.id, public_identifier: normalizePublicIdentifier(rel.user.public_identifier) },
-          { onConflict: "account_id,provider_id", ignoreDuplicates: true },
-        );
+        await admin.from("linkedin_relations").upsert(relationRow(account, rel.user, rel.created_at), { onConflict: "account_id,provider_id" });
       } else {
         const r = await recordNewConnection({ account, user: rel.user, source: "reconcile_relations", occurredAt: rel.created_at });
         if (r.created) newCount++;
@@ -232,8 +252,8 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
   return { newCount };
 }
 
-/** Pages of the full connection import per account per cron run (50 relations per page). */
-export const BACKFILL_PAGES_PER_RUN = 20;
+/** Pages of the full connection import per account per cron run (50 relations per page, so ~500/hour). */
+export const BACKFILL_PAGES_PER_RUN = 10;
 
 /**
  * One-time import of an account's FULL connection list, so "is anyone on the
@@ -242,7 +262,8 @@ export const BACKFILL_PAGES_PER_RUN = 20;
  * per cron tick, and `relations_backfilled_at` is set at the end. Afterwards
  * the incremental sync above keeps the set current.
  *
- * Rows are written silently (no connection events). A relation created after
+ * Rows are written silently (no connection events) with each person's profile
+ * details, and existing rows are refreshed. A relation created after
  * the last incremental sync is left for reconcileRelations, which announces it
  * as a new connection; that keeps fresh acceptances from being swallowed here.
  */
@@ -260,15 +281,18 @@ export async function backfillRelations(account: LinkedInAccount, opts: { maxPag
     const rows = res.data
       .filter((r) => r.user?.id)
       .filter((r) => lastSync === null || !r.created_at || Date.parse(r.created_at) <= lastSync)
-      .map((r) => ({
-        account_id: account.id,
-        workspace_id: account.workspace_id,
-        provider_id: r.user.id,
-        public_identifier: normalizePublicIdentifier(r.user.public_identifier),
-      }));
-    if (rows.length) {
-      const { data } = await admin.from("linkedin_relations").upsert(rows, { onConflict: "account_id,provider_id", ignoreDuplicates: true }).select("provider_id");
-      added += data?.length ?? 0;
+      .map((r) => relationRow(account, r.user, r.created_at));
+    // Batch rows that carry the same columns: a mixed batch would null out any
+    // column a row happens to lack. Existing rows get their details refreshed.
+    const groups = new Map<string, Record<string, unknown>[]>();
+    for (const row of rows) {
+      const key = Object.keys(row).sort().join(",");
+      groups.set(key, [...(groups.get(key) ?? []), row]);
+    }
+    for (const group of groups.values()) {
+      const { error } = await admin.from("linkedin_relations").upsert(group, { onConflict: "account_id,provider_id" });
+      if (error) throw new Error(`relations upsert failed: ${error.message}`);
+      added += group.length;
     }
     cursor = res.next_cursor ?? undefined;
     if (!cursor || res.data.length === 0) {
