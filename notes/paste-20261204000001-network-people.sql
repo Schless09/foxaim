@@ -606,9 +606,16 @@ begin
   if w is not null then perform public.network_people_refresh(w, p); end if;
 end $$;
 
-insert into supabase_migrations.schema_migrations (version, name, statements)
-values ('20261204000001', 'network_people', array[]::text[])
-on conflict (version) do nothing;
+-- Record the migration only if this project keeps a migrations table
+-- (it is created by the Supabase CLI; projects managed in the dashboard may not have one).
+do $$
+begin
+  if to_regclass('supabase_migrations.schema_migrations') is not null then
+    insert into supabase_migrations.schema_migrations (version, name, statements)
+    values ('20261204000001', 'network_people', array[]::text[])
+    on conflict (version) do nothing;
+  end if;
+end $$;
 
 commit;
 
@@ -619,4 +626,4 @@ select
   (select count(*) from pg_trigger where tgname like 'network_people_%' and not tgisinternal) = 10 as triggers_installed,
   (select count(*) from public.network_people) = (select count(*) from (select distinct workspace_id, provider_id from public.linkedin_relations) x) as network_people_filled,
   (select count(*) from pg_policies where tablename = 'network_people') = 1 as rls_policy,
-  exists (select 1 from supabase_migrations.schema_migrations where version = '20261204000001') as migration_recorded;
+  to_regclass('supabase_migrations.schema_migrations') is null as no_migrations_table_so_nothing_to_record;

@@ -31,7 +31,11 @@ per-person LinkedIn profile reads (about 100 per account per day).
 ## Production database state
 
 - Migrations `20261202000001_team_connections` and `20261203000001_team_network`
-  are applied and recorded in `supabase_migrations.schema_migrations`.
+  are applied. Production has NO `supabase_migrations.schema_migrations` table
+  (found 2026-12-04 when a paste script failed on it), so nothing is recorded
+  there. Paste scripts must only insert into it if it exists (see the
+  20261204 script). Before ever using `supabase db push`, create that table
+  and record every applied migration, or the CLI will re-run them all.
 - They were applied by the user pasting SQL into the Supabase SQL Editor. The
   Supabase MCP connector in these sessions only sees the "healthleap"
   organization, not FoxAim. The user has no Supabase CLI login set up.
