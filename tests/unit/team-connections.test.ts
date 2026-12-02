@@ -154,7 +154,35 @@ describe("message campaign for warm leads", () => {
 
   it("adds a starter message when the source sequence has none", () => {
     expect(warmSteps([{ action: "connection_request", delay_minutes: 0, body: "Hi", subject: null, template_id: null }])).toEqual([
-      { action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, position: 0 },
+      { action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null, position: 0 },
+    ]);
+  });
+
+  it("keeps follow-up tracks and AI steps, and drops acceptance tracks", () => {
+    const steps = warmSteps([
+      { action: "connection_request", delay_minutes: 0, body: "Hi", subject: null, template_id: null, track: "main", position: 0 },
+      { action: "message", delay_minutes: 60, body: "Thanks!", subject: null, template_id: null, track: "main", position: 1 },
+      { action: "email", delay_minutes: 0, body: "Instructions", subject: null, template_id: null, track: "not_accepted", position: 2 },
+      { action: "email", delay_minutes: 30, body: "Offer a call", subject: null, template_id: null, track: "intent_interested", ai_mode: "review", position: 3 },
+    ]);
+    expect(steps.map((s) => [s.position, s.track, s.action, s.ai_mode])).toEqual([
+      [0, "main", "message", null],
+      [1, "intent_interested", "email", "review"],
+    ]);
+  });
+
+  it("uses the 'When they accept' steps as the sequence when acceptance branches", () => {
+    const steps = warmSteps(
+      [
+        { action: "connection_request", delay_minutes: 0, body: "Hi", subject: null, template_id: null, track: "main", position: 0 },
+        { action: "email", delay_minutes: 0, body: "Email on accept", subject: null, template_id: null, track: "accepted", ai_mode: "review", position: 1 },
+        { action: "message", delay_minutes: 1440, body: "Then a DM", subject: null, template_id: null, track: "accepted", position: 2 },
+      ],
+      { on_accept: "branch" },
+    );
+    expect(steps.map((s) => [s.track, s.action, s.delay_minutes, s.body])).toEqual([
+      ["main", "email", 0, "Email on accept"],
+      ["main", "message", 1440, "Then a DM"],
     ]);
   });
 

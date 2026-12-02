@@ -3,7 +3,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
-import { Archive, ArchiveRestore, ArrowLeft, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
+import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
+import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
+import { draftReplyNow } from "@/app/(app)/drafts/actions";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -154,6 +157,7 @@ export function Unibox(p: Props) {
                     <div className="mt-1 flex items-center gap-1.5">
                       <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
                       <span className="truncate text-[11px] text-muted-foreground">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
+                      {c.last_reply_intent && c.last_reply_intent !== "other" && <IntentPill intent={c.last_reply_intent} />}
                       {c.is_new_connection && c.last_message_at && <Pill tone="blue" dot={false} className="ml-auto px-1.5 py-0 text-[10px]">NEW</Pill>}
                       {unread && <span className="ml-auto size-2 rounded-full bg-brand" />}
                       {c.status === "needs_reply" && !unread && <span className="ml-auto text-[10px] font-medium text-warning">Needs reply</span>}
@@ -202,6 +206,8 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
   const [text, setText] = useState("");
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
   const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState<DraftView | null>(null);
+  const [drafting, setDrafting] = useState(false);
   const [, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -216,6 +222,12 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     setItems(timeline);
   }, [supabase, c.id]);
+
+  const loadDraft = useCallback(async () => {
+    const { data } = await supabase.from("ai_drafts").select("*").eq("conversation_id", c.id).eq("source", "reply").eq("status", "pending").order("created_at", { ascending: false }).limit(1);
+    const r = data?.[0];
+    setDraft(r ? { id: r.id, source: "reply", channel: "linkedin", action: r.action, subject: null, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model, created_at: r.created_at, error: r.error, prospectName: c.attendee_name ?? "Prospect", conversationId: c.id } : null);
+  }, [supabase, c.id, c.attendee_name]);
 
   const loadInfo = useCallback(async () => {
     let prospect: ContactInfo["prospect"] = null;
@@ -243,15 +255,17 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
     void loadInfo();
+    void loadDraft();
     if (c.unread_count > 0) void markRead({ conversationId: c.id });
     const ch = supabase
       .channel(`thread-${c.id}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${c.id}` }, () => void load())
+      .on("postgres_changes", { event: "*", schema: "public", table: "ai_drafts", filter: `conversation_id=eq.${c.id}` }, () => void loadDraft())
       .subscribe();
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [supabase, c.id, c.unread_count, load, loadInfo]);
+  }, [supabase, c.id, c.unread_count, load, loadInfo, loadDraft]);
 
   useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [items]);
 
@@ -316,6 +330,10 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
                             <p className="text-xs text-muted-foreground">{fullName} accepted the invitation from {String(it.event.detail.account_name ?? account?.display_name ?? "your account")} · {format(new Date(it.at), "p")}</p>
                           </div>
                         </div>
+                      ) : it.event.kind === "reply_classified" ? (
+                        <ClassifiedEvent detail={it.event.detail} />
+                      ) : it.event.kind.startsWith("email_") ? (
+                        <EmailEvent kind={it.event.kind} detail={it.event.detail} at={it.at} />
                       ) : null
                     ) : (
                       <MessageBubble m={it.message} />
@@ -332,6 +350,11 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
           <div className="flex items-center gap-2 border-t bg-brand/5 px-4 py-2 text-xs">
             <Handshake className="size-3.5 text-brand" /><span className="flex-1">New connection. Say hello or let the campaign continue.</span>
             <Button variant="ghost" size="xs" onClick={() => start(async () => { await dismissNewConnection({ conversationId: c.id }); router.refresh(); })}><X /> Dismiss</Button>
+          </div>
+        )}
+        {canReply && accountOk && draft && (
+          <div className="border-t bg-brand/[0.03] p-3">
+            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
           </div>
         )}
         <footer className="border-t p-3">
@@ -351,7 +374,18 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
               />
               <div className="flex items-center justify-between px-3 pb-2">
                 <span className="text-[11px] text-muted-foreground">⌘/Ctrl + Enter to send · counts toward the account&apos;s daily message limit</span>
-                <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                <div className="flex items-center gap-1.5">
+                  {c.prospect_id && !draft && (
+                    <Button variant="ghost" size="sm" disabled={drafting} onClick={async () => {
+                      setDrafting(true);
+                      const r = await draftReplyNow({ conversationId: c.id });
+                      setDrafting(false);
+                      if (!r.ok) return void toast.error(r.error);
+                      void loadDraft();
+                    }}>{drafting ? <Loader2 className="animate-spin" /> : <Sparkles />} Draft with AI</Button>
+                  )}
+                  <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                </div>
               </div>
             </div>
           )}
@@ -463,6 +497,56 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     <div className="flex items-center justify-between gap-3">
       <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-right">{children}</dd>
+    </div>
+  );
+}
+
+/** Campaign email activity shown inline in the LinkedIn conversation timeline. */
+function EmailEvent({ kind, detail, at }: { kind: string; detail: Record<string, unknown>; at: string }) {
+  const str = (k: string) => (typeof detail[k] === "string" ? (detail[k] as string) : null);
+  const title = kind === "email_sent" ? (detail.simulated ? "EMAIL SIMULATED" : "EMAIL SENT") : kind === "email_received" ? "EMAIL REPLY" : "EMAIL BOUNCED";
+  const line =
+    kind === "email_sent" ? `To ${str("to") ?? "prospect"}${str("from") ? ` from ${str("from")}` : ""}`
+    : kind === "email_received" ? `From ${str("from") ?? "prospect"}${str("mailbox") ? ` to ${str("mailbox")}` : ""}`
+    : `To ${str("to") ?? "prospect"}${str("reason") ? ` · ${str("reason")}` : ""}`;
+  return (
+    <div className={`mx-auto my-3 flex max-w-md items-start gap-3 rounded-xl border px-4 py-3 ${kind === "email_bounced" ? "border-destructive/30 bg-destructive/5" : "bg-muted/40"}`}>
+      <div className="grid size-8 shrink-0 place-items-center rounded-full bg-background ring-1 ring-border"><AtSign className="size-4" /></div>
+      <div className="min-w-0 text-sm">
+        <p className="text-xs font-semibold tracking-wide">{title}</p>
+        {str("subject") && <p className="truncate font-medium">{str("subject")}</p>}
+        {str("snippet") && <p className="line-clamp-2 text-xs text-muted-foreground">{str("snippet")}</p>}
+        <p className="text-xs text-muted-foreground">{line} · {format(new Date(at), "p")}</p>
+      </div>
+    </div>
+  );
+}
+
+function IntentPill({ intent }: { intent: string }) {
+  const known = (REPLY_INTENTS as readonly string[]).includes(intent);
+  if (!known) return null;
+  const i = intent as ReplyIntent;
+  return <Pill tone={INTENT_TONE[i]} dot={false} className="px-1.5 py-0 text-[10px]">{INTENT_LABEL[i]}</Pill>;
+}
+
+const OUTCOME_TEXT: Record<string, string> = { branched: "follow-up steps started", stopped: "sequence stopped", snoozed: "sequence paused until they're back", recorded: "sequence continues" };
+
+/** The AI label on a reply, shown right under the message it describes. */
+function ClassifiedEvent({ detail }: { detail: Record<string, unknown> }) {
+  const intent = String(detail.intent ?? "");
+  if (!(REPLY_INTENTS as readonly string[]).includes(intent)) return null;
+  const outcomes = Array.isArray(detail.outcomes) ? [...new Set((detail.outcomes as string[]).map((o) => OUTCOME_TEXT[o]).filter(Boolean))] : [];
+  const confidence = typeof detail.confidence === "number" ? Math.round(detail.confidence * 100) : null;
+  return (
+    <div className="mx-auto my-2 flex max-w-md items-start gap-2 px-2 text-xs text-muted-foreground">
+      <Sparkles className="mt-0.5 size-3.5 shrink-0 text-brand" />
+      <p>
+        <IntentPill intent={intent} />
+        {confidence !== null && detail.model !== "mock" ? <span className="ml-1.5">{confidence}%</span> : null}
+        {typeof detail.summary === "string" && <span className="ml-1.5">{detail.summary}</span>}
+        {typeof detail.follow_up_on === "string" && <span> · Follow up on {detail.follow_up_on}</span>}
+        {outcomes.length > 0 && <span> · {outcomes.join(", ")}</span>}
+      </p>
     </div>
   );
 }

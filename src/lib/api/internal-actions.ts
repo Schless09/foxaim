@@ -91,4 +91,20 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   deleteTemplate: { reason: "Destructive; app only." },
   createFolder: { reason: "Template organization UI." },
   deleteFolder: { reason: "Template organization UI." },
+
+  // Email accounts (mailboxes used by campaign email steps)
+  connectEmailAccount: { reason: "Connecting a mailbox needs Unipile's hosted auth in a browser." },
+  reconnectEmailAccount: { reason: "Connecting a mailbox needs Unipile's hosted auth in a browser." },
+  setEmailAccountPaused: { reason: "Pausing or resuming sending is a safety control: app only." },
+  updateEmailAccountSettings: { reason: "Daily limits and pacing are safety controls: app only." },
+  removeEmailAccount: { reason: "Removes a connected mailbox (credential management): app only." },
+  setCampaignEmailAccount: { reason: needsCampaignsWrite, later: true },
+
+  // AI drafts: reviewed by a person in the app by design
+  approveDraft: { reason: "Sends an AI-written message: always a person's decision in the app." },
+  discardDraft: { reason: "Part of the human review of AI drafts (skips a campaign step)." },
+  regenerateDraft: { reason: "Part of the human review of AI drafts." },
+  draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
+  dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },
+  updateAiKnowledge: { reason: "Changes what every AI-written message may say; needs a write scope and a review flow first.", later: true },
 };

@@ -20,7 +20,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
   const { data: campaigns } = await q;
   const ids = (campaigns ?? []).map((c) => c.id as string);
   const [{ data: cps }, { data: senders }] = await Promise.all([
-    ids.length ? supabase.from("campaign_prospects").select("campaign_id, status, connection_status").in("campaign_id", ids).limit(50000) : Promise.resolve({ data: [] }),
+    ids.length ? supabase.from("campaign_prospects").select("campaign_id, status, connection_status, replied_at").in("campaign_id", ids).limit(50000) : Promise.resolve({ data: [] }),
     ids.length ? supabase.from("campaign_senders").select("campaign_id, linkedin_accounts(display_name, avatar_url)").in("campaign_id", ids) : Promise.resolve({ data: [] }),
   ]);
   const stats = (id: string) => {
@@ -29,7 +29,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
       total: rows.length,
       invited: rows.filter((r) => r.connection_status === "pending" || r.connection_status === "connected").length,
       connected: rows.filter((r) => r.connection_status === "connected").length,
-      replied: rows.filter((r) => r.status === "replied").length,
+      replied: rows.filter((r) => Boolean(r.replied_at)).length,
     };
   };
   const canManage = hasRole(workspace.role, "manager");

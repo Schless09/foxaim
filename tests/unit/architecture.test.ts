@@ -7,7 +7,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SRC = path.resolve(import.meta.dirname, "../../src");
-const MUTATING = /\.(sendInvitation|startChat|sendMessage|visitProfile)\s*\(/;
+const MUTATING = /\.(sendInvitation|startChat|sendMessage|visitProfile|sendEmail)\s*\(/;
 const ALLOWED = new Set(["lib/engine/executor.ts", "lib/unipile/client.ts", "lib/unipile/mock.ts"]);
 
 function walk(dir: string): string[] {
@@ -18,14 +18,14 @@ function walk(dir: string): string[] {
 }
 
 describe("architecture", () => {
-  it("only the executor calls LinkedIn-mutating Unipile methods", () => {
+  it("only the executor calls mutating Unipile methods (LinkedIn and email)", () => {
     const offenders = walk(SRC).filter((f) => !ALLOWED.has(path.relative(SRC, f)) && MUTATING.test(readFileSync(f, "utf8")));
     expect(offenders.map((f) => path.relative(SRC, f))).toEqual([]);
   });
 
   it("the executor claims through the safety gate before acting", () => {
     const src = readFileSync(path.join(SRC, "lib/engine/executor.ts"), "utf8");
-    const claimAt = src.indexOf("await claimJob(jobId)");
+    const claimAt = src.search(/await claimJob\(jobId[,)]/);
     const firstAction = src.search(MUTATING);
     expect(claimAt).toBeGreaterThan(-1);
     expect(claimAt).toBeLessThan(firstAction);

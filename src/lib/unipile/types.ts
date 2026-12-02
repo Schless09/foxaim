@@ -12,7 +12,7 @@ export type UnipileAccount = {
   name?: string | null;
   status: UnipileAccountStatus;
   is_locked?: boolean;
-  provider: string; // "linkedin"
+  provider: string; // "linkedin" | "google" | "outlook" | "imap" ...
   created_at?: string;
   metadata?: {
     connection_method?: string;
@@ -107,6 +107,38 @@ export type UnipileChat = {
   updated_at?: string;
 };
 
+/** Email attendee (to / cc / from). */
+export type UnipileEmailAttendee = { email: string; display_name?: string | null };
+
+export type UnipileEmailSent = { object?: "EmailSent"; id: string; message_id?: string | null };
+
+export type UnipileEmailSender = {
+  object?: "EmailSender";
+  email: string;
+  is_primary: boolean;
+  verification_status?: "verified" | "pending" | "unknown";
+  display_name?: string | null;
+  is_default?: boolean;
+};
+
+/** Email object as delivered in email.new webhooks (only the fields we use). */
+export type UnipileEmail = {
+  object?: "Email";
+  id: string;
+  message_id?: string | null;
+  thread_id?: string | null;
+  subject?: string | null;
+  date?: string | null;
+  from?: UnipileEmailAttendee[] | UnipileEmailAttendee | null;
+  to?: UnipileEmailAttendee[] | null;
+  snippet?: string | null;
+  folders?: string[] | null;
+};
+
+/** Hosted Auth providers for mailboxes. */
+export const EMAIL_PROVIDERS = ["google", "outlook", "imap"] as const;
+export type EmailProvider = (typeof EMAIL_PROVIDERS)[number];
+
 export type Page<T> = { data: T[]; next_cursor?: string | null; has_more?: boolean };
 
 /** Webhook event envelope (POST body delivered to our endpoint). */
@@ -138,4 +170,6 @@ export const SUBSCRIBED_WEBHOOK_EVENTS = [
   "message.receipt.delivery",
   "chat.update",
   "relation.new",
+  "email.new",
+  "email.new.bounce",
 ] as const;

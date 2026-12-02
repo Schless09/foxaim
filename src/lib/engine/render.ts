@@ -48,14 +48,25 @@ export function renderStep(args: {
     return { ok: false, error: r.reason === "missing_variables" ? `Missing variables: ${r.missing.join(", ")}` : `Invalid spintax: ${r.errors.join("; ")}` };
   }
   let subject: string | null = null;
-  if (step.action === "inmail" && step.subject?.trim()) {
+  if ((step.action === "inmail" || step.action === "email") && step.subject?.trim()) {
     const s = renderMessage(step.subject, vars, { ...opts, seed: `${opts.seed}:subject` });
-    if (!s.ok) return { ok: false, error: "Subject could not be personalized" };
-    subject = s.text;
+    if (!s.ok) return { ok: false, error: s.reason === "missing_variables" ? `Missing variables in subject: ${s.missing.join(", ")}` : "Subject could not be personalized" };
+    subject = s.text.replace(/\s+/g, " ").trim();
   }
+  if (step.action === "email" && !subject) return { ok: false, error: "Email step has no subject" };
   const text = r.text.trim();
   if (step.action === "connection_request" && text.length > CONNECTION_NOTE_MAX) {
     return { ok: false, error: `Connection note is ${text.length} characters (max ${CONNECTION_NOTE_MAX})` };
   }
   return { ok: true, message: text, subject };
+}
+
+/** Plain-text email body -> minimal, safe HTML (escaped, paragraphs and line breaks kept). */
+export function emailHtmlFromText(text: string): string {
+  const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return text
+    .trim()
+    .split(/\n{2,}/)
+    .map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`)
+    .join("\n");
 }
