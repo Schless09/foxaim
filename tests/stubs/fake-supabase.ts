@@ -25,7 +25,7 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
 
   function builder(table: string) {
     const filters: Filter[] = [];
-    let op: "select" | "insert" | "update" | "upsert" = "select";
+    let op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
     let payload: Row[] = [];
     let patch: Row = {};
     let upsertOpts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
@@ -41,7 +41,10 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
       calls.push({ table, op });
       let out: Row[] = [];
       if (op === "select") out = t(table).filter((r) => filters.every((f) => f(r)));
-      else if (op === "update") {
+      else if (op === "delete") {
+        out = t(table).filter((r) => filters.every((f) => f(r)));
+        tables[table] = t(table).filter((r) => !out.includes(r));
+      } else if (op === "update") {
         out = t(table).filter((r) => filters.every((f) => f(r)));
         for (const r of out) Object.assign(r, patch);
       } else {
@@ -102,6 +105,10 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         op = "upsert";
         payload = Array.isArray(rows) ? rows : [rows];
         upsertOpts = o;
+        return b;
+      },
+      delete() {
+        op = "delete";
         return b;
       },
       update(p: Row) {

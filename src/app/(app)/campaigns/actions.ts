@@ -8,6 +8,7 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
 import { validateSequence } from "@/lib/campaigns/sequence";
+import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
 
 async function loadCampaign(id: string) {
@@ -266,4 +267,22 @@ export const addExistingProspects = action(z.object({ id: z.string().uuid(), tag
   if (campaign.status === "active") await assignUnassigned(campaign);
   refresh(id);
   return { added, skipped: ids.length - added };
+});
+
+/**
+ * Moves this campaign's never-contacted prospects who are already 1st-degree
+ * connections of a teammate into a separate message-only draft campaign.
+ */
+export const splitFirstDegree = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (["completed", "archived"].includes(campaign.status)) throw new UserFacingError("Campaign is closed");
+  const rows = check(
+    await supabase.from("campaign_prospects").select("prospect_id").eq("campaign_id", id).eq("workspace_id", workspace.id).eq("current_step", 0).is("invited_at", null).in("status", ["unassigned", "pending"]).limit(5000),
+  ) as { prospect_id: string }[];
+  const r = await splitWarmLeads(supabase, createAdminClient(), { workspaceId: workspace.id, sourceCampaignId: id, prospectIds: rows.map((x) => x.prospect_id), createdBy: user.id });
+  if (!r.campaign) throw new UserFacingError("No never-contacted prospects here are 1st-degree connections of a teammate who can send right now");
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.first_degree_split", entityType: "campaign", entityId: id, metadata: { target: r.campaign.id, moved: r.moved } });
+  refresh(id);
+  refresh(r.campaign.id);
+  return { campaignId: r.campaign.id, name: r.campaign.name, moved: r.moved };
 });

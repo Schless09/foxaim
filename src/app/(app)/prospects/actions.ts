@@ -7,6 +7,9 @@ import { hasRole } from "@/lib/db/types";
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
 import { audit } from "@/lib/audit";
 import { enrollProspects, ingestProspects } from "@/lib/prospects/ingest";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { findTeamConnections, leadsForCandidates, leadsForProspects, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
+import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 
 const mappingSchema = z.record(z.string(), z.string().regex(/^(first_name|last_name|linkedin_url|company|job_title|email|ignore|custom:[a-z0-9_]{1,64})$/));
 
@@ -29,8 +32,13 @@ export const importProspectsBatch = action(
     const plan = buildImportPlan(rows, mapping as ColumnMapping);
     const errors = plan.errors.map((e) => ({ row: e.row + rowOffset, error: e.error }));
     const valid = plan.valid;
-    const result = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, duplicatesInBatch: plan.duplicatesInFile.length, errors };
+    const result = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, firstDegree: 0, duplicatesInBatch: plan.duplicatesInFile.length, errors };
     if (valid.length === 0) return result;
+    if (campaignId) {
+      // Report leads a teammate is already connected to; the campaign page offers to move them.
+      const tc = await findTeamConnections(createAdminClient(), workspace.id, await leadsForCandidates(supabase, workspace.id, valid));
+      result.firstDegree = tc.matches.size;
+    }
 
     const r = await ingestProspects(supabase, valid, { workspaceId: workspace.id, campaignId, tagName, source: "csv" });
     result.created = r.created;
@@ -51,12 +59,43 @@ export const deleteProspects = action(z.object({ ids: z.array(z.string().uuid())
   return { ok: true };
 });
 
-export const addProspectsToCampaign = action(z.object({ ids: z.array(z.string().uuid()).min(1).max(1000), campaignId: z.string().uuid() }), async ({ ids, campaignId }) => {
+/** Which selected prospects are already 1st-degree connections of someone on the team. */
+export const checkFirstDegree = action(z.object({ ids: z.array(z.string().uuid()).min(1).max(1000), campaignId: z.string().uuid() }), async ({ ids, campaignId }) => {
   const { supabase, workspace } = await requireWorkspace("manager");
-  const r = await enrollProspects(supabase, workspace.id, campaignId, ids);
-  revalidatePath("/prospects");
-  return { added: r.added, skipped: ids.length - r.added };
+  const senders = check(await supabase.from("campaign_senders").select("account_id").eq("workspace_id", workspace.id).eq("campaign_id", campaignId)) as { account_id: string }[];
+  const steps = check(await supabase.from("campaign_steps").select("action").eq("workspace_id", workspace.id).eq("campaign_id", campaignId)) as { action: string }[];
+  const tc = await findTeamConnections(createAdminClient(), workspace.id, await leadsForProspects(supabase, workspace.id, ids));
+  return { ...summarizeTeamConnections(tc, senders.map((s) => s.account_id)), campaignSendsInvites: steps.some((s) => s.action === "connection_request") };
 });
+
+export const addProspectsToCampaign = action(
+  z.object({ ids: z.array(z.string().uuid()).min(1).max(1000), campaignId: z.string().uuid(), firstDegree: z.enum(["keep", "split", "skip"]).default("keep") }),
+  async ({ ids, campaignId, firstDegree }) => {
+    const { supabase, workspace, user } = await requireWorkspace("manager");
+    let warm = new Set<string>();
+    if (firstDegree !== "keep") {
+      const tc = await findTeamConnections(createAdminClient(), workspace.id, await leadsForProspects(supabase, workspace.id, ids));
+      warm = new Set(tc.matches.keys());
+    }
+    const cold = ids.filter((id) => !warm.has(id));
+    const r = cold.length ? await enrollProspects(supabase, workspace.id, campaignId, cold) : { added: 0, alreadyInCampaign: 0, skipped: 0 };
+    let split: { campaignId: string; campaignName: string; created: boolean; moved: number } | null = null;
+    if (firstDegree === "split" && warm.size) {
+      const s = await splitWarmLeads(supabase, createAdminClient(), { workspaceId: workspace.id, sourceCampaignId: campaignId, prospectIds: [...warm], createdBy: user.id });
+      // Leads whose connected teammates can't send right now stay in the original campaign.
+      const moved = new Set(s.assignments.map((a) => a.prospect_id));
+      const rest = [...warm].filter((id) => !moved.has(id));
+      if (rest.length) r.added += (await enrollProspects(supabase, workspace.id, campaignId, rest)).added;
+      if (s.campaign) {
+        split = { campaignId: s.campaign.id, campaignName: s.campaign.name, created: s.campaign.created, moved: s.moved };
+        await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.first_degree_split", entityType: "campaign", entityId: campaignId, metadata: { target: s.campaign.id, moved: s.moved } });
+      }
+    }
+    revalidatePath("/prospects");
+    revalidatePath("/campaigns");
+    return { added: r.added, skipped: ids.length - r.added - (split?.moved ?? 0) - (firstDegree === "skip" ? warm.size : 0), skippedFirstDegree: firstDegree === "skip" ? warm.size : 0, split };
+  },
+);
 
 export const addNote = action(z.object({ prospectId: z.string().uuid().optional(), conversationId: z.string().uuid().optional(), body: z.string().trim().min(1).max(5000) }), async ({ prospectId, conversationId, body }) => {
   if (!prospectId && !conversationId) throw new UserFacingError("Nothing to attach the note to");

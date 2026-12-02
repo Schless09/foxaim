@@ -15,6 +15,7 @@ import type { ApiContext } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/http";
 import { addProspectsBody, addProspectsToCampaign, getCampaign, listCampaigns, listCampaignsQuery } from "@/lib/api/v1";
 import { IngestError, MAX_INGEST_BATCH } from "@/lib/prospects/ingest";
+import { UserFacingError } from "@/lib/actions";
 import { logger } from "@/lib/logger";
 
 export const MCP_SERVER_NAME = "foxaim";
@@ -26,7 +27,8 @@ Adding prospects to a campaign leads to real LinkedIn outreach to real people. F
 1. list_campaigns to find the campaign. If several could match, ask the user which one.
 2. get_campaign to learn which personalization variables the sequence uses. Collect those for each prospect; custom variables go in custom_fields.
 3. add_prospects_to_campaign with dry_run=true (the default). Show the user the summary, any errors or missing variables, and the preview message.
-4. Only after the user confirms, call add_prospects_to_campaign again with the same prospects and dry_run=false.
+4. Check first_degree in the dry-run result. If first_degree.count > 0, some leads are already 1st-degree LinkedIn connections of someone on the team. Tell the user how many and with whom (e.g. "8 are already 1st connections: 5 with Sarah, 3 with Mike") and propose moving them into a separate message-only campaign sent by the teammate who knows them (first_degree="split"). The alternatives are keeping them in this campaign (first_degree="keep") or leaving them out (first_degree="skip"). If first_degree.still_syncing is not empty, mention that those teammates' connections are still being imported, so the count may be low.
+5. Only after the user confirms, call add_prospects_to_campaign again with the same prospects, the chosen first_degree option and dry_run=false. A split campaign is created as a draft: tell the user to review its message and launch it in FoxAim.
 
 Prospects are identified by their LinkedIn profile URL (linkedin.com/in/...). Requests are safe to retry: nobody is added twice. Send at most ${MAX_INGEST_BATCH} prospects per call; split larger lists into several calls.`;
 
@@ -46,6 +48,7 @@ async function run(tool: string, ctx: ApiContext, fn: () => Promise<unknown>): P
   } catch (e) {
     if (e instanceof ApiError) return fail(`${e.code}: ${e.message}`, e.details);
     if (e instanceof IngestError) return fail(`${e.code}: ${e.message}`);
+    if (e instanceof UserFacingError) return fail(`validation_error: ${e.message}`);
     if (e instanceof z.ZodError) return fail("validation_error", e.issues.slice(0, 20).map((i) => ({ path: i.path.join("."), message: i.message })));
     logger.error("mcp.tool_failed", { tool, keyId: ctx.keyId, error: e instanceof Error ? e.message : String(e) });
     return fail("internal_error: Something went wrong. Try again shortly.");
@@ -110,7 +113,9 @@ export function buildMcpServer(ctx: ApiContext): McpServer {
         title: "Add prospects to campaign",
         description: `Add LinkedIn prospects to a campaign (up to ${MAX_INGEST_BATCH} per call). This causes real LinkedIn outreach once the campaign is active.
 
-dry_run defaults to true: nothing is saved, and you get counts, invalid rows, duplicates, prospects missing personalization variables, and a preview of the first message. Show this to the user and only call again with dry_run=false after they confirm.
+dry_run defaults to true: nothing is saved, and you get counts, invalid rows, duplicates, prospects missing personalization variables, a preview of the first message, and first_degree: which leads are already 1st-degree connections of a teammate (and of whom). Show this to the user and only call again with dry_run=false after they confirm.
+
+first_degree controls those already-connected leads: "keep" (default) adds them here, assigned to the connected teammate when that teammate is a sender; "split" moves them into a separate message-only draft campaign where each is assigned to the teammate who knows them; "skip" leaves them out.
 
 Prospects are deduplicated by LinkedIn URL and never enrolled twice, so retries are safe. Adding prospects never launches or resumes a campaign.`,
         inputSchema: {
@@ -118,12 +123,22 @@ Prospects are deduplicated by LinkedIn URL and never enrolled twice, so retries 
           prospects: z.array(prospectShape).min(1).max(MAX_INGEST_BATCH),
           dry_run: z.boolean().default(true).describe("Preview only (default true). Set false to actually add the prospects."),
           tag: z.string().optional().describe("Optional tag to apply to every prospect, e.g. 'From Claude'"),
+          first_degree: z
+            .enum(["keep", "split", "skip"])
+            .default("keep")
+            .describe("Leads who are already 1st-degree connections of a teammate: keep them here, split them into a separate message-only campaign, or skip them"),
+          split_campaign_id: z.string().optional().describe("With first_degree=split: an existing message-only campaign to use instead of creating a new one"),
+          split_campaign_name: z.string().optional().describe("With first_degree=split: name for the new campaign"),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
-      async ({ campaign_id, prospects, dry_run, tag }) =>
+      async ({ campaign_id, prospects, dry_run, tag, first_degree, split_campaign_id, split_campaign_name }) =>
         run("add_prospects_to_campaign", ctx, () =>
-          addProspectsToCampaign(ctx, campaign_id, addProspectsBody.parse({ prospects, dry_run: dry_run ?? true, tag })),
+          addProspectsToCampaign(
+            ctx,
+            campaign_id,
+            addProspectsBody.parse({ prospects, dry_run: dry_run ?? true, tag, first_degree: first_degree ?? "keep", split_campaign_id, split_campaign_name }),
+          ),
         ),
     );
   }

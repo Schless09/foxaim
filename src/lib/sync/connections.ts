@@ -7,6 +7,18 @@ import type { LinkedInAccount } from "@/lib/db/types";
 import type { UnipileUser } from "@/lib/unipile/types";
 import { attendeeFromUser, upsertConversation } from "./inbox";
 
+/** LinkedIn public identifiers are matched case-insensitively (prospects store them lowercased). */
+export function normalizePublicIdentifier(v: string | null | undefined): string | null {
+  if (!v) return null;
+  let id = v.trim();
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    /* keep as is */
+  }
+  return id ? id.toLowerCase() : null;
+}
+
 export type ConnectionSource = "webhook_relation" | "webhook_message" | "reconcile_relations" | "reconcile_profile";
 
 /**
@@ -32,7 +44,7 @@ export async function recordNewConnection(args: {
   await admin
     .from("linkedin_relations")
     .upsert(
-      { account_id: account.id, workspace_id: account.workspace_id, provider_id: attendee.providerId, public_identifier: attendee.publicIdentifier ?? null },
+      { account_id: account.id, workspace_id: account.workspace_id, provider_id: attendee.providerId, public_identifier: normalizePublicIdentifier(attendee.publicIdentifier) },
       { onConflict: "account_id,provider_id", ignoreDuplicates: true },
     );
 
@@ -200,7 +212,7 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
       knownStreak = 0;
       if (!account.relations_bootstrapped) {
         await admin.from("linkedin_relations").upsert(
-          { account_id: account.id, workspace_id: account.workspace_id, provider_id: rel.user.id, public_identifier: rel.user.public_identifier ?? null },
+          { account_id: account.id, workspace_id: account.workspace_id, provider_id: rel.user.id, public_identifier: normalizePublicIdentifier(rel.user.public_identifier) },
           { onConflict: "account_id,provider_id", ignoreDuplicates: true },
         );
       } else {
@@ -218,6 +230,54 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
     .update({ relations_bootstrapped: true, last_relations_sync_at: new Date().toISOString() })
     .eq("id", account.id);
   return { newCount };
+}
+
+/** Pages of the full connection import per account per cron run (50 relations per page). */
+export const BACKFILL_PAGES_PER_RUN = 20;
+
+/**
+ * One-time import of an account's FULL connection list, so "is anyone on the
+ * team already connected to this lead?" can be answered without a profile read
+ * per lead. Resumable: the cursor is saved after every page, a few pages run
+ * per cron tick, and `relations_backfilled_at` is set at the end. Afterwards
+ * the incremental sync above keeps the set current.
+ *
+ * Rows are written silently (no connection events). A relation created after
+ * the last incremental sync is left for reconcileRelations, which announces it
+ * as a new connection; that keeps fresh acceptances from being swallowed here.
+ */
+export async function backfillRelations(account: LinkedInAccount, opts: { maxPages?: number } = {}) {
+  const admin = createAdminClient();
+  if (account.relations_backfilled_at || !account.relations_bootstrapped) return { done: !!account.relations_backfilled_at, added: 0 };
+  const unipile = getUnipile();
+  const maxPages = opts.maxPages ?? BACKFILL_PAGES_PER_RUN;
+  const lastSync = account.last_relations_sync_at ? Date.parse(account.last_relations_sync_at) : null;
+  let cursor = account.relations_backfill_cursor ?? undefined;
+  let added = 0;
+
+  for (let page = 0; page < maxPages; page++) {
+    const res = await unipile.listRelations(account.unipile_account_id, { cursor, limit: 50 });
+    const rows = res.data
+      .filter((r) => r.user?.id)
+      .filter((r) => lastSync === null || !r.created_at || Date.parse(r.created_at) <= lastSync)
+      .map((r) => ({
+        account_id: account.id,
+        workspace_id: account.workspace_id,
+        provider_id: r.user.id,
+        public_identifier: normalizePublicIdentifier(r.user.public_identifier),
+      }));
+    if (rows.length) {
+      const { data } = await admin.from("linkedin_relations").upsert(rows, { onConflict: "account_id,provider_id", ignoreDuplicates: true }).select("provider_id");
+      added += data?.length ?? 0;
+    }
+    cursor = res.next_cursor ?? undefined;
+    if (!cursor || res.data.length === 0) {
+      await admin.from("linkedin_accounts").update({ relations_backfill_cursor: null, relations_backfilled_at: new Date().toISOString() }).eq("id", account.id);
+      return { done: true, added };
+    }
+    await admin.from("linkedin_accounts").update({ relations_backfill_cursor: cursor }).eq("id", account.id);
+  }
+  return { done: false, added };
 }
 
 /**

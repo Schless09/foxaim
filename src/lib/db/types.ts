@@ -34,6 +34,10 @@ export type LinkedInAccount = {
   last_chat_sync_at: string | null;
   last_relations_sync_at: string | null;
   relations_bootstrapped: boolean;
+  /** Resume point of the one-time full connection import (null when not started or done). */
+  relations_backfill_cursor: string | null;
+  /** Set once the account's full connection list has been imported. */
+  relations_backfilled_at: string | null;
   created_at: string;
   deleted_at: string | null;
 };

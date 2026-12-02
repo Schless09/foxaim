@@ -19,7 +19,7 @@ up campaigns and add LinkedIn prospects for you.
 |---|---|---|
 | `list_campaigns` | `campaigns:read` | Lists campaigns (archived hidden by default). |
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
-| `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems and a message preview without saving. The assistant is instructed to show you the preview and only add for real after you confirm. |
+| `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems, a message preview and which leads are already 1st-degree connections of a teammate, without saving. The assistant is instructed to show you the preview, offer to move already-connected leads into a separate message campaign sent by the teammate who knows them, and only add for real after you confirm. |
 
 Everything goes through the same code as the [REST API](api.md):
 deduplication by LinkedIn URL, safe retries, audit logging with the key, and
@@ -118,6 +118,7 @@ Bridge through `mcp-remote`, which runs locally and adds the header:
 - "Which FoxAim campaigns are active?"
 - "Add these 12 people from this spreadsheet to the Founders campaign. Show me a preview first."
 - "What variables does the Q1 Agencies campaign need? Fill pain_point from the notes column."
+- "Add these leads to Founders. Anyone we're already connected to should get a direct message from whoever knows them instead."
 
 ## Notes
 

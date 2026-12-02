@@ -49,6 +49,8 @@ beforeEach(() => {
     campaign_senders: [{ id: "cs1", workspace_id: WS, campaign_id: CAMP, account_id: "acc1" }],
     prospects: [{ id: "p-old", workspace_id: WS, linkedin_url_normalized: "https://www.linkedin.com/in/jane-doe", deleted_at: null }],
     campaign_prospects: [{ id: "cp-old", workspace_id: WS, campaign_id: CAMP, prospect_id: "p-old" }],
+    linkedin_accounts: [],
+    linkedin_relations: [],
   });
 });
 
@@ -126,8 +128,9 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     const body = await res.json();
     expect(body.summary).toEqual({
       received: 5, valid: 3, invalid: 1, duplicates_in_request: 1, created: 2, existing: 1,
-      added_to_campaign: 2, already_in_campaign: 1, missing_variables: 2,
+      added_to_campaign: 2, already_in_campaign: 1, missing_variables: 2, first_degree: 0,
     });
+    expect(body.first_degree).toMatchObject({ count: 0, mode: "keep", suggestion: null });
     expect(body.errors).toEqual([{ index: 3, linkedin_url: "https://example.com/nope", error: "Not a linkedin.com URL: https://example.com/nope" }]);
     expect(body.duplicates).toEqual([{ index: 4, linkedin_url: "https://www.linkedin.com/in/new-person" }]);
     expect(body.missing_variables).toEqual([
@@ -172,6 +175,107 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     expect((await closed.json()).error.code).toBe("campaign_closed");
     expect((await prospects.POST(post(`/api/v1/campaigns/${FOREIGN}/prospects`, { prospects: people }), params(FOREIGN))).status).toBe(404);
     expect(db.tables.prospects).toHaveLength(1);
+  });
+
+  describe("leads who are already 1st-degree connections of a teammate", () => {
+    const leads = [
+      { linkedin_url: "https://linkedin.com/in/warm-one", first_name: "Warm" },
+      { linkedin_url: "https://linkedin.com/in/Warm-Two", first_name: "Toasty" },
+      { linkedin_url: "https://linkedin.com/in/cold-one", first_name: "Cold" },
+    ];
+    beforeEach(() => {
+      db.tables.linkedin_accounts = [
+        { id: "acc1", workspace_id: WS, display_name: "Mike", status: "running", is_paused: false, is_locked: false, relations_backfilled_at: "2026-11-30", deleted_at: null },
+        { id: "acc2", workspace_id: WS, display_name: "Sarah", status: "running", is_paused: false, is_locked: false, relations_backfilled_at: null, deleted_at: null },
+        { id: "acc-x", workspace_id: OTHER_WS, display_name: "Elsewhere", status: "running", is_paused: false, is_locked: false, relations_backfilled_at: "2026-11-30", deleted_at: null },
+      ];
+      db.tables.linkedin_relations = [
+        { account_id: "acc2", workspace_id: WS, provider_id: "ACo1", public_identifier: "warm-one" },
+        { account_id: "acc1", workspace_id: WS, provider_id: "ACo2", public_identifier: "warm-two" },
+        // Another workspace's connection to the cold lead must not count.
+        { account_id: "acc-x", workspace_id: OTHER_WS, provider_id: "ACo3", public_identifier: "cold-one" },
+      ];
+    });
+
+    it("dry run reports them by teammate and suggests a split", async () => {
+      const before = JSON.stringify(db.tables);
+      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }), params(CAMP))).json();
+      expect(body.summary.first_degree).toBe(2);
+      expect(body.first_degree).toMatchObject({
+        count: 2,
+        connected_to_campaign_sender: 1,
+        by_teammate: [
+          { account_id: "acc1", name: "Mike", count: 1, is_campaign_sender: true },
+          { account_id: "acc2", name: "Sarah", count: 1, is_campaign_sender: false },
+        ],
+        still_syncing: [{ account_id: "acc2", name: "Sarah" }],
+      });
+      expect(body.first_degree.prospects).toEqual([
+        { linkedin_url: "https://www.linkedin.com/in/warm-one", connected_to: ["Sarah"] },
+        { linkedin_url: "https://www.linkedin.com/in/warm-two", connected_to: ["Mike"] },
+      ]);
+      expect(body.first_degree.suggestion).toMatch(/2 of these leads are already 1st-degree connections \(1 with Mike, 1 with Sarah\)/);
+      expect(JSON.stringify(db.tables)).toBe(before);
+
+      const split = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true, first_degree: "split" }), params(CAMP))).json();
+      expect(split.summary).toMatchObject({ added_to_campaign: 1, created: 3 });
+      expect(split.split).toMatchObject({ would_create: "Founders · 1st connections", moved: 2 });
+      expect(JSON.stringify(db.tables)).toBe(before);
+    });
+
+    it("split moves them to a draft message campaign assigned to the connected teammate", async () => {
+      const res = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }), params(CAMP));
+      expect(res.status).toBe(201);
+      const body = await res.json();
+      expect(body.summary).toMatchObject({ created: 3, added_to_campaign: 1 });
+      const target = db.tables.campaigns.find((c) => c.name === "Founders · 1st connections")!;
+      expect(target).toMatchObject({ status: "draft", workspace_id: WS, timezone: "UTC", missing_variable_policy: "fallback" });
+      expect(body.split).toMatchObject({ campaign: { id: target.id, created: true }, moved: 2 });
+
+      // The connection request is dropped; the follow-up message becomes step 1.
+      const steps = db.tables.campaign_steps.filter((s) => s.campaign_id === target.id);
+      expect(steps).toEqual([expect.objectContaining({ position: 0, action: "message", delay_minutes: 0, body: "Thanks {{first_name}}! How is {{pain_point}} going?" })]);
+      expect(db.tables.campaign_senders.filter((s) => s.campaign_id === target.id).map((s) => s.account_id).sort()).toEqual(["acc1", "acc2"]);
+
+      const idByUrl = (u: string) => db.tables.prospects.find((p) => p.linkedin_url_normalized === u)!.id;
+      const warmRows = db.tables.campaign_prospects.filter((c) => c.campaign_id === target.id);
+      expect(warmRows.map((r) => [r.prospect_id, r.assigned_account_id, r.status, r.connection_status]).sort()).toEqual(
+        [
+          [idByUrl("https://www.linkedin.com/in/warm-one"), "acc2", "pending", "connected"],
+          [idByUrl("https://www.linkedin.com/in/warm-two"), "acc1", "pending", "connected"],
+        ].sort(),
+      );
+      const sourceIds = db.tables.campaign_prospects.filter((c) => c.campaign_id === CAMP).map((c) => c.prospect_id);
+      expect(sourceIds).toContain(idByUrl("https://www.linkedin.com/in/cold-one"));
+      expect(sourceIds).not.toContain(idByUrl("https://www.linkedin.com/in/warm-one"));
+    });
+
+    it("split moves a never-contacted lead out of the source campaign, but not one already contacted", async () => {
+      db.tables.prospects.push(
+        { id: "p-w1", workspace_id: WS, linkedin_url_normalized: "https://www.linkedin.com/in/warm-one", public_identifier: "warm-one", deleted_at: null },
+        { id: "p-w2", workspace_id: WS, linkedin_url_normalized: "https://www.linkedin.com/in/warm-two", public_identifier: "warm-two", deleted_at: null },
+      );
+      db.tables.campaign_prospects.push(
+        { id: "cp-w1", workspace_id: WS, campaign_id: CAMP, prospect_id: "p-w1", status: "unassigned", current_step: 0, invited_at: null },
+        { id: "cp-w2", workspace_id: WS, campaign_id: CAMP, prospect_id: "p-w2", status: "in_progress", current_step: 1, invited_at: "2026-11-20" },
+      );
+      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads.slice(0, 2), first_degree: "split" }), params(CAMP))).json();
+      expect(body.split).toMatchObject({ moved: 1, removed_from_source: 1, already_contacted: 1 });
+      expect(db.tables.campaign_prospects.find((c) => c.id === "cp-w1")).toBeUndefined();
+      expect(db.tables.campaign_prospects.find((c) => c.id === "cp-w2")).toBeDefined();
+    });
+
+    it("skip leaves them out entirely", async () => {
+      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "skip" }), params(CAMP))).json();
+      expect(body.summary).toMatchObject({ created: 1, added_to_campaign: 1, first_degree: 2 });
+      expect(db.tables.prospects.map((p) => p.linkedin_url_normalized)).not.toContain("https://www.linkedin.com/in/warm-one");
+      expect(db.tables.campaigns).toHaveLength(4);
+    });
+
+    it("split refuses a target campaign that sends connection requests", async () => {
+      const res = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split", split_campaign_id: CAMP }), params(CAMP));
+      expect(res.status).toBe(400);
+    });
   });
 
   it("validates the body and requires the write scope", async () => {

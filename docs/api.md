@@ -113,6 +113,9 @@ curl -X POST "$FOXAIM_URL/api/v1/campaigns/$CAMPAIGN_ID/prospects" \
 | `prospects[].custom_fields` | Optional object. Keys are normalized (`"Pain Point"` → `pain_point`). |
 | `dry_run` | Default `false`. When `true`, nothing is written and a message `preview` is returned. |
 | `tag` | Optional tag applied to every prospect. |
+| `first_degree` | `keep` (default), `split` or `skip`. What to do with leads who are already 1st-degree LinkedIn connections of someone on your team. See below. |
+| `split_campaign_id` | With `split`: an existing message-only campaign to move them into, instead of creating one. |
+| `split_campaign_name` | With `split`: name for the new campaign. Default `"<campaign> · 1st connections"`. |
 
 Response (`201`, or `200` for dry runs):
 
@@ -121,7 +124,14 @@ Response (`201`, or `200` for dry runs):
   "dry_run": false,
   "campaign": { "id": "…", "name": "Founders", "status": "active", "sending": "…" },
   "summary": { "received": 5, "valid": 3, "invalid": 1, "duplicates_in_request": 1, "created": 2, "existing": 1,
-               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1 },
+               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1, "first_degree": 1 },
+  "first_degree": {
+    "count": 1, "connected_to_campaign_sender": 0, "mode": "keep", "handled": "kept in this campaign",
+    "by_teammate": [{ "account_id": "…", "name": "Sarah", "count": 1, "is_campaign_sender": false }],
+    "still_syncing": [],
+    "prospects": [{ "linkedin_url": "https://www.linkedin.com/in/jane-doe", "connected_to": ["Sarah"] }],
+    "suggestion": "1 of these leads are already 1st-degree connections (1 with Sarah). …"
+  },
   "errors": [{ "index": 3, "linkedin_url": "https://example.com/x", "error": "Not a linkedin.com URL: …" }],
   "duplicates": [{ "index": 4, "linkedin_url": "https://www.linkedin.com/in/jane-doe" }],
   "missing_variables": [{ "linkedin_url": "https://www.linkedin.com/in/sam", "missing": ["pain_point"] }]
@@ -137,3 +147,26 @@ Behaviour:
 - Adding prospects never launches or resumes a campaign. In a draft or paused
   campaign they wait until someone starts it in FoxAim.
 - `missing_variables` is based on the data in the request.
+
+#### Leads your team is already connected to
+
+Every request checks the leads against the LinkedIn connections of every account
+in the workspace, and `first_degree` reports who is already connected to whom.
+`first_degree` in the request decides what happens to them:
+
+- `keep`: they're added to this campaign. When a connected teammate is a sender
+  on it, they're assigned to that teammate and the connection request step is
+  skipped. Otherwise they may get a connection request from someone else, which
+  `suggestion` points out.
+- `split`: they go into a separate message-only campaign (the source sequence
+  without its connection requests), each assigned to the teammate who knows them.
+  A new campaign is created as a draft and is never launched for you. Leads
+  connected only to teammates who can't send right now stay in this campaign.
+  A dry run reports what would happen as `split`.
+- `skip`: they're left out.
+
+Each account's full connection list is imported in the background after it is
+connected. Until that finishes, the account is listed in `still_syncing` and
+the check may miss some connections. FoxAim still checks each lead's connection
+status before sending, so nobody connected to the assigned sender gets a
+connection request.

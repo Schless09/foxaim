@@ -8,6 +8,9 @@
  *  - Round robin balances by CURRENT load, so adding prospects later keeps the
  *    distribution even. Ties break by remaining daily capacity, then id.
  *  - Already-assigned prospects are never silently moved.
+ *  - A prospect who is already a 1st-degree connection of an eligible sender
+ *    goes to that sender (warm DM beats a cold invite from someone else),
+ *    the least loaded one if several are connected. Load still counts.
  */
 
 export type SenderInfo = {
@@ -17,21 +20,28 @@ export type SenderInfo = {
   dailyCapacity: number;      // configured daily ceiling for the primary action
 };
 
-export function roundRobinAssign(prospectIds: string[], senders: SenderInfo[]): Map<string, string> {
+export function roundRobinAssign(
+  prospectIds: string[],
+  senders: SenderInfo[],
+  /** prospect id -> account ids already connected to that prospect */
+  connectedTo: Map<string, string[]> = new Map(),
+): Map<string, string> {
   const pool = senders
     .filter((s) => s.eligible && s.dailyCapacity > 0)
     .map((s) => ({ ...s, load: s.currentLoad }));
   const result = new Map<string, string>();
   if (pool.length === 0) return result;
-  for (const pid of prospectIds) {
-    pool.sort(
-      (a, b) =>
-        a.load / a.dailyCapacity - b.load / b.dailyCapacity ||
-        a.load - b.load ||
-        b.dailyCapacity - a.dailyCapacity ||
-        a.accountId.localeCompare(b.accountId),
-    );
-    const pick = pool[0];
+  const byLoad = (a: (typeof pool)[number], b: (typeof pool)[number]) =>
+    a.load / a.dailyCapacity - b.load / b.dailyCapacity ||
+    a.load - b.load ||
+    b.dailyCapacity - a.dailyCapacity ||
+    a.accountId.localeCompare(b.accountId);
+  const warm = prospectIds.filter((pid) => pool.some((s) => connectedTo.get(pid)?.includes(s.accountId)));
+  const warmSet = new Set(warm);
+  for (const pid of [...warm, ...prospectIds.filter((p) => !warmSet.has(p))]) {
+    const connected = connectedTo.get(pid);
+    const candidates = warmSet.has(pid) ? pool.filter((s) => connected!.includes(s.accountId)) : pool;
+    const pick = [...candidates].sort(byLoad)[0];
     result.set(pid, pick.accountId);
     pick.load += 1;
   }

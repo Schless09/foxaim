@@ -9,7 +9,9 @@ import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { extractVariables, normalizeVariableKey, STANDARD_VARIABLES } from "@/lib/personalization";
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
-import { IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
+import { enrollProspects, IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
+import { describeTeammates, findTeamConnections, leadsForCandidates, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
+import { splitWarmLeads, warmCampaignName, type WarmSplitResult } from "@/lib/campaigns/warm-split";
 import { prospectVariables, renderStep } from "@/lib/engine/render";
 import type { Campaign, CampaignStatus, CampaignStep, Prospect, StepAction } from "@/lib/db/types";
 import type { ApiContext } from "./auth";
@@ -200,6 +202,18 @@ export const addProspectsBody = z.object({
   prospects: z.array(prospectInput).min(1, "Send at least one prospect").max(MAX_INGEST_BATCH, `At most ${MAX_INGEST_BATCH} prospects per request`),
   dry_run: z.boolean().default(false),
   tag: z.string().trim().min(1).max(40).optional(),
+  /**
+   * What to do with leads who are already 1st-degree connections of someone on
+   * the team: "keep" them in this campaign (they're assigned to the connected
+   * teammate when that teammate is a sender, and the invite step is skipped),
+   * "split" them into a separate message-only campaign sent by the connected
+   * teammate, or "skip" them.
+   */
+  first_degree: z.enum(["keep", "split", "skip"]).default("keep"),
+  /** With first_degree "split": an existing message-only campaign to use instead of creating one. */
+  split_campaign_id: z.string().uuid().optional(),
+  /** With first_degree "split": name for the new campaign (default "<campaign> · 1st connections"). */
+  split_campaign_name: z.string().trim().min(1).max(120).optional(),
 });
 
 export type AddProspectsInput = z.input<typeof addProspectsBody>;
@@ -243,15 +257,57 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     })
     .filter((x): x is { linkedin_url: string; missing: string[] } => x !== null);
 
+  // Team connection check: which of these leads already know someone on the team?
+  const senderRows = await ctx.db.from("campaign_senders").select("account_id").eq("workspace_id", ctx.workspaceId).eq("campaign_id", campaign.id);
+  dbError(senderRows.error);
+  const campaignSenders = (senderRows.data ?? []).map((r) => r.account_id as string);
+  const tc = await findTeamConnections(ctx.db, ctx.workspaceId, await leadsForCandidates(ctx.db, ctx.workspaceId, plan.valid));
+  const firstDegree = summarizeTeamConnections(tc, campaignSenders);
+  const mode = input.first_degree;
+  const warm = mode === "keep" ? [] : plan.valid.filter((c) => tc.matches.has(c.linkedin_url_normalized));
+  const warmUrls = new Set(warm.map((c) => c.linkedin_url_normalized));
+  const cold = plan.valid.filter((c) => !warmUrls.has(c.linkedin_url_normalized));
+  const source = ctx.client === "unknown" ? "api" : `api:${ctx.client}`.slice(0, 64);
+
   let result: IngestResult = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, prospectIds: [] };
-  if (plan.valid.length) {
-    result = await ingestProspects(ctx.db, plan.valid, {
-      workspaceId: ctx.workspaceId,
-      campaignId: campaign.id,
-      tagName: input.tag,
-      source: ctx.client === "unknown" ? "api" : `api:${ctx.client}`.slice(0, 64),
-      dryRun: input.dry_run,
-    });
+  if (cold.length) {
+    result = await ingestProspects(ctx.db, cold, { workspaceId: ctx.workspaceId, campaignId: campaign.id, tagName: input.tag, source, dryRun: input.dry_run });
+  }
+  let split: Pick<WarmSplitResult, "campaign" | "would_create" | "moved" | "removed_from_source" | "already_contacted" | "no_usable_teammate"> | null = null;
+  if (mode === "split" && warm.length) {
+    if (input.dry_run) {
+      const w = await ingestProspects(ctx.db, warm, { workspaceId: ctx.workspaceId, tagName: input.tag, source, dryRun: true });
+      result.created += w.created;
+      result.existing += w.existing;
+      split = {
+        campaign: null,
+        would_create: input.split_campaign_id ? null : input.split_campaign_name ?? warmCampaignName(campaign.name),
+        moved: warm.length,
+        removed_from_source: 0,
+        already_contacted: 0,
+        no_usable_teammate: 0,
+      };
+    } else {
+      const w = await ingestProspects(ctx.db, warm, { workspaceId: ctx.workspaceId, tagName: input.tag, source });
+      result.created += w.created;
+      result.existing += w.existing;
+      const r = await splitWarmLeads(ctx.db, ctx.db, {
+        workspaceId: ctx.workspaceId,
+        sourceCampaignId: campaign.id,
+        prospectIds: w.prospectIds,
+        target: { campaignId: input.split_campaign_id, name: input.split_campaign_name },
+        createdBy: ctx.userId,
+      });
+      split = r;
+      // Connected only to teammates who can't send right now: fall back to this campaign.
+      const moved = new Set(r.assignments.map((a) => a.prospect_id));
+      const fallback = w.prospectIds.filter((id) => !moved.has(id));
+      if (fallback.length) {
+        const e = await enrollProspects(ctx.db, ctx.workspaceId, campaign.id, fallback, { campaignChecked: true });
+        result.addedToCampaign += e.added;
+        result.alreadyInCampaign += e.alreadyInCampaign;
+      }
+    }
   }
 
   // Preview the first personalized message for the first valid prospect.
@@ -278,10 +334,32 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     added_to_campaign: result.addedToCampaign,
     already_in_campaign: result.alreadyInCampaign,
     missing_variables: missing.length,
+    first_degree: firstDegree.count,
+  };
+
+  const viaOthers = firstDegree.count - firstDegree.connected_to_campaign_sender;
+  const firstDegreeReport = {
+    ...firstDegree,
+    mode,
+    handled: mode === "keep" ? "kept in this campaign" : mode === "skip" ? "skipped (not added)" : "moved to a separate message campaign",
+    prospects: plan.valid
+      .filter((c) => tc.matches.has(c.linkedin_url_normalized))
+      .slice(0, 100)
+      .map((c) => ({ linkedin_url: c.linkedin_url_normalized, connected_to: tc.matches.get(c.linkedin_url_normalized)!.map((id) => tc.accounts.get(id)?.name ?? "LinkedIn account") })),
+    suggestion:
+      firstDegree.count === 0
+        ? null
+        : mode === "keep"
+          ? `${firstDegree.count} of these leads are already 1st-degree connections (${describeTeammates(firstDegree)}). ` +
+            (viaOthers > 0
+              ? `${viaOthers} are connected only to teammates who aren't senders on this campaign, so they'd get a cold connection request from someone else. `
+              : "They'll be assigned to the connected sender and skip the invite step. ") +
+            `Ask the user whether to move them into a separate message-only campaign sent by the connected teammate (first_degree: "split"), skip them ("skip"), or keep them here.`
+          : null,
   };
 
   // Audit real changes only: a retry that adds nothing is not logged.
-  if (!input.dry_run && (result.created > 0 || result.addedToCampaign > 0)) {
+  if (!input.dry_run && (result.created > 0 || result.addedToCampaign > 0 || (split?.moved ?? 0) > 0)) {
     await audit({
       workspaceId: ctx.workspaceId,
       actorId: ctx.userId,
@@ -290,7 +368,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
       action: "prospects.added_via_api",
       entityType: "campaign",
       entityId: campaign.id,
-      metadata: { client: ctx.client, ...summary },
+      metadata: { client: ctx.client, ...summary, first_degree_mode: mode, ...(split?.campaign ? { split_campaign_id: split.campaign.id, split_moved: split.moved } : {}) },
     });
   }
 
@@ -298,6 +376,8 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     dry_run: input.dry_run,
     campaign: { id: campaign.id, name: campaign.name, status: campaign.status, sending: sendingNote(campaign.status) },
     summary,
+    first_degree: firstDegreeReport,
+    ...(split ? { split } : {}),
     errors,
     duplicates,
     missing_variables: missing.slice(0, 100),

@@ -26,6 +26,20 @@ describe("round robin assignment", () => {
     expect(roundRobinAssign(["p1"], [{ accountId: "a", eligible: false, currentLoad: 0, dailyCapacity: 20 }]).size).toBe(0);
   });
 
+  it("gives a prospect to the sender already connected to them", () => {
+    const senders = [
+      { accountId: "a", eligible: true, currentLoad: 0, dailyCapacity: 20 },
+      { accountId: "b", eligible: true, currentLoad: 5, dailyCapacity: 20 },
+      { accountId: "off", eligible: false, currentLoad: 0, dailyCapacity: 20 },
+    ];
+    const m = roundRobinAssign(["p1", "p2", "p3", "p4"], senders, new Map([["p1", ["b"]], ["p2", ["b", "off"]], ["p3", ["off"]]]));
+    expect(m.get("p1")).toBe("b");
+    expect(m.get("p2")).toBe("b");
+    // Connected only to an ineligible sender: normal round robin.
+    expect(m.get("p3")).toBe("a");
+    expect(m.get("p4")).toBe("a");
+  });
+
   it("estimates workload from limits", () => {
     expect(estimateWorkload({ prospects: 100, stepsPerProspect: 3, hasConnectionStep: true, senders: [{ dailyActionCeiling: 50, dailyInviteCeiling: 20 }, { dailyActionCeiling: 50, dailyInviteCeiling: 20 }] })).toEqual({ actions: 300, days: 3 });
     expect(estimateWorkload({ prospects: 10, stepsPerProspect: 1, hasConnectionStep: false, senders: [] }).days).toBeNull();
