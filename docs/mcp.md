@@ -17,7 +17,7 @@ up campaigns and add LinkedIn prospects for you.
 
 | Tool | Scope | What it does |
 |---|---|---|
-| `list_campaigns` | `campaigns:read` | Lists campaigns (archived hidden by default). |
+| `list_campaigns` | `campaigns:read` | Lists campaigns (archived hidden by default), optionally only recruiting or business development ones. |
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
 | `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems, a message preview and which leads are already 1st-degree connections of a teammate, without saving. The assistant is instructed to show you the preview, offer to move already-connected leads into a separate message campaign sent by the teammate who knows them, and only add for real after you confirm. |
 | `find_prospects` | `prospects:read` | Looks people up by LinkedIn URL, name, company, campaign or tag, with their tags and campaign status. Handy for "is this person already in a campaign?" |

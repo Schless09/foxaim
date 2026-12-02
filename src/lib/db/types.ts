@@ -1,4 +1,5 @@
 /** Row types for the tables the app reads. Mirrors supabase/migrations. */
+import type { CampaignAudience } from "@/lib/campaigns/audience";
 
 export type WorkspaceRole = "viewer" | "member" | "manager" | "admin" | "owner";
 export type CompanyRole = "member" | "admin" | "owner";
@@ -79,6 +80,8 @@ export type Campaign = {
   name: string;
   description: string | null;
   status: CampaignStatus;
+  /** Null only on campaigns created before audiences existed; required to launch. */
+  audience: CampaignAudience | null;
   start_at: string | null;
   end_at: string | null;
   assignment_mode: "round_robin" | "manual";

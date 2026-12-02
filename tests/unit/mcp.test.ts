@@ -45,9 +45,9 @@ beforeEach(() => {
   db = createFakeDb({
     workspaces: [{ id: WS, name: "Acme" }],
     campaigns: [
-      { id: CAMP, workspace_id: WS, name: "Founders", status: "active", deleted_at: null, created_at: "2026-11-02",
+      { id: CAMP, workspace_id: WS, name: "Founders", status: "active", audience: "business_development", deleted_at: null, created_at: "2026-11-02",
         missing_variable_policy: "skip", variable_fallbacks: {} },
-      { id: ARCHIVED, workspace_id: WS, name: "Old", status: "archived", deleted_at: null, created_at: "2026-01-01" },
+      { id: ARCHIVED, workspace_id: WS, name: "Old", status: "archived", audience: "recruiting", deleted_at: null, created_at: "2026-01-01" },
     ],
     campaign_steps: [{ id: "s1", workspace_id: WS, campaign_id: CAMP, position: 0, action: "connection_request", delay_minutes: 0, body: "Hi {{first_name}}!", subject: null }],
   });
@@ -92,6 +92,15 @@ describe("MCP server", () => {
     expect(withArchived.campaigns).toHaveLength(2);
     const detail = json(await client.callTool({ name: "get_campaign", arguments: { campaign_id: CAMP } }));
     expect(detail.variables.required).toEqual(["first_name"]);
+    expect(detail.campaign.audience).toBe("business_development");
+  });
+
+  it("filters campaigns by audience", async () => {
+    const client = await connect();
+    const bd = json(await client.callTool({ name: "list_campaigns", arguments: { audience: "business_development", include_archived: true } }));
+    expect(bd.campaigns.map((c: { id: string; audience: string }) => [c.id, c.audience])).toEqual([[CAMP, "business_development"]]);
+    const rec = json(await client.callTool({ name: "list_campaigns", arguments: { audience: "recruiting", include_archived: true } }));
+    expect(rec.campaigns.map((c: { id: string }) => c.id)).toEqual([ARCHIVED]);
   });
 
   it("defaults add_prospects_to_campaign to a dry run, then adds on confirmation", async () => {

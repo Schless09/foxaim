@@ -10,6 +10,9 @@ import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
 import { validateSequence } from "@/lib/campaigns/sequence";
 import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
+import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
+
+const audience = z.enum(CAMPAIGN_AUDIENCES, { error: AUDIENCE_REQUIRED });
 
 async function loadCampaign(id: string) {
   const ctx = await requireWorkspace("manager");
@@ -23,11 +26,11 @@ const refresh = (id?: string) => {
   if (id) revalidatePath(`/campaigns/${id}`, "layout");
 };
 
-export const createCampaign = action(z.object({ name: z.string().trim().min(1, "Give your campaign a name").max(120) }), async ({ name }) => {
+export const createCampaign = action(z.object({ name: z.string().trim().min(1, "Give your campaign a name").max(120), audience }), async ({ name, audience }) => {
   const { supabase, workspace, user } = await requireWorkspace("manager");
   const { data: ws } = await supabase.from("workspace_settings").select("default_timezone").eq("workspace_id", workspace.id).single();
   const data = check(
-    await supabase.from("campaigns").insert({ workspace_id: workspace.id, name, created_by: user.id, timezone: ws?.default_timezone ?? "UTC" }).select("id").single(),
+    await supabase.from("campaigns").insert({ workspace_id: workspace.id, name, audience, created_by: user.id, timezone: ws?.default_timezone ?? "UTC" }).select("id").single(),
   ) as { id: string };
   await supabase.from("campaign_steps").insert([
     { workspace_id: workspace.id, campaign_id: data.id, position: 0, action: "connection_request", delay_minutes: 0, body: "{SPIN}Hi|Hey{ENDSPIN} {{first_name}}, I came across your profile and would love to connect." },
@@ -44,6 +47,7 @@ export const saveCampaignDetails = action(
     .object({
       id: z.string().uuid(),
       name: z.string().trim().min(1).max(120),
+      audience,
       description: z.string().max(1000).nullable().optional(),
       start_at: z.string().datetime({ offset: true }).nullable(),
       end_at: z.string().datetime({ offset: true }).nullable(),
@@ -196,6 +200,7 @@ export const removeCampaignProspects = action(z.object({ id: z.string().uuid(), 
 export const launchCampaign = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
   const { supabase, campaign, workspace, user } = await loadCampaign(id);
   if (!["draft", "paused"].includes(campaign.status)) throw new UserFacingError("Only draft or paused campaigns can be launched");
+  if (!campaign.audience) throw new UserFacingError(AUDIENCE_REQUIRED);
   const { data: steps } = await supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position");
   const errors = validateSequence((steps ?? []) as never, { anySenderCanInmail: true }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(`Fix the sequence first: ${errors[0].message}`);

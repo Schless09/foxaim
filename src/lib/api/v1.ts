@@ -11,6 +11,7 @@ import { extractVariables, normalizeVariableKey, STANDARD_VARIABLES } from "@/li
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
 import { enrollProspects, IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
 import { describeTeammates, findTeamConnections, leadsForCandidates, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
+import { CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
 import { splitWarmLeads, warmCampaignName, type WarmSplitResult } from "@/lib/campaigns/warm-split";
 import { prospectVariables, renderStep } from "@/lib/engine/render";
 import type { Campaign, CampaignStatus, CampaignStep, Prospect, StepAction } from "@/lib/db/types";
@@ -49,6 +50,7 @@ function sendingNote(status: CampaignStatus): string {
 
 export const listCampaignsQuery = z.object({
   status: z.enum(CAMPAIGN_STATUSES).optional().describe("Only return campaigns with this status"),
+  audience: z.enum(CAMPAIGN_AUDIENCES).optional().describe("Only return recruiting campaigns (candidates) or business_development campaigns (hiring managers and potential clients)"),
   include_archived: z.boolean().optional().describe("Include archived campaigns (default false)"),
   limit: z.number().int().min(1).max(200).optional().describe("Maximum number of campaigns (default 100)"),
 });
@@ -56,14 +58,15 @@ export const listCampaignsQuery = z.object({
 export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaignsQuery>) {
   let q = ctx.db
     .from("campaigns")
-    .select("id, name, description, status, created_at, launched_at")
+    .select("id, name, description, status, audience, created_at, launched_at")
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null);
+  if (query.audience) q = q.eq("audience", query.audience);
   if (query.status) q = q.eq("status", query.status);
   else if (!query.include_archived) q = q.neq("status", "archived");
   const { data, error } = await q.order("created_at", { ascending: false }).limit(query.limit ?? 100);
   dbError(error);
-  const rows = (data ?? []) as Pick<Campaign, "id" | "name" | "description" | "status" | "created_at" | "launched_at">[];
+  const rows = (data ?? []) as Pick<Campaign, "id" | "name" | "description" | "status" | "audience" | "created_at" | "launched_at">[];
   return {
     campaigns: rows.map((c) => ({ ...c, accepts_prospects: !CLOSED.includes(c.status) })),
   };
@@ -76,7 +79,7 @@ export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaign
 type StepRow = Pick<CampaignStep, "id" | "position" | "action" | "delay_minutes" | "body" | "subject">;
 type CampaignRow = Pick<
   Campaign,
-  | "id" | "name" | "description" | "status" | "timezone" | "working_days" | "window_start" | "window_end"
+  | "id" | "name" | "description" | "status" | "audience" | "timezone" | "working_days" | "window_start" | "window_end"
   | "stop_on_reply" | "missing_variable_policy" | "variable_fallbacks" | "created_at" | "launched_at"
 >;
 
@@ -84,7 +87,7 @@ async function loadCampaign(ctx: Ctx, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const { data, error } = await ctx.db
     .from("campaigns")
-    .select("id, name, description, status, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at")
+    .select("id, name, description, status, audience, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at")
     .eq("id", id)
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null)
@@ -146,6 +149,7 @@ export async function getCampaign(ctx: Ctx, id: string) {
       name: campaign.name,
       description: campaign.description,
       status: campaign.status,
+      audience: campaign.audience,
       accepts_prospects: !CLOSED.includes(campaign.status),
       sending: sendingNote(campaign.status),
       schedule: {

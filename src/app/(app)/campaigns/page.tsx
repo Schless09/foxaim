@@ -5,7 +5,7 @@ import { Plus, Send } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type Campaign } from "@/lib/db/types";
 import { Button } from "@/components/ui/button";
-import { CampaignStatusBadge } from "@/components/status";
+import { AudienceBadge, CampaignStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 
@@ -60,7 +60,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
             return (
               <Link key={c.id} href={c.status === "draft" ? `/campaigns/${c.id}/edit` : `/campaigns/${c.id}`} className="grid grid-cols-2 items-center gap-4 border-b px-5 py-3.5 last:border-0 hover:bg-muted/30 md:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))_120px]">
                 <div className="col-span-2 min-w-0 md:col-span-1">
-                  <div className="flex items-center gap-2"><span className="truncate font-medium">{c.name}</span><CampaignStatusBadge status={c.status} /></div>
+                  <div className="flex items-center gap-2"><span className="truncate font-medium">{c.name}</span><CampaignStatusBadge status={c.status} /><AudienceBadge audience={c.audience} /></div>
                   <p className="text-xs text-muted-foreground">Created {formatDistanceToNowStrict(new Date(c.created_at), { addSuffix: true })}</p>
                 </div>
                 <Metric label="Prospects" value={s.total.toLocaleString()} />

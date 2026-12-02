@@ -17,6 +17,8 @@ import { AccountStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { ImportWizard } from "@/components/import-wizard";
 import { SequenceBuilder } from "./sequence-builder";
+import { AudiencePicker } from "./audience-picker";
+import { AUDIENCE_LABEL, AUDIENCE_REQUIRED } from "@/lib/campaigns/audience";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
 import { validateSequence, STEP_LABEL, type StepInput } from "@/lib/campaigns/sequence";
 import { estimateWorkload } from "@/lib/campaigns/assignment";
@@ -53,6 +55,7 @@ export function CampaignBuilder(p: Props) {
 
   const [details, setDetails] = useState({
     name: p.campaign.name,
+    audience: p.campaign.audience,
     description: p.campaign.description ?? "",
     start_at: toLocalInput(p.campaign.start_at),
     end_at: toLocalInput(p.campaign.end_at),
@@ -79,7 +82,11 @@ export function CampaignBuilder(p: Props) {
     setError(null);
     let r: { ok: boolean; error?: string } = { ok: true };
     if (which === 1 || which === 2) {
-      r = await saveCampaignDetails({ id: p.campaign.id, ...details, description: details.description || null, start_at: fromLocalInput(details.start_at), end_at: fromLocalInput(details.end_at) });
+      if (!details.audience) {
+        setError(AUDIENCE_REQUIRED);
+        return false;
+      }
+      r = await saveCampaignDetails({ id: p.campaign.id, ...details, audience: details.audience, description: details.description || null, start_at: fromLocalInput(details.start_at), end_at: fromLocalInput(details.end_at) });
     }
     if (r.ok && which === 2) {
       r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
@@ -169,6 +176,7 @@ export function CampaignBuilder(p: Props) {
         {step === 1 && (
           <div className="grid gap-5">
             <Field label="Campaign name"><Input value={details.name} onChange={(e) => setDetails({ ...details, name: e.target.value })} /></Field>
+            <Field label="Who is this campaign for?"><AudiencePicker value={details.audience} onChange={(audience) => setDetails({ ...details, audience })} /></Field>
             <Field label="Description"><Textarea rows={2} value={details.description} onChange={(e) => setDetails({ ...details, description: e.target.value })} placeholder="Who you're targeting and why" /></Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Start" hint="Leave empty to start as soon as you launch."><Input type="datetime-local" value={details.start_at} onChange={(e) => setDetails({ ...details, start_at: e.target.value })} /></Field>
@@ -330,9 +338,9 @@ export function CampaignBuilder(p: Props) {
               </ol>
             </div>
             <div className="rounded-xl border px-4 py-3 text-sm">
-              <p className="font-medium">Schedule</p>
+              <p className="font-medium">Audience and schedule</p>
               <p className="text-muted-foreground">
-                {details.working_days.map((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).join(", ")} · {details.window_start}–{details.window_end} ({details.timezone}) · {details.stop_on_reply ? "stops on reply" : "continues after replies"} · {details.assignment_mode === "round_robin" ? "round robin" : "manual assignment"}
+                {details.audience ? AUDIENCE_LABEL[details.audience] : <span className="text-destructive">Audience not set</span>} · {details.working_days.map((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).join(", ")} · {details.window_start}–{details.window_end} ({details.timezone}) · {details.stop_on_reply ? "stops on reply" : "continues after replies"} · {details.assignment_mode === "round_robin" ? "round robin" : "manual assignment"}
               </p>
             </div>
             {(warnings.length > 0 || blocking.length > 0) && (

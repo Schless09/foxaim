@@ -11,6 +11,7 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
   const filter = typeof sp.f === "string" ? sp.f : "all";
   const account = typeof sp.account === "string" ? sp.account : "";
   const campaign = typeof sp.campaign === "string" ? sp.campaign : "";
+  const audience = sp.aud === "recruiting" || sp.aud === "business_development" ? sp.aud : "";
   const allWorkspaces = sp.ws === "all";
   const workspaces = await getWorkspaces();
 
@@ -23,6 +24,10 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
   else q = q.neq("status", "archived");
   if (account) q = q.eq("account_id", account);
   if (campaign) q = q.eq("campaign_id", campaign);
+  if (audience) {
+    const { data: ids } = await supabase.from("campaigns").select("id").in("workspace_id", allWorkspaces ? workspaces.map((w) => w.id) : [workspace.id]).eq("audience", audience);
+    q = q.in("campaign_id", (ids ?? []).map((r) => r.id as string).concat("00000000-0000-0000-0000-000000000000"));
+  }
   const { data: listed } = await q;
   // A conversation opened by link (e.g. from Network) shows even if it's older than the list.
   const selectedId = typeof sp.c === "string" ? sp.c : null;
@@ -50,7 +55,7 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
       accounts={(accounts ?? []) as { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string }[]}
       campaigns={(campaigns ?? []) as { id: string; name: string }[]}
       newConnections={newCount.count ?? 0}
-      filters={{ f: filter, account, campaign, ws: allWorkspaces ? "all" : "" }}
+      filters={{ f: filter, account, campaign, audience, ws: allWorkspaces ? "all" : "" }}
       selectedId={selectedId}
       multiWorkspace={workspaces.length > 1}
     />

@@ -12,7 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PersonAvatar } from "@/components/person-avatar";
-import { Pill, ProspectStatusBadge } from "@/components/status";
+import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
+import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
 import { dismissNewConnection, markRead, sendReply, setConversationStatus } from "./actions";
@@ -28,7 +29,7 @@ type Props = {
   accounts: Account[];
   campaigns: { id: string; name: string }[];
   newConnections: number;
-  filters: { f: string; account: string; campaign: string; ws: string };
+  filters: { f: string; account: string; campaign: string; audience: string; ws: string };
   selectedId: string | null;
   multiWorkspace: boolean;
 };
@@ -104,7 +105,14 @@ export function Unibox(p: Props) {
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
+            <Select value={p.filters.audience || "all"} onValueChange={(v) => nav({ aud: v === "all" ? null : v, c: null })}>
+              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All audiences" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All audiences</SelectItem>
+                {CAMPAIGN_AUDIENCES.map((a) => <SelectItem key={a} value={a}>{AUDIENCE_LABEL[a]}</SelectItem>)}
+              </SelectContent>
+            </Select>
             <Select value={p.filters.account || "all"} onValueChange={(v) => nav({ account: v === "all" ? null : v, c: null })}>
               <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All accounts" /></SelectTrigger>
               <SelectContent>
@@ -189,7 +197,7 @@ type TimelineItem =
 
 type ContactInfo = {
   prospect: { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; email: string | null; linkedin_url_normalized: string } | null;
-  enrollment: { status: CpStatus; connection_status: string; campaign: { id: string; name: string } | null } | null;
+  enrollment: { status: CpStatus; connection_status: string; campaign: { id: string; name: string; audience: CampaignAudience | null } | null } | null;
   notes: { id: string; body: string; created_at: string }[];
   tags: string[];
 };
@@ -224,12 +232,12 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     if (c.prospect_id) {
       const [{ data: pr }, { data: cp }, { data: tg }] = await Promise.all([
         supabase.from("prospects").select("id, first_name, last_name, company, job_title, email, linkedin_url_normalized").eq("id", c.prospect_id).maybeSingle(),
-        supabase.from("campaign_prospects").select("status, connection_status, campaigns(id, name)").eq("prospect_id", c.prospect_id).eq("assigned_account_id", c.account_id).order("created_at", { ascending: false }).limit(1),
+        supabase.from("campaign_prospects").select("status, connection_status, campaigns(id, name, audience)").eq("prospect_id", c.prospect_id).eq("assigned_account_id", c.account_id).order("created_at", { ascending: false }).limit(1),
         supabase.from("prospect_tags").select("tags(name)").eq("prospect_id", c.prospect_id),
       ]);
       prospect = pr as ContactInfo["prospect"];
       const e = cp?.[0];
-      enrollment = e ? { status: e.status as CpStatus, connection_status: e.connection_status as string, campaign: e.campaigns as unknown as { id: string; name: string } } : null;
+      enrollment = e ? { status: e.status as CpStatus, connection_status: e.connection_status as string, campaign: e.campaigns as unknown as { id: string; name: string; audience: CampaignAudience | null } } : null;
       tags = (tg ?? []).map((t) => (t.tags as unknown as { name: string }).name);
     }
     let nq = supabase.from("internal_notes").select("id, body, created_at").order("created_at", { ascending: false }).limit(50);
@@ -407,7 +415,7 @@ function ContactPanel({ conversation: c, account, info, canEdit, onNoteAdded }: 
           {c.is_new_connection || info?.enrollment?.connection_status === "connected" ? <Pill tone="green">Connected{c.new_connection_at ? ` ${formatDistanceToNowStrict(new Date(c.new_connection_at), { addSuffix: true })}` : ""}</Pill> : info?.enrollment?.connection_status === "pending" ? <Pill tone="violet">Invitation pending</Pill> : <span className="text-muted-foreground">—</span>}
         </Row>
         <Row label="Campaign">
-          {info?.enrollment?.campaign ? <Link href={`/campaigns/${info.enrollment.campaign.id}`} className="hover:underline">{info.enrollment.campaign.name}</Link> : <span className="text-muted-foreground">Not in a campaign</span>}
+          {info?.enrollment?.campaign ? <span className="flex flex-wrap items-center justify-end gap-1.5"><Link href={`/campaigns/${info.enrollment.campaign.id}`} className="hover:underline">{info.enrollment.campaign.name}</Link><AudienceBadge audience={info.enrollment.campaign.audience} /></span> : <span className="text-muted-foreground">Not in a campaign</span>}
         </Row>
         {info?.enrollment && <Row label="Sequence status"><ProspectStatusBadge status={info.enrollment.status} /></Row>}
         {p?.email && <Row label="Email"><a href={`mailto:${p.email}`} className="truncate hover:underline">{p.email}</a></Row>}

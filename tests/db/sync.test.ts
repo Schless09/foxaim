@@ -150,6 +150,13 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     await expect(asUser(pool, u3, (c) => c.query("select engine_hand_off($1, $2)", [ws, p]))).rejects.toThrow(/permission denied/);
   });
 
+  it("campaigns have an optional audience limited to recruiting or business development", async () => {
+    const c = (await pool.query("insert into campaigns (workspace_id, name, audience) values ($1,'Aud','recruiting') returning audience", [ws])).rows[0];
+    expect(c.audience).toBe("recruiting");
+    expect((await pool.query("select audience from campaigns where id = $1", [campaign])).rows[0].audience).toBeNull();
+    await expect(pool.query("insert into campaigns (workspace_id, name, audience) values ($1,'Bad','sales')", [ws])).rejects.toThrow(/invalid input value/);
+  });
+
   it("account settings are created automatically with the workspace timezone", async () => {
     await pool.query("update workspace_settings set default_timezone = 'Europe/Paris' where workspace_id = $1", [ws]);
     const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_tz') returning id", [ws])).rows[0].id;

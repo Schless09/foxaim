@@ -65,11 +65,16 @@ Which workspace, scopes and user the key acts as. Good for testing a key.
 
 ### `GET /campaigns`
 
-Query: `status` (`draft|active|paused|completed|archived`), `include_archived`
-(`true|false`, default false), `limit` (1 to 200, default 100).
+Query: `status` (`draft|active|paused|completed|archived`), `audience`
+(`recruiting|business_development`), `include_archived` (`true|false`, default
+false), `limit` (1 to 200, default 100).
+
+Every campaign has an `audience`: `recruiting` campaigns reach candidates,
+`business_development` campaigns reach hiring managers and potential clients.
+Campaigns created before audiences existed return `null` until someone sets it.
 
 ```json
-{ "campaigns": [{ "id": "…", "name": "Founders", "status": "active", "accepts_prospects": true, "created_at": "…", "launched_at": "…" }] }
+{ "campaigns": [{ "id": "…", "name": "Founders", "status": "active", "audience": "business_development", "accepts_prospects": true, "created_at": "…", "launched_at": "…" }] }
 ```
 
 ### `GET /campaigns/:id`
@@ -78,7 +83,8 @@ The campaign, its sequence, and which personalization variables prospects need.
 
 ```json
 {
-  "campaign": { "id": "…", "name": "Founders", "status": "active", "accepts_prospects": true,
+  "campaign": { "id": "…", "name": "Founders", "status": "active", "audience": "business_development",
+                "accepts_prospects": true,
                 "sending": "Active: new prospects are assigned to a sender and start …",
                 "prospect_count": 120, "sender_count": 2, "schedule": { … } },
   "variables": {

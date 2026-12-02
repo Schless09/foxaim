@@ -5,7 +5,7 @@ import { Pencil } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type Campaign, type CampaignStep, type LinkedInAccount } from "@/lib/db/types";
 import { Button } from "@/components/ui/button";
-import { CampaignStatusBadge } from "@/components/status";
+import { AudienceBadge, CampaignStatusBadge } from "@/components/status";
 import { PageBody, Section } from "@/components/shell/page";
 import { STEP_LABEL } from "@/lib/campaigns/sequence";
 import { CampaignControls } from "./controls";
@@ -88,7 +88,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
     <PageBody className="max-w-7xl">
       <div className="flex flex-wrap items-start justify-between gap-4 pb-6">
         <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2"><h1 className="truncate text-xl font-semibold tracking-tight">{campaign.name}</h1><CampaignStatusBadge status={campaign.status} /></div>
+          <div className="flex items-center gap-2"><h1 className="truncate text-xl font-semibold tracking-tight">{campaign.name}</h1><CampaignStatusBadge status={campaign.status} />{campaign.audience || !canManage || ["completed", "archived"].includes(campaign.status) ? <AudienceBadge audience={campaign.audience} /> : <Link href={`/campaigns/${id}/edit?step=1`} className="hover:opacity-80"><AudienceBadge audience={null} /></Link>}</div>
           <p className="text-sm text-muted-foreground">
             {campaign.description ?? "No description"}{campaign.launched_at ? ` · launched ${formatDistanceToNowStrict(new Date(campaign.launched_at), { addSuffix: true })}` : ""}
           </p>
