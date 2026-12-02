@@ -1,10 +1,12 @@
 "use client";
-import { AtSign, Hourglass, MessageSquareReply, UserCheck } from "lucide-react";
+import { AtSign, Hourglass, MessageSquareReply, Sparkles, UserCheck } from "lucide-react";
+import { Pill } from "@/components/status";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SequenceBuilder } from "./sequence-builder";
 import { TRIGGER_KEY, TRIGGER_OPTIONS, TRIGGER_TRACKS, type CampaignTriggers, type StepTrack, type TriggerTrack } from "@/lib/campaigns/triggers";
+import { INTENT_HELP, INTENT_LABEL, INTENT_TONE, intentTrack, REPLY_INTENTS, ROUTABLE_INTENTS, ROUTE_OPTIONS, routeFor, type ReplyIntent, type ReplyRoutes, type RoutableIntent } from "@/lib/campaigns/intents";
 import type { SequenceIssue, StepInput } from "@/lib/campaigns/sequence";
 import type { Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
@@ -59,6 +61,8 @@ type Props = {
   customFields: string[];
   sample?: ProspectVariables;
   emailSender?: string | null;
+  /** Reply classifier available on this deployment ("mock" = keyword rules, dev only). */
+  aiMode: "claude" | "mock" | "off";
 };
 
 export function TriggersPanel(p: Props) {
@@ -127,6 +131,68 @@ export function TriggersPanel(p: Props) {
           </div>
         );
       })}
+      <IntentRouting {...p} />
+    </div>
+  );
+}
+
+function IntentRouting(p: Props) {
+  const routes = p.triggers.reply_routes as ReplyRoutes;
+  const setRoute = (intent: ReplyIntent, value: string) => p.onTriggersChange({ ...p.triggers, reply_routes: { ...p.triggers.reply_routes, [intent]: value } });
+  return (
+    <div className="rounded-xl border p-4">
+      <div className="flex items-start gap-3">
+        <Sparkles className="mt-1 size-4 shrink-0 text-brand" />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-sm font-medium">Route replies by what they say</p>
+          <p className="text-xs text-muted-foreground">
+            Each reply is read by AI and labelled. Choose what each kind of reply does; anything left on “Use the reply rule above” follows the LinkedIn / email reply settings.
+          </p>
+          {p.aiMode === "off" && <p className="text-xs text-warning">AI reply classification is off on this deployment (no ANTHROPIC_API_KEY), so replies use the reply rules above.</p>}
+          {p.aiMode === "mock" && <p className="text-xs text-muted-foreground">Development mode: replies are labelled with simple keyword rules, not AI.</p>}
+        </div>
+      </div>
+      <div className="mt-4 divide-y rounded-lg border">
+        {REPLY_INTENTS.map((intent) => {
+          const value = routeFor(routes, intent);
+          const options = ROUTE_OPTIONS[intent];
+          const routable = (ROUTABLE_INTENTS as readonly string[]).includes(intent);
+          const track = routable ? intentTrack(intent as RoutableIntent) : null;
+          const trackIssues = track ? p.issues.filter((i) => i.track === track) : [];
+          return (
+            <div key={intent} className="p-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <Pill tone={INTENT_TONE[intent]} className="mb-1">{INTENT_LABEL[intent]}</Pill>
+                  <p className="text-xs text-muted-foreground">{INTENT_HELP[intent]}</p>
+                </div>
+                <Select value={value} disabled={options.length < 2} onValueChange={(v) => setRoute(intent, v)}>
+                  <SelectTrigger className="w-full sm:w-64"><SelectValue /></SelectTrigger>
+                  <SelectContent>{options.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              {trackIssues.filter((i) => i.step === null).map((i, k) => (
+                <p key={k} className={cn("mt-2 text-xs", i.level === "error" ? "text-destructive" : "text-warning")}>{i.message}</p>
+              ))}
+              {track && value === "branch" && (
+                <div className="mt-3">
+                  <SequenceBuilder
+                    track={track}
+                    steps={p.stepsFor(track)}
+                    onChange={(s) => p.setStepsFor(track, s)}
+                    templates={p.templates}
+                    customFields={p.customFields}
+                    issues={trackIssues.filter((i) => i.step !== null)}
+                    locked={p.lockedTracks[track]}
+                    sample={p.sample}
+                    emailSender={p.emailSender}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

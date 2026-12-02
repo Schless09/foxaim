@@ -74,7 +74,8 @@ The campaign, its sequence, and which personalization variables prospects need.
                 "sending": "Active: new prospects are assigned to a sender and start …",
                 "prospect_count": 120, "sender_count": 2, "schedule": { … },
                 "triggers": { "on_accept": "branch", "on_not_accepted": "stop", "invite_timeout_days": 30,
-                              "on_linkedin_reply": "stop", "on_email_reply": "branch" } },
+                              "on_linkedin_reply": "stop", "on_email_reply": "branch",
+                              "reply_routes": { "interested": "branch", "out_of_office": "snooze" } } },
   "variables": {
     "used": ["company", "first_name", "pain_point"],
     "standard": ["company", "first_name"],
@@ -94,6 +95,11 @@ The campaign, its sequence, and which personalization variables prospects need.
 on), or the steps a trigger starts: `accepted` (invitation accepted), `not_accepted` (no acceptance
 after `invite_timeout_days`), `linkedin_reply` or `email_reply`. A trigger set to `branch` runs its
 track; `stop` ends the prospect's sequence; `continue` (acceptance and replies) keeps the main sequence going.
+
+`reply_routes` maps a reply's AI-detected intent (`interested`, `question`, `not_now`, `referral`,
+`not_interested`, `out_of_office`, `unsubscribe`, `other`) to `channel` (use the LinkedIn / email reply
+trigger), `stop`, `continue`, `branch` (run the `intent_<intent>` track) or, for `out_of_office`, `snooze`.
+Intents not listed use their default: `snooze` for out of office, `stop` for unsubscribe, `channel` otherwise.
 
 Prospects missing a `required` variable are skipped when the message is sent.
 Send custom variables in `custom_fields`.

@@ -18,6 +18,12 @@ const schema = z.object({
   /** "live" talks to Unipile; "mock" never makes network calls (dev/staging/tests). */
   UNIPILE_MODE: z.enum(["live", "mock"]).default("mock"),
   CRON_SECRET: z.string().min(16).optional(),
+  /** Claude API key for reply classification (read by the Anthropic SDK). */
+  ANTHROPIC_API_KEY: z.string().optional(),
+  /** Reply classifier: "claude", "mock" (keyword rules, dev only) or "off". Default: claude with a key, mock in Unipile mock mode, else off. */
+  FOXAIM_REPLY_CLASSIFIER: z.enum(["claude", "mock", "off"]).optional(),
+  /** Model used to classify replies. */
+  FOXAIM_CLASSIFIER_MODEL: z.string().default("claude-opus-5-5"),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
 });

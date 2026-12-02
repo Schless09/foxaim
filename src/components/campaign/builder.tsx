@@ -19,7 +19,8 @@ import { SequenceBuilder } from "./sequence-builder";
 import { TriggersPanel } from "./triggers-panel";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
 import { issueLabel, validateCampaign, STEP_LABEL, type StepInput } from "@/lib/campaigns/sequence";
-import { describeTriggers, isBranch, STEP_TRACKS, stepsForTrack, trackOf, triggersOf, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "@/lib/campaigns/triggers";
+import { INTENT_LABEL, isTrackActive, REPLY_INTENTS, ROUTE_OPTIONS, routeFor, type ReplyRoutes } from "@/lib/campaigns/intents";
+import { describeTriggers, STEP_TRACKS, stepsForTrack, trackOf, triggersOf, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "@/lib/campaigns/triggers";
 import { estimateWorkload } from "@/lib/campaigns/assignment";
 import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIABLES, type ProspectVariables } from "@/lib/personalization";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
@@ -42,6 +43,7 @@ type Props = {
   prospects: { id: string; status: string; assigned: string | null; track?: string; step?: number }[];
   customFields: string[];
   sample: SampleProspect[];
+  aiMode: "claude" | "mock" | "off";
 };
 
 const toLocalInput = (iso: string | null) => (iso ? new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
@@ -78,7 +80,7 @@ export function CampaignBuilder(p: Props) {
   const selectedAccounts = p.accounts.filter((a) => senders.includes(a.id));
   const anyInmail = selectedAccounts.some((a) => a.can_send_inmail);
   const issues = validateCampaign(steps, triggers, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId) });
-  const hasEmailStep = steps.some((s) => s.action === "email" && (trackOf(s) === "main" || isBranch(triggers, trackOf(s) as Exclude<StepTrack, "main">)));
+  const hasEmailStep = steps.some((s) => s.action === "email" && (trackOf(s) === "main" || isTrackActive(triggers, trackOf(s))));
   const mailbox = p.emailAccounts.find((m) => m.id === emailAccountId) ?? null;
   const live = p.campaign.status !== "draft";
   const lockedTracks = Object.fromEntries(
@@ -358,6 +360,7 @@ export function CampaignBuilder(p: Props) {
               customFields={p.customFields}
               sample={firstSample}
               emailSender={mailbox?.email_address ?? null}
+              aiMode={p.aiMode}
             />
           </div>
         )}
@@ -399,7 +402,7 @@ export function CampaignBuilder(p: Props) {
                 ))}
               </ol>
             </div>
-            {STEP_TRACKS.filter((t) => t !== "main" && isBranch(triggers, t as Exclude<StepTrack, "main">) && stepsFor(t).length > 0).map((t) => (
+            {STEP_TRACKS.filter((t) => t !== "main" && isTrackActive(triggers, t) && stepsFor(t).length > 0).map((t) => (
               <div key={t} className="rounded-xl border">
                 <p className="border-b px-4 py-2.5 text-sm font-medium">{TRACK_LABEL[t]}</p>
                 <ol className="divide-y">
@@ -415,7 +418,13 @@ export function CampaignBuilder(p: Props) {
             ))}
             <div className="rounded-xl border px-4 py-3 text-sm">
               <p className="font-medium">Triggers</p>
-              <ul className="text-muted-foreground">{describeTriggers(triggers).map((d) => <li key={d}>{d}</li>)}</ul>
+              <ul className="text-muted-foreground">
+                {describeTriggers(triggers).map((d) => <li key={d}>{d}</li>)}
+                {REPLY_INTENTS.filter((i) => routeFor(triggers.reply_routes as ReplyRoutes, i) !== "channel").map((i) => (
+                  <li key={i}>{INTENT_LABEL[i]} replies: {ROUTE_OPTIONS[i].find((o) => o.value === routeFor(triggers.reply_routes as ReplyRoutes, i))?.label.toLowerCase()}</li>
+                ))}
+                {p.aiMode === "off" && <li>AI reply classification is off on this deployment.</li>}
+              </ul>
             </div>
             <div className="rounded-xl border px-4 py-3 text-sm">
               <p className="font-medium">Schedule</p>

@@ -9,7 +9,8 @@ import { getUnipile, UnipileError } from "@/lib/unipile";
 import { audit, notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import { escapeLike, firstAddress, normalizeEmail } from "@/lib/email/address";
-import { applyReply } from "@/lib/campaigns/transitions";
+import { processProspectReply } from "@/lib/campaigns/reply-intake";
+import { INTENT_LABEL } from "@/lib/campaigns/intents";
 import type { AccountStatus, EmailAccount } from "@/lib/db/types";
 import { EMAIL_PROVIDERS, type UnipileAccount, type UnipileEmail } from "@/lib/unipile/types";
 
@@ -206,27 +207,51 @@ async function handleInboundEmail(account: EmailAccount, email: UnipileEmail): P
   if (!cps?.length) return false;
 
   const at = email.date ?? new Date().toISOString();
-  for (const cp of cps) {
-    const camp = cp.campaigns as unknown as { name: string };
-    const p = prospects.find((x) => x.id === cp.prospect_id)!;
+  const text = await emailText(account, email);
+  for (const p of prospects) {
+    const mine = cps.filter((cp) => cp.prospect_id === p.id);
+    if (!mine.length) continue;
     const who = [p.first_name, p.last_name].filter(Boolean).join(" ") || from;
-    const outcome = await applyReply(cp.id as string, "email", at);
     let conversationId: string | null = null;
-    if (cp.assigned_account_id && p.provider_id) {
+    for (const cp of mine) {
+      if (conversationId || !cp.assigned_account_id || !p.provider_id) continue;
       const { data: conv } = await admin.from("conversations").select("id, status").eq("account_id", cp.assigned_account_id).eq("attendee_provider_id", p.provider_id).maybeSingle();
-      if (conv) {
-        conversationId = conv.id as string;
-        await admin.from("inbox_events").insert({ workspace_id: account.workspace_id, conversation_id: conv.id, kind: "email_received", detail: { from, subject: email.subject ?? null, snippet: (email.snippet ?? "").slice(0, 300), mailbox: account.email_address }, occurred_at: at });
-        await admin.from("conversations").update({ last_activity_at: at, ...(conv.status === "archived" ? {} : { status: "needs_reply" }) }).eq("id", conv.id);
-      }
+      if (!conv) continue;
+      conversationId = conv.id as string;
+      await admin.from("inbox_events").insert({ workspace_id: account.workspace_id, conversation_id: conv.id, kind: "email_received", detail: { from, subject: email.subject ?? null, snippet: (email.snippet ?? "").slice(0, 300), mailbox: account.email_address }, occurred_at: at });
+      await admin.from("conversations").update({ last_activity_at: at, ...(conv.status === "archived" ? {} : { status: "needs_reply" }) }).eq("id", conv.id);
     }
+    const { classification, outcomes } = await processProspectReply({
+      workspaceId: account.workspace_id,
+      prospectId: p.id as string,
+      channel: "email",
+      text,
+      at,
+      sourceRef: email.id,
+      conversationId,
+      campaignProspectIds: mine.map((cp) => cp.id as string),
+    });
+    const names = [...new Set(mine.map((cp) => (cp.campaigns as unknown as { name: string }).name))].join(", ");
+    const did = outcomes.some((o) => o.outcome === "branched") ? " · follow-up steps started" : outcomes.some((o) => o.outcome === "stopped") ? " · sequence stopped" : "";
     await notifyWorkspace(account.workspace_id, {
       kind: "email_reply",
-      title: `${who} replied by email`,
-      body: `${email.subject ? `“${email.subject.slice(0, 120)}” · ` : ""}Campaign: ${camp.name}${outcome === "branched" ? " · follow-up steps started" : outcome === "stopped" ? " · sequence stopped" : ""}`,
-      link: conversationId ? `/unibox?c=${conversationId}` : `/campaigns/${cp.campaign_id}`,
+      title: `${who} replied by email${classification ? ` (${INTENT_LABEL[classification.intent]})` : ""}`,
+      body: `${email.subject ? `“${email.subject.slice(0, 120)}” · ` : ""}Campaign: ${names}${did}`,
+      link: conversationId ? `/unibox?c=${conversationId}` : `/campaigns/${mine[0].campaign_id}`,
     });
-    await recordActivity({ workspaceId: account.workspace_id, kind: "email_reply", title: `${who} replied by email`, campaignId: cp.campaign_id as string, prospectId: p.id as string, conversationId });
+    await recordActivity({ workspaceId: account.workspace_id, kind: "email_reply", title: `${who} replied by email`, campaignId: mine[0].campaign_id as string, prospectId: p.id as string, conversationId });
   }
   return true;
+}
+
+/** The reply's text for classification: the full plain-text body when Unipile returns it (not stored), else the snippet. */
+async function emailText(account: EmailAccount, email: UnipileEmail): Promise<string> {
+  try {
+    const full = await getUnipile().getEmail(account.unipile_account_id, email.id);
+    const body = full.body_plain?.trim();
+    if (body) return body;
+  } catch (e) {
+    logger.warn("email_account.fetch_body_failed", { account: account.id, error: (e as Error).message });
+  }
+  return [email.subject, email.snippet].filter(Boolean).join("\n\n");
 }

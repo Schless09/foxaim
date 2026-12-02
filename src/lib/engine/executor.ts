@@ -66,6 +66,8 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
   const ctx: Ctx = { job: job as SendingJob, account: account as LinkedInAccount, emailAccount, prospect, testMode: Boolean(settings?.test_mode) };
 
   try {
+    // Never contact someone who asked to stop (manual Unibox replies are the user's own choice).
+    if (ctx.prospect?.do_not_contact && ctx.job.action !== "manual_message") throw new SkipProspect("Do not contact");
     const result = ctx.testMode ? await simulate(ctx) : await perform(ctx);
     await markSucceeded(ctx, result);
     return { jobId, outcome: ctx.testMode ? "simulated" : "succeeded" };

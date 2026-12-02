@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
+import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -154,6 +155,7 @@ export function Unibox(p: Props) {
                     <div className="mt-1 flex items-center gap-1.5">
                       <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
                       <span className="truncate text-[11px] text-muted-foreground">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
+                      {c.last_reply_intent && c.last_reply_intent !== "other" && <IntentPill intent={c.last_reply_intent} />}
                       {c.is_new_connection && c.last_message_at && <Pill tone="blue" dot={false} className="ml-auto px-1.5 py-0 text-[10px]">NEW</Pill>}
                       {unread && <span className="ml-auto size-2 rounded-full bg-brand" />}
                       {c.status === "needs_reply" && !unread && <span className="ml-auto text-[10px] font-medium text-warning">Needs reply</span>}
@@ -316,6 +318,8 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
                             <p className="text-xs text-muted-foreground">{fullName} accepted the invitation from {String(it.event.detail.account_name ?? account?.display_name ?? "your account")} · {format(new Date(it.at), "p")}</p>
                           </div>
                         </div>
+                      ) : it.event.kind === "reply_classified" ? (
+                        <ClassifiedEvent detail={it.event.detail} />
                       ) : it.event.kind.startsWith("email_") ? (
                         <EmailEvent kind={it.event.kind} detail={it.event.detail} at={it.at} />
                       ) : null
@@ -486,6 +490,35 @@ function EmailEvent({ kind, detail, at }: { kind: string; detail: Record<string,
         {str("snippet") && <p className="line-clamp-2 text-xs text-muted-foreground">{str("snippet")}</p>}
         <p className="text-xs text-muted-foreground">{line} · {format(new Date(at), "p")}</p>
       </div>
+    </div>
+  );
+}
+
+function IntentPill({ intent }: { intent: string }) {
+  const known = (REPLY_INTENTS as readonly string[]).includes(intent);
+  if (!known) return null;
+  const i = intent as ReplyIntent;
+  return <Pill tone={INTENT_TONE[i]} dot={false} className="px-1.5 py-0 text-[10px]">{INTENT_LABEL[i]}</Pill>;
+}
+
+const OUTCOME_TEXT: Record<string, string> = { branched: "follow-up steps started", stopped: "sequence stopped", snoozed: "sequence paused until they're back", recorded: "sequence continues" };
+
+/** The AI label on a reply, shown right under the message it describes. */
+function ClassifiedEvent({ detail }: { detail: Record<string, unknown> }) {
+  const intent = String(detail.intent ?? "");
+  if (!(REPLY_INTENTS as readonly string[]).includes(intent)) return null;
+  const outcomes = Array.isArray(detail.outcomes) ? [...new Set((detail.outcomes as string[]).map((o) => OUTCOME_TEXT[o]).filter(Boolean))] : [];
+  const confidence = typeof detail.confidence === "number" ? Math.round(detail.confidence * 100) : null;
+  return (
+    <div className="mx-auto my-2 flex max-w-md items-start gap-2 px-2 text-xs text-muted-foreground">
+      <Sparkles className="mt-0.5 size-3.5 shrink-0 text-brand" />
+      <p>
+        <IntentPill intent={intent} />
+        {confidence !== null && detail.model !== "mock" ? <span className="ml-1.5">{confidence}%</span> : null}
+        {typeof detail.summary === "string" && <span className="ml-1.5">{detail.summary}</span>}
+        {typeof detail.follow_up_on === "string" && <span> · Follow up on {detail.follow_up_on}</span>}
+        {outcomes.length > 0 && <span> · {outcomes.join(", ")}</span>}
+      </p>
     </div>
   );
 }

@@ -1,7 +1,8 @@
 /** Sequence validation (pure, shared by the builder UI and server actions). */
 import { validateSpintax } from "@/lib/spintax";
 import type { StepAction } from "@/lib/db/types";
-import { isBranch, stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
+import { isTrackActive } from "./intents";
+import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
 
 export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack };
 export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string; track?: StepTrack };
@@ -54,7 +55,7 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
         issues.push({ step: n, level: "warning", message: "Acceptance starts the “When they accept” steps, so this message never runs. Move it there." });
       } else if (track === "not_accepted") {
         issues.push({ step: n, level: "warning", message: "LinkedIn messages need a connection: this only sends if they accept later." });
-      } else if (track === "email_reply") {
+      } else if (track === "email_reply" || track.startsWith("intent_")) {
         issues.push({ step: n, level: "warning", message: "Only sent if the prospect is a 1st-degree connection." });
       }
     }
@@ -73,10 +74,10 @@ export function validateCampaign(steps: StepInput[], triggers: CampaignTriggers,
   for (const track of STEP_TRACKS) {
     const list = stepsForTrack(steps, track);
     if (track === "main") {
-      issues.push(...validateSequence(list, { ...opts, track, acceptBranch: isBranch(triggers, "accepted") }).map((i) => ({ ...i, track })));
+      issues.push(...validateSequence(list, { ...opts, track, acceptBranch: triggers.on_accept === "branch" }).map((i) => ({ ...i, track })));
       continue;
     }
-    const on = isBranch(triggers, track);
+    const on = isTrackActive(triggers, track);
     if (!on) {
       if (list.length) issues.push({ step: null, track, level: "warning", message: `${TRACK_LABEL[track]}: ${list.length} step${list.length === 1 ? "" : "s"} won't run because the trigger isn't set to run steps.` });
       continue;

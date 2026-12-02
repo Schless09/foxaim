@@ -170,6 +170,16 @@ export class MockUnipile implements UnipileApi {
     return [{ object: "EmailSender", email: a?.name && a.name.includes("@") ? a.name : "mock.sender@example.com", display_name: "Mock Sender", is_primary: true, verification_status: "verified" }];
   }
 
+  /** Inbound emails the mock should return from getEmail (tests can seed it). */
+  inbox = new Map<string, { subject?: string; body_plain?: string }>();
+
+  async getEmail(accountId: string, emailId: string) {
+    this.record("getEmail", accountId, emailId);
+    const e = this.inbox.get(emailId);
+    if (!e) throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Email not found" });
+    return { id: emailId, ...e };
+  }
+
   async createWebhookEndpoint(args: { url: string; events: readonly string[] }) {
     this.record("createWebhookEndpoint", args);
     return { id: this.id("we"), secret: "mock-webhook-secret" };

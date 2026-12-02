@@ -12,9 +12,13 @@
  */
 import type { StepAction } from "@/lib/db/types";
 
-export const STEP_TRACKS = ["main", "accepted", "not_accepted", "linkedin_reply", "email_reply"] as const;
+// Intent tracks are listed literally (not imported from ./intents) to avoid an import cycle.
+export const STEP_TRACKS = [
+  "main", "accepted", "not_accepted", "linkedin_reply", "email_reply",
+  "intent_interested", "intent_question", "intent_not_now", "intent_referral", "intent_not_interested",
+] as const;
 export type StepTrack = (typeof STEP_TRACKS)[number];
-export type TriggerTrack = Exclude<StepTrack, "main">;
+export type TriggerTrack = "accepted" | "not_accepted" | "linkedin_reply" | "email_reply";
 export const TRIGGER_TRACKS: readonly TriggerTrack[] = ["accepted", "not_accepted", "linkedin_reply", "email_reply"];
 export type ReplyChannel = "linkedin" | "email";
 export type ReplyRule = "stop" | "continue" | "branch";
@@ -25,10 +29,12 @@ export type CampaignTriggers = {
   invite_timeout_days: number;
   on_linkedin_reply: ReplyRule;
   on_email_reply: ReplyRule;
+  /** Intent → route (see ./intents). Missing intents use their default route. */
+  reply_routes: Record<string, string>;
 };
 
-export const DEFAULT_TRIGGERS: CampaignTriggers = { on_accept: "continue", on_not_accepted: "stop", invite_timeout_days: 30, on_linkedin_reply: "stop", on_email_reply: "stop" };
-export const TRIGGER_KEY: Record<TriggerTrack, Exclude<keyof CampaignTriggers, "invite_timeout_days">> = {
+export const DEFAULT_TRIGGERS: CampaignTriggers = { on_accept: "continue", on_not_accepted: "stop", invite_timeout_days: 30, on_linkedin_reply: "stop", on_email_reply: "stop", reply_routes: {} };
+export const TRIGGER_KEY: Record<TriggerTrack, Exclude<keyof CampaignTriggers, "invite_timeout_days" | "reply_routes">> = {
   accepted: "on_accept",
   not_accepted: "on_not_accepted",
   linkedin_reply: "on_linkedin_reply",
@@ -60,9 +66,14 @@ export const TRACK_LABEL: Record<StepTrack, string> = {
   not_accepted: "If not accepted",
   linkedin_reply: "After a LinkedIn reply",
   email_reply: "After an email reply",
+  intent_interested: "When they're interested",
+  intent_question: "When they ask a question",
+  intent_not_now: "When it's not the right time",
+  intent_referral: "When they refer someone",
+  intent_not_interested: "When they're not interested",
 };
 export const CHANNEL_TRACK: Record<ReplyChannel, TriggerTrack> = { linkedin: "linkedin_reply", email: "email_reply" };
-const REPLY_TRACKS: readonly StepTrack[] = ["linkedin_reply", "email_reply"];
+const REPLY_TRACKS: readonly StepTrack[] = ["linkedin_reply", "email_reply", "intent_interested", "intent_question", "intent_not_now", "intent_referral", "intent_not_interested"];
 const OPEN = ["pending", "in_progress", "waiting_connection"];
 /** Campaigns with trigger steps stay open this long after the last prospect finishes, so late events still fire. */
 export const TRIGGER_GRACE_DAYS = 14;
@@ -70,7 +81,16 @@ export const TRIGGER_GRACE_DAYS = 14;
 export const isBranch = (t: CampaignTriggers, track: TriggerTrack) => t[TRIGGER_KEY[track]] === "branch";
 export const anyBranch = (t: CampaignTriggers) => TRIGGER_TRACKS.some((k) => isBranch(t, k));
 export const trackOf = (s: { track?: string | null }): StepTrack => ((STEP_TRACKS as readonly string[]).includes(s.track ?? "") ? (s.track as StepTrack) : "main");
-export const triggersOf = (c: Partial<CampaignTriggers> | null | undefined): CampaignTriggers => ({ ...DEFAULT_TRIGGERS, ...Object.fromEntries(Object.entries(c ?? {}).filter(([, v]) => v != null)) });
+/** The trigger settings of a campaign row (only these keys; missing values use the defaults). */
+export function triggersOf(c: Partial<Record<keyof CampaignTriggers, unknown>> | null | undefined): CampaignTriggers {
+  const out = { ...DEFAULT_TRIGGERS, reply_routes: { ...DEFAULT_TRIGGERS.reply_routes } } as CampaignTriggers;
+  for (const k of Object.keys(DEFAULT_TRIGGERS) as (keyof CampaignTriggers)[]) {
+    const v = c?.[k];
+    if (v != null) (out as Record<string, unknown>)[k] = v;
+  }
+  if (typeof out.reply_routes !== "object" || Array.isArray(out.reply_routes)) out.reply_routes = {};
+  return out;
+}
 
 /** Steps of one track, in sequence order. */
 export function stepsForTrack<T extends { track?: string | null; position?: number }>(steps: T[], track: StepTrack): T[] {

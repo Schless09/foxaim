@@ -1,5 +1,5 @@
 import "server-only";
-import { applyReply } from "@/lib/campaigns/transitions";
+import { processProspectReply } from "@/lib/campaigns/reply-intake";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
@@ -184,8 +184,8 @@ export async function storeMessage(args: {
   return { inserted: true };
 }
 
-/** Prospect replied on LinkedIn: the campaign's reply trigger decides (stop, keep going, or run follow-ups). */
-async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">, conversation: Conversation) {
+/** Prospect replied on LinkedIn: classify it and let the campaign's routes decide (stop, keep going, follow-ups...). */
+async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">, conversation: Conversation, msg: Pick<UnipileMessage, "id" | "text" | "timestamp">) {
   if (!conversation.prospect_id) return;
   const { data: cps } = await createAdminClient()
     .from("campaign_prospects")
@@ -193,8 +193,16 @@ async function handleReply(account: Pick<LinkedInAccount, "id" | "workspace_id">
     .eq("prospect_id", conversation.prospect_id)
     .eq("assigned_account_id", account.id)
     .in("status", ["pending", "in_progress", "waiting_connection", "completed"]);
-  const at = new Date().toISOString();
-  for (const cp of cps ?? []) await applyReply(cp.id as string, "linkedin", at);
+  await processProspectReply({
+    workspaceId: account.workspace_id,
+    prospectId: conversation.prospect_id,
+    channel: "linkedin",
+    text: msg.text ?? "",
+    at: new Date().toISOString(),
+    sourceRef: msg.id,
+    conversationId: conversation.id,
+    campaignProspectIds: (cps ?? []).map((c) => c.id as string),
+  });
 }
 
 /** Entry point for message.new webhooks and reconciliation. */
@@ -241,7 +249,7 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
   });
 
   if (inserted && !outbound) {
-    await handleReply(account, conversation);
+    await handleReply(account, conversation, msg);
     const who = conversation.attendee_name ?? attendee.name ?? "A contact";
     await notifyWorkspace(account.workspace_id, {
       kind: "message_received",

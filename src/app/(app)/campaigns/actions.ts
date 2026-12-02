@@ -8,7 +8,8 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
 import { validateCampaign } from "@/lib/campaigns/sequence";
-import { orderByTrack, STEP_TRACKS, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
+import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
+import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
 import type { Campaign } from "@/lib/db/types";
 import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
 
@@ -163,12 +164,13 @@ const triggersSchema = z.object({
   invite_timeout_days: z.number().int().min(1, "At least 1 day").max(90, "At most 90 days"),
   on_linkedin_reply: z.enum(["stop", "continue", "branch"]),
   on_email_reply: z.enum(["stop", "continue", "branch"]),
+  reply_routes: z.partialRecord(z.enum(REPLY_INTENTS), z.enum(["channel", "stop", "continue", "branch", "snooze"])).default({}),
 });
 
 /** Saves the main sequence, every trigger's steps and the trigger settings together. */
 export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(60), triggers: triggersSchema.optional() }), async ({ id, steps: input, triggers: triggerInput }) => {
   const { supabase, campaign, workspace } = await loadCampaign(id);
-  const triggers = triggerInput ?? triggersOf(campaign);
+  const triggers = triggerInput ? { ...triggerInput, reply_routes: sanitizeRoutes(triggerInput.reply_routes) } : triggersOf(campaign);
   const steps = orderByTrack(input);
   const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
@@ -204,7 +206,12 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   return { ok: true };
 });
 
-const trackName = (t: StepTrack) => ({ main: "the main sequence", accepted: "When they accept", not_accepted: "If not accepted", linkedin_reply: "After a LinkedIn reply", email_reply: "After an email reply" })[t];
+/** Keeps only routes each intent allows (e.g. unsubscribe can only stop). */
+function sanitizeRoutes(routes: Record<string, string>) {
+  return Object.fromEntries(Object.entries(routes).filter(([intent, route]) => ROUTE_OPTIONS[intent as keyof typeof ROUTE_OPTIONS]?.some((o) => o.value === route)));
+}
+
+const trackName = (t: StepTrack) => (t === "main" ? "the main sequence" : TRACK_LABEL[t]);
 
 export const assignProspects = action(
   z.object({ id: z.string().uuid(), campaignProspectIds: z.array(z.string().uuid()).min(1).max(1000), accountId: z.string().uuid().nullable() }),

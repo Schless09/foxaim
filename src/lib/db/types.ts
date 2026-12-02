@@ -112,6 +112,8 @@ export type Campaign = {
   variable_fallbacks: Record<string, string>;
   /** Mailbox that sends this campaign's email steps (null = no email steps possible). */
   email_account_id: string | null;
+  /** Intent → route, see lib/campaigns/intents.ts. */
+  reply_routes: Record<string, string>;
   /** Triggers: see lib/campaigns/triggers.ts. */
   on_accept: "continue" | "branch";
   on_not_accepted: "stop" | "branch";
@@ -134,7 +136,7 @@ export type CampaignStep = {
   template_id: string | null;
   subject: string | null;
   body: string;
-  track: "main" | "accepted" | "not_accepted" | "linkedin_reply" | "email_reply";
+  track: import("@/lib/campaigns/triggers").StepTrack;
 };
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
@@ -152,6 +154,7 @@ export type CampaignProspect = {
   track: CampaignStep["track"];
   track_started_at: string | null;
   replied_via: "linkedin" | "email" | null;
+  reply_intent?: string | null;
   current_step: number;
   next_action_at: string | null;
   connection_status: ConnectionState;
@@ -175,6 +178,7 @@ export type Prospect = {
   email: string | null;
   avatar_url: string | null;
   headline: string | null;
+  do_not_contact?: boolean;
   created_at: string;
 };
 
@@ -227,6 +231,7 @@ export type Conversation = {
   last_message_direction: "inbound" | "outbound" | null;
   is_new_connection: boolean;
   new_connection_at: string | null;
+  last_reply_intent?: string | null;
   last_activity_at: string;
   created_at: string;
 };

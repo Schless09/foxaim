@@ -86,7 +86,7 @@ async function loadCampaign(ctx: Ctx, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const { data, error } = await ctx.db
     .from("campaigns")
-    .select("id, name, description, status, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, on_linkedin_reply, on_email_reply")
+    .select("id, name, description, status, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, on_linkedin_reply, on_email_reply, reply_routes")
     .eq("id", id)
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null)
@@ -157,7 +157,7 @@ export async function getCampaign(ctx: Ctx, id: string) {
         window_end: campaign.window_end,
       },
       stop_on_reply: campaign.stop_on_reply,
-      triggers: (({ on_accept, on_not_accepted, invite_timeout_days, on_linkedin_reply, on_email_reply }) => ({ on_accept, on_not_accepted, invite_timeout_days, on_linkedin_reply, on_email_reply }))(triggersOf(campaign)),
+      triggers: triggersOf(campaign),
       prospect_count: prospectCount,
       sender_count: senderCount,
       created_at: campaign.created_at,

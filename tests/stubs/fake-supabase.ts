@@ -97,6 +97,10 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         filters.push((r) => r[c] != null && (typeof v === "number" ? Number(r[c]) > v : String(r[c]) > v));
         return b;
       },
+      not(c: string, op: string, v: unknown) {
+        if (op === "is" && v === null) filters.push((r) => r[c] != null);
+        return b;
+      },
       neq(c: string, v: unknown) {
         filters.push((r) => r[c] !== v);
         return b;

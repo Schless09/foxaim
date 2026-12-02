@@ -10,10 +10,12 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import type { Campaign, CampaignStep } from "@/lib/db/types";
-import { CHANNEL_TRACK, decideAccept, decideReply, decideTimeout, stepsForTrack, triggersOf, type ReplyChannel, type StepTrack } from "./triggers";
+import { decideAccept, decideTimeout, stepsForTrack, triggersOf, type ReplyChannel, type StepTrack } from "./triggers";
+import { branchStart, INTENT_LABEL, resolveReplyAction, snoozeUntil, type ReplyRoutes } from "./intents";
+import type { ReplyClassification } from "@/lib/ai/reply-classifier";
 
 type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string };
-const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status";
+const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at";
 
 async function loadCampaign(id: string) {
   const { data } = await createAdminClient().from("campaigns").select("*").eq("id", id).single();
@@ -34,7 +36,7 @@ async function cancelScheduled(cpId: string, reason: string) {
 }
 
 /** Moves an enrollment onto a trigger's steps, starting `at` + the first step's delay. */
-async function enterTrack(cp: Pick<CpRow, "id">, track: StepTrack, steps: CampaignStep[], at: string, extra: Record<string, unknown> = {}) {
+async function enterTrack(cp: Pick<CpRow, "id">, track: StepTrack, steps: CampaignStep[], at: string, extra: Record<string, unknown> = {}, startAt?: string) {
   await cancelScheduled(cp.id, `trigger_${track}`);
   const first = steps[0];
   await createAdminClient()
@@ -46,14 +48,19 @@ async function enterTrack(cp: Pick<CpRow, "id">, track: StepTrack, steps: Campai
       track_started_at: at,
       completed_at: null,
       last_error: null,
-      next_action_at: new Date(Date.parse(at) + (first?.delay_minutes ?? 0) * 60_000).toISOString(),
+      next_action_at: startAt ?? new Date(Date.parse(at) + (first?.delay_minutes ?? 0) * 60_000).toISOString(),
       ...extra,
     })
     .eq("id", cp.id);
 }
 
-/** A prospect replied on `channel`. Returns what happened, for notifications. */
-export async function applyReply(cpId: string, channel: ReplyChannel, at: string): Promise<"stopped" | "branched" | "recorded" | "ignored"> {
+export type ReplyOutcome = "stopped" | "branched" | "recorded" | "snoozed" | "ignored";
+
+/**
+ * A prospect replied on `channel`. With a classification, the campaign's
+ * intent routes apply; without one, the channel's reply trigger does.
+ */
+export async function applyReply(cpId: string, channel: ReplyChannel, at: string, classification?: Pick<ReplyClassification, "intent" | "follow_up_on"> | null): Promise<ReplyOutcome> {
   const admin = createAdminClient();
   const { data } = await admin.from("campaign_prospects").select(CP_COLS).eq("id", cpId).maybeSingle();
   const cp = data as CpRow | null;
@@ -61,23 +68,46 @@ export async function applyReply(cpId: string, channel: ReplyChannel, at: string
   const c = await loadCampaign(cp.campaign_id);
   if (!c) return "ignored";
   const t = triggersOf(c);
-  const track = CHANNEL_TRACK[channel];
-  const follow = await trackSteps(c.id, track);
-  const decision = decideReply({ rule: channel === "linkedin" ? t.on_linkedin_reply : t.on_email_reply, track: cp.track, status: cp.status, followUpSteps: follow.length });
-  const replied = { replied_at: cp.replied_at ?? at, replied_via: channel };
+  const { data: stepRows } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
+  const allSteps = (stepRows ?? []) as CampaignStep[];
+  const intent = classification?.intent ?? null;
+  const action = resolveReplyAction({
+    channel,
+    channelRule: channel === "linkedin" ? t.on_linkedin_reply : t.on_email_reply,
+    intent,
+    routes: t.reply_routes as ReplyRoutes,
+    track: cp.track,
+    status: cp.status,
+    stepCount: (track) => stepsForTrack(allSteps, track).length,
+  });
+  const replied = { replied_at: cp.replied_at ?? at, replied_via: channel, ...(intent ? { reply_intent: intent } : {}) };
 
-  if (decision === "branch") {
-    await enterTrack(cp, track, follow, at, replied);
-    await recordActivity({ workspaceId: c.workspace_id, kind: "trigger_reply", title: `Reply ${channel === "linkedin" ? "on LinkedIn" : "by email"}: follow-up steps started in ${c.name}`, campaignId: c.id, prospectId: cp.prospect_id });
-    return "branched";
+  switch (action.kind) {
+    case "branch": {
+      const steps = stepsForTrack(allSteps, action.track);
+      await enterTrack(cp, action.track, steps, at, replied, branchStart({ at, firstDelayMinutes: steps[0]?.delay_minutes ?? 0, track: action.track, followUpOn: classification?.follow_up_on }));
+      await recordActivity({ workspaceId: c.workspace_id, kind: "trigger_reply", title: `Reply ${channel === "linkedin" ? "on LinkedIn" : "by email"}${intent ? ` (${INTENT_LABEL[intent]})` : ""}: follow-up steps started in ${c.name}`, campaignId: c.id, prospectId: cp.prospect_id });
+      return "branched";
+    }
+    case "stop":
+      await admin.from("campaign_prospects").update({ status: "replied", next_action_at: null, ...replied }).eq("id", cp.id);
+      await cancelScheduled(cp.id, intent === "unsubscribe" ? "prospect_unsubscribed" : "prospect_replied");
+      return "stopped";
+    case "snooze": {
+      // Auto-reply: not a human reply, so replied_at is left alone. Push pending work past their return.
+      const until = snoozeUntil(at, classification?.follow_up_on);
+      await admin.from("campaign_prospects").update({ next_action_at: until, reply_intent: intent }).eq("id", cp.id).not("next_action_at", "is", null);
+      await admin.from("campaign_prospects").update({ reply_intent: intent }).eq("id", cp.id);
+      await admin.from("sending_jobs").update({ scheduled_at: until, defer_reason: "out_of_office" }).eq("campaign_prospect_id", cp.id).eq("status", "scheduled");
+      return "snoozed";
+    }
+    case "ignore":
+      if (intent) await admin.from("campaign_prospects").update({ reply_intent: intent }).eq("id", cp.id);
+      return "ignored";
+    case "record":
+      await admin.from("campaign_prospects").update(replied).eq("id", cp.id);
+      return "recorded";
   }
-  if (decision === "stop") {
-    await admin.from("campaign_prospects").update({ status: "replied", next_action_at: null, ...replied }).eq("id", cp.id);
-    await cancelScheduled(cp.id, "prospect_replied");
-    return "stopped";
-  }
-  if (!cp.replied_at) await admin.from("campaign_prospects").update(replied).eq("id", cp.id);
-  return "recorded";
 }
 
 /**

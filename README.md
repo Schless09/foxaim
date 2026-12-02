@@ -192,6 +192,33 @@ acceptance after the “not accepted” path still starts the “accept” steps
 `lib/campaigns/transitions.ts`, and the decision rules are pure functions in `lib/campaigns/triggers.ts`. Campaigns
 with trigger steps stay open for 14 days after the last prospect finishes so late events still fire.
 
+### AI reply classification
+
+Every prospect reply, on LinkedIn or by email, is read once by Claude (`lib/ai/reply-classifier.ts`) and labelled
+`interested`, `question`, `not_now`, `referral`, `not_interested`, `out_of_office`, `unsubscribe` or `other`, with a
+one-line summary, a follow-up date when they give one, and the referred person's details. The call uses structured
+output (validated with zod), low effort, and server-side refusal fallbacks; the reply is passed as delimited data, so a
+message can only ever pick a label. Email replies are classified from the full plain-text body, fetched from Unipile at
+that moment and never stored; quoted history is stripped first.
+
+In the campaign builder, **Route replies by what they say** decides what each intent does: use the LinkedIn / email
+reply rule, stop, keep going, or run that intent's own steps (“Not now” steps start on the date they mention).
+Fixed rules:
+
+- **Unsubscribe** always stops every campaign for that prospect and marks them **do not contact**; the scheduler and
+  executor never send to them again (manual Unibox replies stay possible).
+- **Out of office** pauses pending steps until their return date (or a week) and doesn't count as a reply.
+- A human reply while reply follow-ups are running stops them.
+- If the classifier is off or fails, the LinkedIn / email reply rule applies, as before.
+
+Labels show in the Unibox (list and timeline), on the campaign page, and in `reply_classifications`. Interested,
+question and referral replies notify the workspace. A referral with a LinkedIn URL becomes a prospect (source
+`referral`, not enrolled anywhere) and a note on the referrer.
+
+Configuration: `ANTHROPIC_API_KEY` enables it (`FOXAIM_REPLY_CLASSIFIER=claude|mock|off` to override,
+`FOXAIM_CLASSIFIER_MODEL`, default `claude-opus-5-5`). Without a key it's off, except in `UNIPILE_MODE=mock`, where a
+keyword stand-in (model `mock`) labels replies for local development.
+
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn

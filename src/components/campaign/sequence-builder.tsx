@@ -26,8 +26,16 @@ const START_LABEL: Record<Exclude<StepTrack, "main">, string> = {
   not_accepted: "after the invitation times out",
   linkedin_reply: "after their LinkedIn reply",
   email_reply: "after their email reply",
+  intent_interested: "after the reply",
+  intent_question: "after the reply",
+  intent_not_now: "after the reply, or on the date they mention",
+  intent_referral: "after the reply",
+  intent_not_interested: "after the reply",
 };
-const FIRST_DELAY: Record<StepTrack, number> = { main: 0, accepted: 0, not_accepted: 0, linkedin_reply: 60, email_reply: 60 };
+const FIRST_DELAY: Record<StepTrack, number> = {
+  main: 0, accepted: 0, not_accepted: 0, linkedin_reply: 60, email_reply: 60,
+  intent_interested: 60, intent_question: 60, intent_not_now: 60 * 24 * 30, intent_referral: 60, intent_not_interested: 60 * 24,
+};
 
 export function SequenceBuilder({
   steps, onChange, templates, customFields, issues, locked, sample, emailSender, track = "main", acceptBranch = false,

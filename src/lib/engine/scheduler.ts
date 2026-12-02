@@ -161,6 +161,10 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
 
   const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
   if (!prospect) return false;
+  if ((prospect as Prospect).do_not_contact) {
+    await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Do not contact", next_action_at: null }).eq("id", cp.id);
+    return false;
+  }
   const { data: customRows } = await admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", cp.prospect_id);
   const custom = Object.fromEntries((customRows ?? []).map((r) => [r.key as string, (r.value as string) ?? ""]));
   const rendered = renderStep({ step, campaign: c, campaignProspectId: cp.id, vars: prospectVariables(prospect as Prospect, custom) });

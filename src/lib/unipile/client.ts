@@ -52,6 +52,7 @@ export interface UnipileApi {
   createWebhookEndpoint(args: { url: string; events: readonly string[]; description?: string }): Promise<{ id: string; secret?: string }>;
   sendEmail(accountId: string, args: SendEmailArgs): Promise<{ id: string | null; message_id: string | null }>;
   listEmailSenders(accountId: string): Promise<UnipileEmailSender[]>;
+  getEmail(accountId: string, emailId: string): Promise<{ id: string; subject?: string | null; body_plain?: string | null }>;
 }
 
 export type HostedAuthArgs = {
@@ -253,6 +254,11 @@ export class UnipileHttpClient implements UnipileApi {
   async listEmailSenders(accountId: string) {
     const r = await this.request<{ data?: UnipileEmailSender[] }>("GET", `/${enc(accountId)}/email-senders`);
     return r?.data ?? [];
+  }
+
+  /** GET /v2/{acc}/emails/{id}: used transiently to classify a reply (the body is not stored). */
+  getEmail(accountId: string, emailId: string) {
+    return this.request<{ id: string; subject?: string | null; body_plain?: string | null }>("GET", `/${enc(accountId)}/emails/${enc(emailId)}`);
   }
 
   // ---------------------------------------------------------------- webhooks
