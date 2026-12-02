@@ -23,12 +23,19 @@ working if they lose the manager role there, or when it is revoked or expires.
 
 | Scope | Allows |
 |---|---|
-| `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id` |
-| `prospects:write` | `POST /campaigns/:id/prospects` |
-| `prospects:read` | Reserved for upcoming prospect lookups |
+| `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id`, `GET /templates` |
+| `prospects:read` | `GET /prospects` |
+| `prospects:write` | `POST /campaigns/:id/prospects`, `POST /prospects/tags` |
 
 Rate limit: 120 requests per minute per key. Over the limit you get `429` with a
 `Retry-After` header.
+
+## OpenAPI
+
+A machine-readable OpenAPI 3.1 spec is published at
+`https://foxaim.vercel.app/api/v1/openapi.json` (no key needed). Import it into
+Postman, Zapier, Make or an SDK generator. It is generated from the same
+definitions as the API and the MCP tools, so it is always current.
 
 ## Errors
 
@@ -43,7 +50,8 @@ Every error has the same shape and a `x-request-id` response header:
 | 400 | `validation_error` |
 | 401 | `unauthorized` |
 | 403 | `insufficient_scope`, `forbidden` |
-| 404 | `campaign_not_found` |
+| 404 | `campaign_not_found`, `not_found` (unknown endpoint) |
+| 405 | `method_not_allowed` |
 | 409 | `campaign_closed` (completed or archived) |
 | 413 | `batch_too_large` |
 | 429 | `rate_limited` |
@@ -179,3 +187,49 @@ connected. Until that finishes, the account is listed in `still_syncing` and
 the check may miss some connections. FoxAim still checks each lead's connection
 status before sending, so nobody connected to the assigned sender gets a
 connection request.
+
+### `GET /prospects`
+
+Look up prospects by LinkedIn URL, text, campaign or tag. Returns each one's
+tags, custom fields and campaign enrollments. Needs `prospects:read`.
+
+Query: `linkedin_url` (exact profile), `query` (searches name, company, job
+title and email), `campaign_id`, `tag`, `limit` (1 to 100, default 25).
+Filters combine.
+
+```bash
+curl -H "Authorization: Bearer $FOXAIM_API_KEY" \
+  "https://foxaim.vercel.app/api/v1/prospects?linkedin_url=linkedin.com/in/jane-doe"
+```
+
+```json
+{
+  "count": 1,
+  "prospects": [{
+    "id": "…", "first_name": "Jane", "last_name": "Doe", "linkedin_url": "https://www.linkedin.com/in/jane-doe",
+    "company": "Acme", "job_title": "CTO", "email": null,
+    "tags": ["From Claude"], "custom_fields": { "pain_point": "hiring" },
+    "campaigns": [{ "campaign_id": "…", "name": "Founders", "status": "in_progress", "connection_status": "pending" }]
+  }]
+}
+```
+
+### `POST /prospects/tags`
+
+Add tags to existing prospects. Tags are created if needed; existing tags stay.
+Needs `prospects:write`.
+
+```json
+{ "linkedin_urls": ["https://www.linkedin.com/in/jane-doe"], "prospect_ids": [], "tags": ["Hot lead"] }
+```
+
+Send `prospect_ids`, `linkedin_urls` or both (up to 500 each) and 1 to 10 `tags`.
+Response: `{ "tagged": 1, "tags": ["Hot lead"], "not_found": [] }`.
+
+### `GET /templates`
+
+Saved message templates (connection notes, messages, InMails), newest first.
+Needs `campaigns:read`.
+
+Query: `kind` (`connection_request`, `message`, `inmail`, `general`), `query`
+(searches names), `limit` (1 to 200, default 100).

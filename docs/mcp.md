@@ -10,8 +10,8 @@ up campaigns and add LinkedIn prospects for you.
     Code, Cursor and any client that supports MCP OAuth.
   - **API key**: create one in Settings → API keys and send it as
     `Authorization: Bearer fxa_...`. Good for scripts and clients without OAuth.
-- Scopes: `campaigns:read` and `prospects:write`. Tools the connection has no
-  scope for are hidden from the client.
+- Scopes: `campaigns:read`, `prospects:read` and `prospects:write`. Tools the
+  connection has no scope for are hidden from the client.
 
 ## Tools
 
@@ -20,6 +20,10 @@ up campaigns and add LinkedIn prospects for you.
 | `list_campaigns` | `campaigns:read` | Lists campaigns (archived hidden by default). |
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
 | `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems, a message preview and which leads are already 1st-degree connections of a teammate, without saving. The assistant is instructed to show you the preview, offer to move already-connected leads into a separate message campaign sent by the teammate who knows them, and only add for real after you confirm. |
+| `find_prospects` | `prospects:read` | Looks people up by LinkedIn URL, name, company, campaign or tag, with their tags and campaign status. Handy for "is this person already in a campaign?" |
+| `tag_prospects` | `prospects:write` | Adds tags to existing prospects by id or LinkedIn URL. |
+| `list_templates` | `campaigns:read` | Lists saved message templates. |
+| `whoami` | any | Shows which workspace and permissions the connection has. |
 
 Everything goes through the same code as the [REST API](api.md):
 deduplication by LinkedIn URL, safe retries, audit logging with the key, and

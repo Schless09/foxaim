@@ -1,0 +1,197 @@
+import "server-only";
+/**
+ * THE public API surface. Every operation is defined once here and becomes:
+ *   - a REST endpoint under /api/v1 (src/app/api/v1/[...path]/route.ts)
+ *   - an MCP tool (src/lib/mcp/server.ts), unless `mcp: false`
+ *   - an entry in the OpenAPI spec at /api/v1/openapi.json
+ *
+ * Adding a feature to the app? Either add an operation here (and list the
+ * server actions it covers in `covers`), or add those actions to
+ * INTERNAL_ONLY in ./internal-actions.ts with a reason. tests/unit/api-coverage
+ * fails until every server action is one or the other.
+ */
+import { z } from "zod";
+import type { ApiKeyScope } from "@/lib/db/types";
+import { MAX_INGEST_BATCH } from "@/lib/prospects/ingest";
+import type { ApiContext } from "./auth";
+import { addProspectsBody, addProspectsToCampaign, getCampaign, listCampaigns, listCampaignsQuery, whoAmI } from "./v1";
+import { findProspects, findProspectsInput, listTemplates, listTemplatesInput, tagProspects, tagProspectsInput } from "./library";
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export type ToolAnnotations = {
+  readOnlyHint: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  /** True when the operation can cause real-world effects outside FoxAim (LinkedIn outreach). */
+  openWorldHint: boolean;
+};
+
+export type Operation<S extends z.ZodObject = z.ZodObject> = {
+  /** snake_case; also the MCP tool name. */
+  name: string;
+  title: string;
+  /** Written for both developers and AI assistants: what it does, when to use it, what to watch out for. */
+  description: string;
+  method: HttpMethod;
+  /** Path under /api/v1, with {param} placeholders that must be keys of `input`. */
+  path: string;
+  /** Required scope, or null for any valid key/token. */
+  scope: ApiKeyScope | null;
+  /** One schema for path params, query/body and MCP arguments. Avoid transforms: it is also published as JSON Schema. */
+  input: S;
+  annotations: ToolAnnotations;
+  /** Server actions (by export name) whose functionality this exposes. */
+  covers: string[];
+  rest?: {
+    defaults?: Partial<z.input<S>>;
+    /** HTTP status for a successful call (default 200). */
+    status?: (input: z.output<S>) => number;
+  };
+  mcp?:
+    | false
+    | {
+        defaults?: Partial<z.input<S>>;
+        /** Extra guidance for AI assistants, appended to `description`. */
+        guidance?: string;
+      };
+  handler: (ctx: ApiContext, input: z.output<S>) => Promise<unknown>;
+};
+
+const op = <S extends z.ZodObject>(o: Operation<S>) => o as unknown as Operation;
+
+const campaignId = z.string().describe("Campaign id from list_campaigns");
+
+export const OPERATIONS: Operation[] = [
+  op({
+    name: "whoami",
+    title: "Who am I",
+    description: "Which workspace, user and scopes this API key or connection acts as. Useful for checking a connection.",
+    method: "GET",
+    path: "/me",
+    scope: null,
+    input: z.object({}),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    covers: [],
+    handler: (ctx) => whoAmI(ctx),
+  }),
+
+  op({
+    name: "list_campaigns",
+    title: "List campaigns",
+    description:
+      "List the workspace's LinkedIn outreach campaigns, newest first. Archived campaigns are hidden unless include_archived is true. Use the returned id with get_campaign and add_prospects_to_campaign.",
+    method: "GET",
+    path: "/campaigns",
+    scope: "campaigns:read",
+    input: listCampaignsQuery,
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    covers: [],
+    handler: (ctx, input) => listCampaigns(ctx, input),
+  }),
+
+  op({
+    name: "get_campaign",
+    title: "Get campaign details",
+    description:
+      "A campaign's status, sequence steps and the personalization variables prospects need. 'variables.required' lists variables every prospect should have (prospects missing one are skipped at send time); 'variables.custom' go in custom_fields. Call this before adding prospects.",
+    method: "GET",
+    path: "/campaigns/{campaign_id}",
+    scope: "campaigns:read",
+    input: z.object({ campaign_id: campaignId }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    covers: [],
+    handler: (ctx, input) => getCampaign(ctx, input.campaign_id),
+  }),
+
+  op({
+    name: "add_prospects_to_campaign",
+    title: "Add prospects to campaign",
+    description: `Add LinkedIn prospects to a campaign (up to ${MAX_INGEST_BATCH} per call). Prospects are deduplicated by LinkedIn URL and never enrolled twice, so retries are safe. Adding prospects never launches or resumes a campaign; once a campaign is active this leads to real LinkedIn outreach. With dry_run, nothing is saved and you get counts, invalid rows, duplicates, missing personalization variables and a preview of the first message. Every call also reports first_degree: which leads are already 1st-degree connections of someone on the team, and of whom. first_degree in the input decides what happens to them: keep them here, split them into a separate message-only draft campaign sent by the teammate who knows them, or skip them.`,
+    method: "POST",
+    path: "/campaigns/{campaign_id}/prospects",
+    scope: "prospects:write",
+    input: addProspectsBody.extend({ campaign_id: campaignId }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    covers: ["importProspectsBatch", "addProspectsToCampaign", "addExistingProspects", "checkFirstDegree"],
+    rest: { defaults: { dry_run: false }, status: (i) => (i.dry_run ? 200 : 201) },
+    mcp: {
+      defaults: { dry_run: true },
+      guidance:
+        "dry_run defaults to true here. Show the user the summary and preview, and only call again with dry_run=false after they confirm. If first_degree.count > 0, tell the user how many leads are already 1st connections and with whom, and propose first_degree=split before adding.",
+    },
+    handler: (ctx, { campaign_id, ...body }) => addProspectsToCampaign(ctx, campaign_id, body),
+  }),
+
+  op({
+    name: "find_prospects",
+    title: "Find prospects",
+    description:
+      "Look up prospects in the workspace by LinkedIn URL, by text (name, company, job title, email), by campaign or by tag. Returns each prospect's tags, custom fields and campaign enrollments with their status. Use it to check whether someone is already being contacted.",
+    method: "GET",
+    path: "/prospects",
+    scope: "prospects:read",
+    input: findProspectsInput,
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    covers: [],
+    handler: (ctx, input) => findProspects(ctx, input),
+  }),
+
+  op({
+    name: "tag_prospects",
+    title: "Tag prospects",
+    description:
+      "Add tags to existing prospects, identified by id or LinkedIn URL. Tags are created if they don't exist; existing tags are kept. Returns any prospects that weren't found.",
+    method: "POST",
+    path: "/prospects/tags",
+    scope: "prospects:write",
+    input: tagProspectsInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    covers: ["setProspectTags"],
+    handler: (ctx, input) => tagProspects(ctx, input),
+  }),
+
+  op({
+    name: "list_templates",
+    title: "List message templates",
+    description:
+      "List the workspace's saved message templates (connection notes, messages, InMails), newest first. Useful for reusing approved wording or checking what a campaign could send.",
+    method: "GET",
+    path: "/templates",
+    scope: "campaigns:read",
+    input: listTemplatesInput,
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    covers: [],
+    handler: (ctx, input) => listTemplates(ctx, input),
+  }),
+];
+
+/** Path placeholders, e.g. "/campaigns/{campaign_id}" -> ["campaign_id"]. */
+export const pathParams = (path: string) => [...path.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]);
+
+/** Finds the operation for a method + path; `methodMismatch` when only the method is wrong. */
+export function matchOperation(method: string, segments: string[]):
+  | { op: Operation; params: Record<string, string> }
+  | { op: null; methodMismatch: boolean } {
+  let methodMismatch = false;
+  for (const o of OPERATIONS) {
+    const parts = o.path.split("/").filter(Boolean);
+    if (parts.length !== segments.length) continue;
+    const params: Record<string, string> = {};
+    const ok = parts.every((p, i) => {
+      const m = /^\{([a-z_]+)\}$/.exec(p);
+      if (m) {
+        params[m[1]] = segments[i];
+        return segments[i].length > 0;
+      }
+      return p === segments[i];
+    });
+    if (!ok) continue;
+    if (o.method === method) return { op: o, params };
+    methodMismatch = true;
+  }
+  return { op: null, methodMismatch };
+}
+
+/** Description shown to AI assistants. */
+export const mcpDescription = (o: Operation) => (o.mcp && o.mcp.guidance ? `${o.description}\n\n${o.mcp.guidance}` : o.description);

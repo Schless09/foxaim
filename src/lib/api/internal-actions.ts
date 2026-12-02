@@ -1,0 +1,90 @@
+/**
+ * Server actions that are deliberately NOT exposed through the public API /
+ * MCP, keyed by export name, with the reason.
+ *
+ * Every server action must be either covered by an operation in
+ * ./operations.ts (`covers`) or listed here. tests/unit/api-coverage.test.ts
+ * enforces this, so adding a feature forces an explicit decision.
+ *
+ * `later: true` marks good candidates to expose next (usually blocked on a new
+ * scope such as campaigns:write); the rest are internal by design.
+ */
+export type InternalReason = { reason: string; later?: true };
+
+const auth = "Sign-in and session flow for people in the browser, not an API operation.";
+const team = "Membership, roles and invitations: admin UI only.";
+const credentials = "Creating or revoking credentials must stay a human action in the app.";
+const linkedinAccount = "Connecting LinkedIn accounts needs Unipile's hosted auth in a browser.";
+const needsCampaignsWrite = "Changes what a campaign sends; needs a campaigns:write scope first.";
+
+export const INTERNAL_ONLY: Record<string, InternalReason> = {
+  // Authentication and onboarding
+  signIn: { reason: auth },
+  signUp: { reason: auth },
+  sendMagicLink: { reason: auth },
+  requestPasswordReset: { reason: auth },
+  updatePassword: { reason: auth },
+  decideAuthorization: { reason: "The OAuth consent decision itself; must be made by the signed-in user." },
+  createCompany: { reason: "Onboarding a new company happens in the app." },
+  createWorkspace: { reason: "Workspace setup happens in the app; API keys are scoped to one workspace." },
+  switchWorkspace: { reason: "Browser session preference (active workspace cookie)." },
+  renameWorkspace: { reason: "Workspace administration: admin UI only." },
+  markNotificationsRead: { reason: "In-app notification UI state." },
+  updateProfile: { reason: "A person's own profile; edited in the app." },
+
+  // Team
+  inviteMember: { reason: team },
+  revokeInvitation: { reason: team },
+  updateMemberRole: { reason: team },
+  removeMember: { reason: team },
+  acceptInvitation: { reason: team },
+
+  // Credentials and safety controls
+  createApiKey: { reason: credentials },
+  revokeApiKey: { reason: credentials },
+  revokeConnectedApp: { reason: credentials },
+  setEmergencyStop: { reason: "Safety control that blocks all sending: humans only, in the app." },
+  updateWorkspaceSettings: { reason: "Test mode and workspace safety settings: admin UI only." },
+
+  // LinkedIn accounts
+  connectAccount: { reason: linkedinAccount },
+  reconnectAccount: { reason: linkedinAccount },
+  disconnectAccount: { reason: "Removes a LinkedIn account and stops its campaigns: humans only." },
+  setAccountPaused: { reason: "Account-level sending control; needs an accounts:write scope first.", later: true },
+  updateAccountSettings: { reason: "Daily limits and sending safety settings: humans only." },
+  setPrimarySender: { reason: "Workspace sender routing: which LinkedIn account messages warm leads. Account management stays in the app." },
+
+  // Campaigns
+  createCampaign: { reason: needsCampaignsWrite, later: true },
+  saveCampaignDetails: { reason: needsCampaignsWrite, later: true },
+  saveSteps: { reason: "Editing message sequences changes what is sent; needs campaigns:write and a preview flow.", later: true },
+  setCampaignSenders: { reason: needsCampaignsWrite },
+  removeSender: { reason: needsCampaignsWrite },
+  setSenderPaused: { reason: needsCampaignsWrite },
+  assignProspects: { reason: "Manual sender assignment: app UI only." },
+  removeCampaignProspects: { reason: "Removing people from a campaign; needs campaigns:write.", later: true },
+  launchCampaign: { reason: "Starts real LinkedIn outreach: a human must launch campaigns in the app." },
+  pauseCampaign: { reason: "Safe to expose (stopping is never harmful); needs campaigns:write.", later: true },
+  archiveCampaign: { reason: needsCampaignsWrite },
+  splitFirstDegree: {
+    reason: "Creates a campaign and moves prospects out of an existing one; needs campaigns:write. New leads can already be split via add_prospects_to_campaign (first_degree=split).",
+    later: true,
+  },
+
+  // Prospects
+  deleteProspects: { reason: "Destructive; keep in the app until there is a reviewed delete flow." },
+  addNote: { reason: "Internal notes; candidate for a notes:write operation.", later: true },
+
+  // Inbox
+  sendReply: { reason: "Sends a LinkedIn message as the user: never from an assistant without a review flow." },
+  markRead: { reason: "Inbox UI state: whether someone has read a conversation." },
+  setConversationStatus: { reason: "Inbox triage; candidate for an inbox scope.", later: true },
+  dismissNewConnection: { reason: "Inbox UI state: hides a new-connection card." },
+
+  // Templates
+  saveTemplate: { reason: "Needs a templates:write scope first.", later: true },
+  duplicateTemplate: { reason: "Needs a templates:write scope first." },
+  deleteTemplate: { reason: "Destructive; app only." },
+  createFolder: { reason: "Template organization UI." },
+  deleteFolder: { reason: "Template organization UI." },
+};

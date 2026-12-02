@@ -42,9 +42,9 @@ export type AppRow = {
 };
 
 const SCOPE_INFO: { scope: ApiKeyScope; label: string; description: string }[] = [
-  { scope: "campaigns:read", label: "Read campaigns", description: "List campaigns and see their sequence and variables." },
-  { scope: "prospects:write", label: "Add prospects to campaigns", description: "Create prospects and enroll them. This leads to real LinkedIn outreach." },
-  { scope: "prospects:read", label: "Read prospects", description: "Reserved for upcoming prospect lookups." },
+  { scope: "campaigns:read", label: "Read campaigns and templates", description: "List campaigns, their sequences and variables, and saved message templates." },
+  { scope: "prospects:write", label: "Add and tag prospects", description: "Create prospects, tag them and enroll them in campaigns. This leads to real LinkedIn outreach." },
+  { scope: "prospects:read", label: "Look up prospects", description: "Find prospects and see their tags and which campaigns they're in." },
 ];
 
 const CLIENT_LABEL: Record<string, string> = {
@@ -220,7 +220,7 @@ type Expiry = "never" | "30" | "90" | "365";
 function CreateKeyDialog({ baseUrl }: { baseUrl: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<ApiKeyScope[]>(["campaigns:read", "prospects:write"]);
+  const [scopes, setScopes] = useState<ApiKeyScope[]>(["campaigns:read", "prospects:read", "prospects:write"]);
   const [expiry, setExpiry] = useState<Expiry>("never");
   const [error, setError] = useState<string | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
@@ -230,7 +230,7 @@ function CreateKeyDialog({ baseUrl }: { baseUrl: string }) {
 
   const reset = () => {
     setName("");
-    setScopes(["campaigns:read", "prospects:write"]);
+    setScopes(["campaigns:read", "prospects:read", "prospects:write"]);
     setExpiry("never");
     setError(null);
     setSecret(null);

@@ -19,16 +19,19 @@ const rpc = vi.fn(async (fn: string) =>
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => Object.assign(Object.create(db.client), { rpc, from: db.client.from }) }));
 vi.mock("@/lib/auth/context", () => ({ ForbiddenError: class extends Error {}, AuthError: class extends Error {} }));
 
-const campaigns = await import("@/app/api/v1/campaigns/route");
-const campaign = await import("@/app/api/v1/campaigns/[id]/route");
-const prospects = await import("@/app/api/v1/campaigns/[id]/prospects/route");
-const me = await import("@/app/api/v1/me/route");
+const route = await import("@/app/api/v1/[...path]/route");
+
+/** Sends a request through the catch-all /api/v1 route, as Next.js would. */
+const send = (req: Request) => {
+  const path = new URL(req.url).pathname.replace(/^\/api\/v1\/?/, "").split("/").filter(Boolean);
+  const handler = route[req.method as "GET" | "POST" | "PUT" | "PATCH" | "DELETE"];
+  return handler(req, { params: Promise.resolve({ path }) });
+};
 
 const auth = { authorization: `Bearer ${KEY}`, "user-agent": "claude-code/2.1" };
 const get = (url: string) => new Request(`https://app.foxaim.com${url}`, { headers: auth });
 const post = (url: string, body: unknown) =>
   new Request(`https://app.foxaim.com${url}`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
-const params = (id: string) => ({ params: Promise.resolve({ id }) });
 
 beforeEach(() => {
   scopes = ["campaigns:read", "prospects:write"];
@@ -57,35 +60,35 @@ beforeEach(() => {
 
 describe("GET /api/v1/me", () => {
   it("describes the key", async () => {
-    const res = await me.GET(get("/api/v1/me"));
+    const res = await send(get("/api/v1/me"));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ workspace: { id: WS, name: "Acme" }, key: { id: "key-1" }, client: "claude-code" });
   });
   it("401s without a key", async () => {
-    const res = await me.GET(new Request("https://app.foxaim.com/api/v1/me"));
+    const res = await send(new Request("https://app.foxaim.com/api/v1/me"));
     expect(res.status).toBe(401);
   });
 });
 
 describe("GET /api/v1/campaigns", () => {
   it("lists only this workspace's campaigns, newest first, hiding archived by default", async () => {
-    const res = await campaigns.GET(get("/api/v1/campaigns"));
+    const res = await send(get("/api/v1/campaigns"));
     const body = await res.json();
     expect(body.campaigns.map((c: { name: string }) => c.name)).toEqual(["Draft one", "Founders"]);
     expect(body.campaigns[0].accepts_prospects).toBe(true);
   });
   it("filters by status and can include archived", async () => {
-    const archived = await (await campaigns.GET(get("/api/v1/campaigns?status=archived"))).json();
+    const archived = await (await send(get("/api/v1/campaigns?status=archived"))).json();
     expect(archived.campaigns.map((c: { id: string }) => c.id)).toEqual([DONE]);
-    const all = await (await campaigns.GET(get("/api/v1/campaigns?include_archived=true"))).json();
+    const all = await (await send(get("/api/v1/campaigns?include_archived=true"))).json();
     expect(all.campaigns).toHaveLength(3);
-    const notAll = await (await campaigns.GET(get("/api/v1/campaigns?include_archived=false"))).json();
+    const notAll = await (await send(get("/api/v1/campaigns?include_archived=false"))).json();
     expect(notAll.campaigns).toHaveLength(2);
   });
   it("rejects bad query params and missing scope", async () => {
-    expect((await campaigns.GET(get("/api/v1/campaigns?status=nope"))).status).toBe(400);
+    expect((await send(get("/api/v1/campaigns?status=nope"))).status).toBe(400);
     scopes = ["prospects:write"];
-    const res = await campaigns.GET(get("/api/v1/campaigns"));
+    const res = await send(get("/api/v1/campaigns"));
     expect(res.status).toBe(403);
     expect((await res.json()).error.code).toBe("insufficient_scope");
   });
@@ -93,7 +96,7 @@ describe("GET /api/v1/campaigns", () => {
 
 describe("GET /api/v1/campaigns/:id", () => {
   it("returns the ordered sequence and the variables prospects need", async () => {
-    const res = await campaign.GET(get(`/api/v1/campaigns/${CAMP}`), params(CAMP));
+    const res = await send(get(`/api/v1/campaigns/${CAMP}`));
     const body = await res.json();
     expect(res.status).toBe(200);
     expect(body.steps.map((s: { action: string }) => s.action)).toEqual(["connection_request", "message"]);
@@ -108,8 +111,8 @@ describe("GET /api/v1/campaigns/:id", () => {
     expect(body.campaign).toMatchObject({ prospect_count: 1, sender_count: 1, accepts_prospects: true });
   });
   it("404s for other workspaces' campaigns and non-uuids", async () => {
-    expect((await campaign.GET(get(`/api/v1/campaigns/${FOREIGN}`), params(FOREIGN))).status).toBe(404);
-    expect((await campaign.GET(get("/api/v1/campaigns/abc"), params("abc"))).status).toBe(404);
+    expect((await send(get(`/api/v1/campaigns/${FOREIGN}`))).status).toBe(404);
+    expect((await send(get("/api/v1/campaigns/abc"))).status).toBe(404);
   });
 });
 
@@ -124,7 +127,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
 
   it("dry run previews counts, problems and the first message without writing", async () => {
     const before = JSON.stringify(db.tables);
-    const res = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people, dry_run: true }), params(CAMP));
+    const res = await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people, dry_run: true }));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.summary).toEqual({
@@ -143,7 +146,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
   });
 
   it("adds prospects, records the source and audits with the key", async () => {
-    const res = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people, tag: "From Claude" }), params(CAMP));
+    const res = await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people, tag: "From Claude" }));
     expect(res.status).toBe(201);
     const body = await res.json();
     expect(body.summary).toMatchObject({ created: 2, added_to_campaign: 2, already_in_campaign: 1 });
@@ -159,22 +162,22 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     ]);
 
     // Retrying the same request changes nothing.
-    const again = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people }), params(CAMP))).json();
+    const again = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people }))).json();
     expect(again.summary).toMatchObject({ created: 0, added_to_campaign: 0, already_in_campaign: 3 });
     expect(db.tables.audit_logs).toHaveLength(1);
   });
 
   it("queues prospects in draft campaigns and says so", async () => {
-    const body = await (await prospects.POST(post(`/api/v1/campaigns/${DRAFT}/prospects`, { prospects: people.slice(0, 1) }), params(DRAFT))).json();
+    const body = await (await send(post(`/api/v1/campaigns/${DRAFT}/prospects`, { prospects: people.slice(0, 1) }))).json();
     expect(body.summary.added_to_campaign).toBe(1);
     expect(body.campaign.sending).toMatch(/nothing is sent until someone launches/);
   });
 
   it("rejects closed, foreign and unknown campaigns", async () => {
-    const closed = await prospects.POST(post(`/api/v1/campaigns/${DONE}/prospects`, { prospects: people }), params(DONE));
+    const closed = await send(post(`/api/v1/campaigns/${DONE}/prospects`, { prospects: people }));
     expect(closed.status).toBe(409);
     expect((await closed.json()).error.code).toBe("campaign_closed");
-    expect((await prospects.POST(post(`/api/v1/campaigns/${FOREIGN}/prospects`, { prospects: people }), params(FOREIGN))).status).toBe(404);
+    expect((await send(post(`/api/v1/campaigns/${FOREIGN}/prospects`, { prospects: people }))).status).toBe(404);
     expect(db.tables.prospects).toHaveLength(1);
   });
 
@@ -200,7 +203,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
 
     it("dry run reports them by teammate and suggests a split", async () => {
       const before = JSON.stringify(db.tables);
-      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }), params(CAMP))).json();
+      const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }))).json();
       expect(body.summary.first_degree).toBe(2);
       expect(body.first_degree).toMatchObject({
         count: 2,
@@ -218,14 +221,14 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
       expect(body.first_degree.suggestion).toMatch(/2 of these leads are already 1st-degree connections \(1 with Mike, 1 with Sarah\)/);
       expect(JSON.stringify(db.tables)).toBe(before);
 
-      const split = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true, first_degree: "split" }), params(CAMP))).json();
+      const split = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true, first_degree: "split" }))).json();
       expect(split.summary).toMatchObject({ added_to_campaign: 1, created: 3 });
       expect(split.split).toMatchObject({ would_create: "Founders · 1st connections", moved: 2 });
       expect(JSON.stringify(db.tables)).toBe(before);
     });
 
     it("split moves them to a draft message campaign assigned to the connected teammate", async () => {
-      const res = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }), params(CAMP));
+      const res = await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }));
       expect(res.status).toBe(201);
       const body = await res.json();
       expect(body.summary).toMatchObject({ created: 3, added_to_campaign: 1 });
@@ -260,14 +263,14 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
         { id: "cp-w1", workspace_id: WS, campaign_id: CAMP, prospect_id: "p-w1", status: "unassigned", current_step: 0, invited_at: null },
         { id: "cp-w2", workspace_id: WS, campaign_id: CAMP, prospect_id: "p-w2", status: "in_progress", current_step: 1, invited_at: "2026-11-20" },
       );
-      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads.slice(0, 2), first_degree: "split" }), params(CAMP))).json();
+      const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads.slice(0, 2), first_degree: "split" }))).json();
       expect(body.split).toMatchObject({ moved: 1, removed_from_source: 1, already_contacted: 1 });
       expect(db.tables.campaign_prospects.find((c) => c.id === "cp-w1")).toBeUndefined();
       expect(db.tables.campaign_prospects.find((c) => c.id === "cp-w2")).toBeDefined();
     });
 
     it("skip leaves them out entirely", async () => {
-      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "skip" }), params(CAMP))).json();
+      const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "skip" }))).json();
       expect(body.summary).toMatchObject({ created: 1, added_to_campaign: 1, first_degree: 2 });
       expect(db.tables.prospects.map((p) => p.linkedin_url_normalized)).not.toContain("https://www.linkedin.com/in/warm-one");
       expect(db.tables.campaigns).toHaveLength(4);
@@ -277,7 +280,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
       // Both Mike (a campaign sender) and Sarah (primary) know warm-two.
       db.tables.linkedin_relations.push({ account_id: "acc2", workspace_id: WS, provider_id: "ACo2", public_identifier: "warm-two" });
       db.tables.workspace_settings[0].primary_sender_account_id = "acc2";
-      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }), params(CAMP))).json();
+      const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }))).json();
       expect(body.first_degree.primary_sender).toEqual({ account_id: "acc2", name: "Sarah", usable: true });
       expect(body.first_degree.by_teammate[0]).toMatchObject({ name: "Sarah", is_primary_sender: true, count: 2 });
       const target = db.tables.campaigns.find((c) => c.name === "Founders · 1st connections")!;
@@ -288,7 +291,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
       db.tables.linkedin_relations.push({ account_id: "acc2", workspace_id: WS, provider_id: "ACo2", public_identifier: "warm-two" });
       db.tables.workspace_settings[0].primary_sender_account_id = "acc2";
       db.tables.linkedin_accounts[1].is_paused = true;
-      const body = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }), params(CAMP))).json();
+      const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split" }))).json();
       expect(body.first_degree.primary_sender).toMatchObject({ name: "Sarah", usable: false });
       // warm-two goes to Mike; warm-one (only Sarah knows them) stays in the source campaign.
       expect(body.split).toMatchObject({ moved: 1, no_usable_teammate: 1 });
@@ -297,23 +300,53 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     });
 
     it("split refuses a target campaign that sends connection requests", async () => {
-      const res = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split", split_campaign_id: CAMP }), params(CAMP));
+      const res = await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, first_degree: "split", split_campaign_id: CAMP }));
       expect(res.status).toBe(400);
     });
   });
 
   it("validates the body and requires the write scope", async () => {
-    const empty = await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: [] }), params(CAMP));
+    const empty = await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: [] }));
     expect(empty.status).toBe(400);
-    const tooMany = await prospects.POST(
+    const tooMany = await send(
       post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: Array.from({ length: 501 }, (_, i) => ({ linkedin_url: `linkedin.com/in/p${i}` })) }),
-      params(CAMP),
     );
     expect(tooMany.status).toBe(400);
-    const noUrl = await (await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: [{ first_name: "x" }] }), params(CAMP))).json();
+    const noUrl = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: [{ first_name: "x" }] }))).json();
     expect(noUrl.error.details[0].path).toBe("prospects.0.linkedin_url");
 
     scopes = ["campaigns:read"];
-    expect((await prospects.POST(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people }), params(CAMP))).status).toBe(403);
+    expect((await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: people }))).status).toBe(403);
+  });
+});
+
+describe("registry-driven router", () => {
+  it("404s unknown endpoints and 405s wrong methods", async () => {
+    const unknown = await send(get("/api/v1/nope"));
+    expect(unknown.status).toBe(404);
+    expect((await unknown.json()).error.code).toBe("not_found");
+    const wrong = await send(new Request(`https://app.foxaim.com/api/v1/campaigns`, { method: "DELETE", headers: auth }));
+    expect(wrong.status).toBe(405);
+  });
+
+  it("enforces each operation's scope", async () => {
+    scopes = ["campaigns:read"];
+    const res = await send(get("/api/v1/prospects?query=jane"));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.details).toEqual({ required_scope: "prospects:read" });
+    expect((await send(get("/api/v1/templates"))).status).toBe(200);
+  });
+
+  it("coerces typed query params but keeps strings as strings", async () => {
+    scopes = ["prospects:read"];
+    const res = await send(get("/api/v1/prospects?query=2024&limit=5"));
+    expect(res.status).toBe(200);
+    expect((await send(get("/api/v1/prospects?limit=lots"))).status).toBe(400);
+  });
+
+  it("tags prospects over REST", async () => {
+    const res = await send(post("/api/v1/prospects/tags", { linkedin_urls: ["linkedin.com/in/jane-doe"], tags: ["VIP"] }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ tagged: 1, tags: ["VIP"] });
   });
 });
