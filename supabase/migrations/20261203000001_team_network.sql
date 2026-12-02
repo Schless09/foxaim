@@ -13,6 +13,8 @@ alter table public.linkedin_relations
   add column if not exists headline text,
   add column if not exists profile_url text,
   add column if not exists avatar_url text,
+  add column if not exists location text,
+  add column if not exists industry text,
   add column if not exists connected_at timestamptz,
   add column if not exists updated_at timestamptz not null default now();
 
@@ -43,6 +45,8 @@ with people as (
     max(r.headline) as headline,
     max(r.profile_url) as profile_url,
     max(r.avatar_url) as avatar_url,
+    max(r.location) as location,
+    max(r.industry) as industry,
     min(coalesce(r.connected_at, r.first_seen_at)) as first_connected_at,
     max(coalesce(r.connected_at, r.first_seen_at)) as last_connected_at,
     array_agg(r.account_id order by coalesce(r.connected_at, r.first_seen_at)) as account_ids,

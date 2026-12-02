@@ -24,6 +24,8 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
   const filters = {
     q: str(sp.q).trim().slice(0, 100),
     headline: str(sp.headline).trim().slice(0, 100),
+    location: str(sp.location).trim().slice(0, 100),
+    industry: str(sp.industry).trim().slice(0, 100),
     teammate: str(sp.teammate),
     connected: CONNECTED[str(sp.connected)] ? str(sp.connected) : "",
     status: (NETWORK_STATUSES as readonly string[]).includes(str(sp.status)) ? str(sp.status) : "",
@@ -32,12 +34,14 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
   };
   const page = Math.max(1, Number(sp.page) || 1);
   const range = filters.connected ? CONNECTED[filters.connected]() : {};
-  const filtered = !!(filters.q || filters.headline || filters.teammate || filters.connected || filters.status || filters.shared);
+  const filtered = !!(filters.q || filters.headline || filters.location || filters.industry || filters.teammate || filters.connected || filters.status || filters.shared);
 
   const [{ total, people }, { data: accounts }, { data: ws }] = await Promise.all([
     findConnections(supabase, workspace.id, {
       query: filters.q || undefined,
       headline: filters.headline || undefined,
+      location: filters.location || undefined,
+      industry: filters.industry || undefined,
       teammate_account_id: filters.teammate || undefined,
       connected_after: range.after,
       connected_before: range.before,

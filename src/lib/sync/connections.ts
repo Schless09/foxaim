@@ -40,6 +40,8 @@ export function relationRow(account: Pick<LinkedInAccount, "id" | "workspace_id"
     headline: a?.headline ?? null,
     profile_url: a?.profileUrl ?? null,
     avatar_url: a?.avatarUrl ?? null,
+    location: typeof user.specifics?.location === "string" ? user.specifics.location : null,
+    industry: typeof user.specifics?.industry === "string" ? user.specifics.industry : null,
     connected_at: connectedAt ?? null,
   };
   for (const [k, v] of Object.entries(details)) if (v !== null && v !== undefined && v !== "") row[k] = v;
@@ -252,8 +254,20 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
   return { newCount };
 }
 
-/** Pages of the full connection import per account per cron run (50 relations per page, so ~500/hour). */
-export const BACKFILL_PAGES_PER_RUN = 10;
+/**
+ * Pacing of the full connection import. Unipile recommends at most 100 calls
+ * per account per route per day and warns that regular, fixed-time polling of
+ * relations looks automated. So each hourly run skips at random (40% of the
+ * time) and otherwise reads 1 to 3 pages of 50. That averages ~29 pages
+ * (~1,450 connections) a day, and even the worst case (72 pages) plus the
+ * incremental sync stays under 100 calls a day.
+ */
+export const BACKFILL_RUN_CHANCE = 0.6;
+export const BACKFILL_MAX_PAGES_PER_RUN = 3;
+export function backfillPagesThisRun(random = Math.random) {
+  if (random() >= BACKFILL_RUN_CHANCE) return 0;
+  return 1 + Math.floor(random() * BACKFILL_MAX_PAGES_PER_RUN);
+}
 
 /**
  * One-time import of an account's FULL connection list, so "is anyone on the
@@ -271,7 +285,8 @@ export async function backfillRelations(account: LinkedInAccount, opts: { maxPag
   const admin = createAdminClient();
   if (account.relations_backfilled_at || !account.relations_bootstrapped) return { done: !!account.relations_backfilled_at, added: 0 };
   const unipile = getUnipile();
-  const maxPages = opts.maxPages ?? BACKFILL_PAGES_PER_RUN;
+  const maxPages = opts.maxPages ?? backfillPagesThisRun();
+  if (maxPages <= 0) return { done: false, added: 0 };
   const lastSync = account.last_relations_sync_at ? Date.parse(account.last_relations_sync_at) : null;
   let cursor = account.relations_backfill_cursor ?? undefined;
   let added = 0;

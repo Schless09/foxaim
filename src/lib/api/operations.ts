@@ -21,6 +21,8 @@ import { findConnections, NETWORK_SORTS, NETWORK_STATUSES } from "@/lib/network"
 const findConnectionsInput = z.object({
   query: z.string().max(100).optional().describe("Search name, headline or LinkedIn username"),
   headline: z.string().max(100).optional().describe("Words that must all appear in the person's LinkedIn headline, e.g. a title or company: 'VP Sales Stripe'"),
+  location: z.string().max(100).optional().describe("Words that must all appear in the person's LinkedIn location, e.g. 'San Francisco' or 'Germany'"),
+  industry: z.string().max(100).optional().describe("Words that must all appear in the person's LinkedIn industry, e.g. 'Software'"),
   linkedin_url: z.string().max(500).optional().describe("Exact LinkedIn profile URL to look up"),
   teammate_account_id: z.string().optional().describe("Only people this teammate's LinkedIn account is connected to (account ids come from the result's teammates)"),
   connected_after: z.string().optional().describe("Only people connected on or after this date (ISO 8601)"),
@@ -156,7 +158,7 @@ export const OPERATIONS: Operation[] = [
     name: "find_connections",
     title: "Search the team's LinkedIn network",
     description:
-      "Search everyone the team is connected to on LinkedIn: one entry per person with their headline, which teammates know them, when they connected, whether they're already a prospect (and in which campaigns) and any conversations. Filter by name, headline words (title or company), teammate, connection date, FoxAim status or shared connections. Use it to answer 'who do we know at Acme?' or to find warm leads; add them with add_prospects_to_campaign using their profile_url.",
+      "Search everyone the team is connected to on LinkedIn: one entry per person with their headline, location, industry, which teammates know them, when they connected, whether they're already a prospect (and in which campaigns) and any conversations. Filter by name, headline words (title or company), location, industry, teammate, connection date, FoxAim status or shared connections. Use it to answer 'who do we know at Acme?' or to find warm leads; add them with add_prospects_to_campaign using their profile_url.",
     method: "GET",
     path: "/network",
     scope: "prospects:read",

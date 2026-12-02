@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
-import { Briefcase, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, Network, Search, Star, UserPlus } from "lucide-react";
+import { Briefcase, ChevronDown, Factory, MapPin, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, Network, Search, Star, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,7 +21,7 @@ export function NetworkTable(p: {
   total: number;
   page: number;
   pageSize: number;
-  filters: { q: string; headline: string; teammate: string; connected: string; status: string; shared: string; sort: string };
+  filters: { q: string; headline: string; location: string; industry: string; teammate: string; connected: string; status: string; shared: string; sort: string };
   filtered: boolean;
   teammates: { id: string; name: string }[];
   primaryAccountId: string | null;
@@ -32,6 +32,8 @@ export function NetworkTable(p: {
   const params = useSearchParams();
   const [q, setQ] = useState(p.filters.q);
   const [headline, setHeadline] = useState(p.filters.headline);
+  const [location, setLocation] = useState(p.filters.location);
+  const [industry, setIndustry] = useState(p.filters.industry);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [opening, setOpening] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -85,7 +87,7 @@ export function NetworkTable(p: {
           Still importing connections for {p.importing.join(", ")}. About 500 connections per account are added each hour, so the list fills in over the next few hours.
         </p>
       )}
-      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); nav({ q: q.trim() || null, headline: headline.trim() || null, page: null }); }}>
+      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); nav({ q: q.trim() || null, headline: headline.trim() || null, location: location.trim() || null, industry: industry.trim() || null, page: null }); }}>
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or LinkedIn username" className="pl-8" />
@@ -93,6 +95,14 @@ export function NetworkTable(p: {
         <div className="relative min-w-56 flex-1">
           <Briefcase className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={headline} onChange={(e) => setHeadline(e.target.value)} placeholder="Title or company, e.g. VP Sales Stripe" className="pl-8" />
+        </div>
+        <div className="relative min-w-44 flex-1">
+          <MapPin className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Location" className="pl-8" />
+        </div>
+        <div className="relative min-w-44 flex-1">
+          <Factory className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={industry} onChange={(e) => setIndustry(e.target.value)} placeholder="Industry" className="pl-8" />
         </div>
         <Button type="submit" variant="secondary">Search</Button>
       </form>
@@ -102,7 +112,7 @@ export function NetworkTable(p: {
         <Filter value={p.filters.status} onChange={(v) => nav({ status: v, page: null })} all="Any FoxAim status" options={[["not_in_foxaim", "Not in FoxAim yet"], ["prospect", "Saved as prospect"], ["in_campaign", "In a campaign"], ["not_in_campaign", "Not in any campaign"], ["has_conversation", "Has a conversation"], ["no_conversation", "No conversation yet"]]} />
         <Filter value={p.filters.shared} onChange={(v) => nav({ shared: v, page: null })} all="Any number of teammates" options={[["2", "Known by 2+ teammates"]]} />
         <Filter value={p.filters.sort === "recent" ? "" : p.filters.sort} onChange={(v) => nav({ sort: v, page: null })} all="Newest connections" options={[["oldest", "Oldest connections"], ["name", "Name A to Z"], ["most_shared", "Most shared"]]} />
-        {p.filtered && <Button variant="ghost" size="sm" onClick={() => { setQ(""); setHeadline(""); router.push("/network"); }}>Clear filters</Button>}
+        {p.filtered && <Button variant="ghost" size="sm" onClick={() => { setQ(""); setHeadline(""); setLocation(""); setIndustry(""); router.push("/network"); }}>Clear filters</Button>}
       </div>
 
       {selected.size > 0 && p.canAct && (
@@ -145,6 +155,7 @@ export function NetworkTable(p: {
                         <div className="min-w-0">
                           <p className="truncate font-medium">{name}</p>
                           <p className="max-w-72 truncate text-xs text-muted-foreground">{r.headline ?? ""}</p>
+                          {(r.location || r.industry) && <p className="max-w-72 truncate text-[11px] text-muted-foreground/80">{[r.location, r.industry].filter(Boolean).join(" · ")}</p>}
                         </div>
                       </div>
                     </TableCell>

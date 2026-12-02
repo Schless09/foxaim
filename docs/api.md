@@ -220,7 +220,8 @@ Search everyone your team is connected to on LinkedIn. One entry per person,
 with the teammates who know them. Needs `prospects:read`.
 
 Query: `query` (name, headline or username), `headline` (words that must all
-appear in the headline, e.g. `VP Sales Stripe`), `linkedin_url`,
+appear in the headline, e.g. `VP Sales Stripe`), `location`, `industry`,
+`linkedin_url`,
 `teammate_account_id`, `connected_after` / `connected_before` (ISO dates),
 `status` (`not_in_foxaim`, `prospect`, `in_campaign`, `not_in_campaign`,
 `has_conversation`, `no_conversation`), `min_teammates` (2 = shared
@@ -232,6 +233,7 @@ connections), `sort` (`recent`, `oldest`, `name`, `most_shared`), `limit` (1 to
   "total": 1,
   "people": [{
     "provider_id": "ACoAAB…", "name": "Jane Doe", "headline": "VP Sales at Acme",
+    "location": "San Francisco Bay Area", "industry": "Software Development",
     "profile_url": "https://www.linkedin.com/in/jane-doe", "connected_at": "2024-03-02T…",
     "teammates": [{ "account_id": "…", "name": "Sarah" }],
     "prospect": { "id": "…", "campaigns": [{ "campaign_id": "…", "name": "Founders", "status": "in_progress" }] },
@@ -240,8 +242,9 @@ connections), `sort` (`recent`, `oldest`, `name`, `most_shared`), `limit` (1 to
 }
 ```
 
-Each LinkedIn account's connections are imported once when it is connected
-(about 500 an hour), and every new connection is added as it happens.
+Each LinkedIn account's connections are imported once when it is connected,
+spread out at random through the day (about 1,500 a day, within Unipile's
+recommended limits), and every new connection is added as it happens.
 
 ### `POST /prospects/tags`
 

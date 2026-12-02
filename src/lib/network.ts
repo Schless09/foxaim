@@ -20,6 +20,10 @@ export type NetworkQuery = {
   query?: string;
   /** Words that must appear in the headline, e.g. a job title or company ("VP Sales", "Stripe"). */
   headline?: string;
+  /** Words that must appear in the location, e.g. "San Francisco" or "Germany". */
+  location?: string;
+  /** Words that must appear in the industry, e.g. "Software". */
+  industry?: string;
   linkedin_url?: string;
   /** Only people this teammate's LinkedIn account is connected to. */
   teammate_account_id?: string;
@@ -39,6 +43,8 @@ export type NetworkPerson = {
   provider_id: string;
   name: string | null;
   headline: string | null;
+  location: string | null;
+  industry: string | null;
   profile_url: string | null;
   avatar_url: string | null;
   public_identifier: string | null;
@@ -55,6 +61,8 @@ type ViewRow = {
   first_name: string | null;
   last_name: string | null;
   headline: string | null;
+  location: string | null;
+  industry: string | null;
   profile_url: string | null;
   avatar_url: string | null;
   first_connected_at: string | null;
@@ -73,7 +81,7 @@ export async function findConnections(db: SupabaseClient, workspaceId: string, i
   const offset = Math.max(input.offset ?? 0, 0);
   let q = db
     .from("team_network")
-    .select("provider_id, public_identifier, display_name, first_name, last_name, headline, profile_url, avatar_url, first_connected_at, account_ids", { count: "exact" })
+    .select("provider_id, public_identifier, display_name, first_name, last_name, headline, location, industry, profile_url, avatar_url, first_connected_at, account_ids", { count: "exact" })
     .eq("workspace_id", workspaceId);
 
   if (input.linkedin_url) {
@@ -85,10 +93,11 @@ export async function findConnections(db: SupabaseClient, workspaceId: string, i
     const term = safeSearch(input.query);
     if (term) q = q.or(["display_name", "first_name", "last_name", "headline", "public_identifier"].map((c) => `${c}.ilike.*${term}*`).join(","));
   }
-  if (input.headline) {
-    // Every word must appear, in any order: "vp sales stripe".
-    for (const word of safeSearch(input.headline).split(/\s+/).filter(Boolean).slice(0, 6)) q = q.ilike("headline", `%${word}%`);
-  }
+  // Every word must appear, in any order: "vp sales stripe".
+  const words = (v: string | undefined) => (v ? safeSearch(v).split(/\s+/).filter(Boolean).slice(0, 6) : []);
+  for (const w of words(input.headline)) q = q.ilike("headline", `%${w}%`);
+  for (const w of words(input.location)) q = q.ilike("location", `%${w}%`);
+  for (const w of words(input.industry)) q = q.ilike("industry", `%${w}%`);
   if (input.teammate_account_id) q = q.contains("account_ids", [input.teammate_account_id]);
   const date = (v: string | undefined, label: string) => {
     if (!v) return null;
@@ -159,6 +168,8 @@ export async function findConnections(db: SupabaseClient, workspaceId: string, i
         provider_id: r.provider_id,
         name: r.display_name ?? ([r.first_name, r.last_name].filter(Boolean).join(" ") || null),
         headline: r.headline,
+        location: r.location,
+        industry: r.industry,
         profile_url: r.profile_url ?? (r.public_identifier ? `https://www.linkedin.com/in/${r.public_identifier}` : null),
         avatar_url: r.avatar_url,
         public_identifier: r.public_identifier,

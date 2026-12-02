@@ -7,7 +7,7 @@ const listRelations = vi.fn();
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations }) }));
 
-const { backfillRelations, normalizePublicIdentifier, relationRow } = await import("@/lib/sync/connections");
+const { backfillPagesThisRun, backfillRelations, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN } = await import("@/lib/sync/connections");
 const { findTeamConnections, pickConnectedSender, summarizeTeamConnections, describeTeammates } = await import("@/lib/campaigns/team-connections");
 const { warmSteps, warmCampaignName, DEFAULT_WARM_MESSAGE } = await import("@/lib/campaigns/warm-split");
 
@@ -32,7 +32,7 @@ describe("full connection import", () => {
     expect(db.tables.linkedin_relations.map((r) => r.public_identifier)).toEqual(["ann-b", "bobé", "carl"]);
 
     listRelations.mockResolvedValueOnce({ data: [rel("A4", "dee")], next_cursor: null });
-    const second = await backfillRelations(account({ relations_backfill_cursor: "c2" }));
+    const second = await backfillRelations(account({ relations_backfill_cursor: "c2" }), { maxPages: 5 });
     expect(listRelations).toHaveBeenLastCalledWith("u1", { cursor: "c2", limit: 50 });
     expect(second).toEqual({ done: true, added: 1 });
     expect(db.tables.linkedin_accounts[0]).toMatchObject({ relations_backfill_cursor: null, relations_backfilled_at: expect.any(String) });
@@ -40,7 +40,7 @@ describe("full connection import", () => {
 
   it("leaves connections made since the last incremental sync to it, so they're announced as new", async () => {
     listRelations.mockResolvedValueOnce({ data: [rel("NEW", "fresh", "2026-12-01T10:00:00Z"), rel("OLD", "old")], next_cursor: null });
-    await backfillRelations(account());
+    await backfillRelations(account(), { maxPages: 5 });
     expect(db.tables.linkedin_relations.map((r) => r.provider_id)).toEqual(["OLD"]);
   });
 
@@ -54,19 +54,29 @@ describe("full connection import", () => {
     db.tables.linkedin_relations.push({ account_id: "acc1", workspace_id: WS, provider_id: "A1", public_identifier: "ann" });
     listRelations.mockResolvedValueOnce({
       data: [
-        { created_at: "2024-05-01T00:00:00Z", user: { id: "A1", public_identifier: "Ann", first_name: "Ann", last_name: "Lee", headline: "VP Sales at Acme", public_picture_url: "https://img/ann" } },
+        { created_at: "2024-05-01T00:00:00Z", user: { id: "A1", public_identifier: "Ann", first_name: "Ann", last_name: "Lee", description: "VP Sales at Acme", public_picture_url: "https://img/ann", specifics: { location: "Berlin, Germany", industry: "Software Development" } } },
         { user: { id: "B2", public_identifier: "bob", display_name: "Bob Ray" } },
       ],
       next_cursor: null,
     });
-    await backfillRelations(account());
+    await backfillRelations(account(), { maxPages: 5 });
     expect(db.tables.linkedin_relations).toHaveLength(2);
     expect(db.tables.linkedin_relations[0]).toMatchObject({
       provider_id: "A1", first_name: "Ann", last_name: "Lee", display_name: "Ann Lee", headline: "VP Sales at Acme",
       avatar_url: "https://img/ann", profile_url: "https://www.linkedin.com/in/Ann", connected_at: "2024-05-01T00:00:00Z",
+      location: "Berlin, Germany", industry: "Software Development",
     });
     expect(db.tables.linkedin_relations[1]).toMatchObject({ provider_id: "B2", display_name: "Bob Ray" });
     expect(db.tables.linkedin_relations[1].connected_at).toBeUndefined();
+  });
+
+  it("paces the import within Unipile's 100 calls per account per day", () => {
+    expect(backfillPagesThisRun(() => 0.99)).toBe(0); // skips some runs at random
+    expect(backfillPagesThisRun(() => 0)).toBe(1);
+    const seq = [0.1, 0.99];
+    expect(backfillPagesThisRun(() => seq.shift()!)).toBe(BACKFILL_MAX_PAGES_PER_RUN);
+    // Worst case: every hourly run reads the maximum, plus the incremental sync (2 pages, up to ~8 times a day).
+    expect(24 * BACKFILL_MAX_PAGES_PER_RUN + 16).toBeLessThan(100);
   });
 
   it("never blanks out saved details with a sparse payload", () => {
