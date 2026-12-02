@@ -275,6 +275,7 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
     await admin.from("linkedin_accounts").update({ last_success_at: now }).eq("id", ctx.account.id);
   }
   await log(ctx, ctx.testMode ? "simulated" : "success", { ...r });
+  await admin.from("ai_drafts").update({ status: "sent" }).eq("job_id", ctx.job.id).eq("status", "approved");
   if (ctx.job.action === "email") await recordEmailTimeline(ctx, r, now);
 
   const isMessage = ["message", "inmail", "manual_message"].includes(ctx.job.action);

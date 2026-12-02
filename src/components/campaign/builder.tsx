@@ -44,6 +44,7 @@ type Props = {
   customFields: string[];
   sample: SampleProspect[];
   aiMode: "gemini" | "claude" | "mock" | "off";
+  draftMode: "openai" | "mock" | "off";
 };
 
 const toLocalInput = (iso: string | null) => (iso ? new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
@@ -58,6 +59,7 @@ export function CampaignBuilder(p: Props) {
   const [details, setDetails] = useState({
     name: p.campaign.name,
     description: p.campaign.description ?? "",
+    ai_brief: p.campaign.ai_brief ?? "",
     start_at: toLocalInput(p.campaign.start_at),
     end_at: toLocalInput(p.campaign.end_at),
     timezone: p.campaign.timezone,
@@ -70,7 +72,7 @@ export function CampaignBuilder(p: Props) {
   });
   const [senders, setSenders] = useState<string[]>(p.senderIds);
   const [emailAccountId, setEmailAccountId] = useState<string | null>(p.campaign.email_account_id ?? null);
-  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s) })));
+  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s), ai_mode: s.ai_mode ?? null })));
   const [triggers, setTriggers] = useState<CampaignTriggers>(triggersOf(p.campaign));
   const stepsFor = (t: StepTrack) => stepsForTrack(steps, t);
   const setStepsFor = (t: StepTrack, list: StepInput[]) => setSteps(STEP_TRACKS.flatMap((x) => (x === t ? list.map((s) => ({ ...s, track: t })) : stepsForTrack(steps, x))));
@@ -79,7 +81,7 @@ export function CampaignBuilder(p: Props) {
 
   const selectedAccounts = p.accounts.filter((a) => senders.includes(a.id));
   const anyInmail = selectedAccounts.some((a) => a.can_send_inmail);
-  const issues = validateCampaign(steps, triggers, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId) });
+  const issues = validateCampaign(steps, triggers, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId), aiDrafting: p.draftMode !== "off" });
   const hasEmailStep = steps.some((s) => s.action === "email" && (trackOf(s) === "main" || isTrackActive(triggers, trackOf(s))));
   const mailbox = p.emailAccounts.find((m) => m.id === emailAccountId) ?? null;
   const live = p.campaign.status !== "draft";
@@ -135,7 +137,7 @@ export function CampaignBuilder(p: Props) {
       return { dailyActionCeiling: s?.daily_action_limit ?? 0, dailyInviteCeiling: s?.daily_invite_limit ?? 0 };
     }),
   });
-  const usedVars = [...new Set(steps.flatMap((s) => extractVariables(`${s.body} ${s.subject ?? ""}`)))];
+  const usedVars = [...new Set(steps.filter((s) => !s.ai_mode).flatMap((s) => extractVariables(`${s.body} ${s.subject ?? ""}`)))];
   const missingStats = usedVars
     .map((v) => ({ v, missing: p.sample.filter((s) => missingVariablesFor(`{{${v}}}`, s).length > 0).length }))
     .filter((x) => x.missing > 0);
@@ -187,6 +189,9 @@ export function CampaignBuilder(p: Props) {
           <div className="grid gap-5">
             <Field label="Campaign name"><Input value={details.name} onChange={(e) => setDetails({ ...details, name: e.target.value })} /></Field>
             <Field label="Description"><Textarea rows={2} value={details.description} onChange={(e) => setDetails({ ...details, description: e.target.value })} placeholder="Who you're targeting and why" /></Field>
+            <Field label="Brief for AI-written messages (optional)" hint="What the AI should know for this campaign on top of your workspace AI knowledge (Settings): the angle, the audience's pain points, the offer, the call to action.">
+              <Textarea rows={3} maxLength={5000} value={details.ai_brief} onChange={(e) => setDetails({ ...details, ai_brief: e.target.value })} placeholder="e.g. Heads of Talent at Series B SaaS companies. Angle: they're hiring fast and interviewers are swamped. Offer: a free audit of their interview loop. CTA: 15 minute call." />
+            </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Start" hint="Leave empty to start as soon as you launch."><Input type="datetime-local" value={details.start_at} onChange={(e) => setDetails({ ...details, start_at: e.target.value })} /></Field>
               <Field label="End (optional)"><Input type="datetime-local" value={details.end_at} onChange={(e) => setDetails({ ...details, end_at: e.target.value })} /></Field>
@@ -396,7 +401,7 @@ export function CampaignBuilder(p: Props) {
                 {mainSteps.map((s, i) => (
                   <li key={i} className="flex gap-3 px-4 py-2.5 text-sm">
                     <span className="w-5 text-muted-foreground tabular-nums">{i + 1}.</span>
-                    <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}</span>
+                    <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}{s.ai_mode ? " (AI)" : ""}</span>
                     <span className="flex-1 truncate text-muted-foreground">{i > 0 ? `after ${Math.round(s.delay_minutes / 60)}h · ` : ""}{s.action === "email" && s.subject ? `${s.subject} · ` : ""}{s.body.replace(/\s+/g, " ").slice(0, 90) || "(no note)"}</span>
                   </li>
                 ))}
@@ -409,7 +414,7 @@ export function CampaignBuilder(p: Props) {
                   {stepsFor(t).map((s, i) => (
                     <li key={i} className="flex gap-3 px-4 py-2.5 text-sm">
                       <span className="w-5 text-muted-foreground tabular-nums">{i + 1}.</span>
-                      <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}</span>
+                      <span className="w-40 shrink-0 font-medium">{STEP_LABEL[s.action]}{s.ai_mode ? " (AI)" : ""}</span>
                       <span className="flex-1 truncate text-muted-foreground">{`after ${Math.round(s.delay_minutes / 60)}h · `}{s.action === "email" && s.subject ? `${s.subject} · ` : ""}{s.body.replace(/\s+/g, " ").slice(0, 90)}</span>
                     </li>
                   ))}

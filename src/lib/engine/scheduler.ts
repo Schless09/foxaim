@@ -12,6 +12,9 @@ import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/d
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
 import { applyInviteTimeouts } from "@/lib/campaigns/transitions";
+import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
+
+const AI_ACTIONS: readonly string[] = ["message", "inmail", "email"];
 import { normalizeEmail } from "@/lib/email/address";
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
@@ -23,6 +26,7 @@ export async function scheduleCampaigns(now = new Date()) {
   const admin = createAdminClient();
   const { data: campaigns } = await admin.from("campaigns").select("*").eq("status", "active").is("deleted_at", null);
   const stats = { campaigns: 0, jobs: 0, completed: 0 };
+  const budget: TickBudget = { drafts: MAX_DRAFTS_PER_TICK };
   for (const c of (campaigns ?? []) as Campaign[]) {
     try {
       if (c.end_at && Date.parse(c.end_at) <= now.getTime()) {
@@ -32,7 +36,7 @@ export async function scheduleCampaigns(now = new Date()) {
       }
       if (c.start_at && Date.parse(c.start_at) > now.getTime()) continue;
       stats.campaigns++;
-      stats.jobs += await scheduleCampaign(c, now);
+      stats.jobs += await scheduleCampaign(c, now, budget);
       if (await maybeComplete(c)) stats.completed++;
     } catch (e) {
       logger.error("scheduler.campaign_failed", { campaign: c.id, error: (e as Error).message });
@@ -93,7 +97,10 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   return assignment.size;
 }
 
-async function scheduleCampaign(c: Campaign, now: Date): Promise<number> {
+/** Shared across campaigns in one tick: AI drafting calls a model, so it's capped. */
+type TickBudget = { drafts: number };
+
+async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Promise<number> {
   const admin = createAdminClient();
   await assignUnassigned(c);
   // Invitations not accepted in time: end the sequence or start the "not accepted" steps.
@@ -119,13 +126,13 @@ async function scheduleCampaign(c: Campaign, now: Date): Promise<number> {
       .order("next_action_at")
       .limit(MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK);
     for (const cp of (due ?? []) as CampaignProspect[]) {
-      if (await scheduleProspect(c, steps, cp)) created++;
+      if (await scheduleProspect(c, steps, cp, budget)) created++;
     }
   }
   return created;
 }
 
-async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: CampaignProspect): Promise<boolean> {
+async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: CampaignProspect, budget: TickBudget): Promise<boolean> {
   const admin = createAdminClient();
   const track = trackOf(cp);
   const step = stepsForTrack(steps, track)[cp.current_step];
@@ -165,6 +172,15 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Do not contact", next_action_at: null }).eq("id", cp.id);
     return false;
   }
+  // AI-written step: the model drafts it (sent directly in auto mode, else reviewed first).
+  if (step.ai_mode && AI_ACTIONS.includes(step.action)) {
+    if (budget.drafts <= 0) return false; // stays due: next tick
+    budget.drafts--;
+    const out = await draftForStep(c, step, cp, prospect as Prospect, idempotencyKey);
+    if (out === "drafted") await notifyDraftsWaiting(c.workspace_id);
+    return out === "sent";
+  }
+
   const { data: customRows } = await admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", cp.prospect_id);
   const custom = Object.fromEntries((customRows ?? []).map((r) => [r.key as string, (r.value as string) ?? ""]));
   const rendered = renderStep({ step, campaign: c, campaignProspectId: cp.id, vars: prospectVariables(prospect as Prospect, custom) });

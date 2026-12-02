@@ -13,6 +13,7 @@ import type { Campaign, CampaignStep } from "@/lib/db/types";
 import { decideAccept, decideTimeout, stepsForTrack, triggersOf, type ReplyChannel, type StepTrack } from "./triggers";
 import { branchStart, INTENT_LABEL, resolveReplyAction, snoozeUntil, type ReplyRoutes } from "./intents";
 import type { ReplyClassification } from "@/lib/ai/reply-classifier";
+import { supersede } from "./drafts";
 
 type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string };
 const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at";
@@ -28,6 +29,8 @@ async function trackSteps(campaignId: string, track: StepTrack) {
 }
 
 async function cancelScheduled(cpId: string, reason: string) {
+  // Drafts written for the steps being left behind no longer apply.
+  await supersede({ campaignProspectId: cpId, source: "step" });
   await createAdminClient()
     .from("sending_jobs")
     .update({ status: "cancelled", last_error: reason, completed_at: new Date().toISOString() })

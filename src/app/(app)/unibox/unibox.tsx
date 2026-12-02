@@ -4,6 +4,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
 import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
+import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
+import { draftReplyNow } from "@/app/(app)/drafts/actions";
 import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -204,6 +206,8 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
   const [text, setText] = useState("");
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
   const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState<DraftView | null>(null);
+  const [drafting, setDrafting] = useState(false);
   const [, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -218,6 +222,12 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     setItems(timeline);
   }, [supabase, c.id]);
+
+  const loadDraft = useCallback(async () => {
+    const { data } = await supabase.from("ai_drafts").select("*").eq("conversation_id", c.id).eq("source", "reply").eq("status", "pending").order("created_at", { ascending: false }).limit(1);
+    const r = data?.[0];
+    setDraft(r ? { id: r.id, source: "reply", channel: "linkedin", action: r.action, subject: null, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model, created_at: r.created_at, error: r.error, prospectName: c.attendee_name ?? "Prospect", conversationId: c.id } : null);
+  }, [supabase, c.id, c.attendee_name]);
 
   const loadInfo = useCallback(async () => {
     let prospect: ContactInfo["prospect"] = null;
@@ -245,15 +255,17 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
     void loadInfo();
+    void loadDraft();
     if (c.unread_count > 0) void markRead({ conversationId: c.id });
     const ch = supabase
       .channel(`thread-${c.id}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${c.id}` }, () => void load())
+      .on("postgres_changes", { event: "*", schema: "public", table: "ai_drafts", filter: `conversation_id=eq.${c.id}` }, () => void loadDraft())
       .subscribe();
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [supabase, c.id, c.unread_count, load, loadInfo]);
+  }, [supabase, c.id, c.unread_count, load, loadInfo, loadDraft]);
 
   useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [items]);
 
@@ -340,6 +352,11 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
             <Button variant="ghost" size="xs" onClick={() => start(async () => { await dismissNewConnection({ conversationId: c.id }); router.refresh(); })}><X /> Dismiss</Button>
           </div>
         )}
+        {canReply && accountOk && draft && (
+          <div className="border-t bg-brand/[0.03] p-3">
+            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
+          </div>
+        )}
         <footer className="border-t p-3">
           {!canReply ? (
             <p className="text-center text-xs text-muted-foreground">You have read-only access to this workspace.</p>
@@ -357,7 +374,18 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
               />
               <div className="flex items-center justify-between px-3 pb-2">
                 <span className="text-[11px] text-muted-foreground">⌘/Ctrl + Enter to send · counts toward the account&apos;s daily message limit</span>
-                <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                <div className="flex items-center gap-1.5">
+                  {c.prospect_id && !draft && (
+                    <Button variant="ghost" size="sm" disabled={drafting} onClick={async () => {
+                      setDrafting(true);
+                      const r = await draftReplyNow({ conversationId: c.id });
+                      setDrafting(false);
+                      if (!r.ok) return void toast.error(r.error);
+                      void loadDraft();
+                    }}>{drafting ? <Loader2 className="animate-spin" /> : <Sparkles />} Draft with AI</Button>
+                  )}
+                  <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                </div>
               </div>
             </div>
           )}

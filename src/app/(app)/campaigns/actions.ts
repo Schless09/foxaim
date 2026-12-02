@@ -47,6 +47,7 @@ export const saveCampaignDetails = action(
       id: z.string().uuid(),
       name: z.string().trim().min(1).max(120),
       description: z.string().max(1000).nullable().optional(),
+      ai_brief: z.string().max(5000).optional(),
       start_at: z.string().datetime({ offset: true }).nullable(),
       end_at: z.string().datetime({ offset: true }).nullable(),
       timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
@@ -156,6 +157,7 @@ const stepSchema = z.object({
   subject: z.string().max(200).nullable().optional(),
   template_id: z.string().uuid().nullable().optional(),
   track: z.enum(STEP_TRACKS).default("main"),
+  ai_mode: z.enum(["review", "auto"]).nullable().optional(),
 });
 
 const triggersSchema = z.object({
@@ -196,7 +198,7 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   // positions are a deferrable unique constraint; shift existing out of the way first
   for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
   for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track };
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : null };
     if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
     else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
   }

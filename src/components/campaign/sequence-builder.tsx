@@ -1,12 +1,14 @@
 "use client";
-import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Mail, MessageSquare, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Mail, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SpintaxEditor } from "@/components/spintax-editor";
 import { Field } from "@/components/forms";
-import { EMAIL_SUBJECT_MAX, STEP_LABEL, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { AI_WRITABLE, EMAIL_SUBJECT_MAX, STEP_LABEL, type AiMode, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { waitsForConnection, type StepTrack } from "@/lib/campaigns/triggers";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
@@ -95,8 +97,9 @@ export function SequenceBuilder({
               <div className="flex items-center gap-2 border-b px-4 py-2.5">
                 <Icon className="size-4 text-brand" />
                 <span className="text-sm font-medium">{STEP_LABEL[s.action]}</span>
+                {s.ai_mode && <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand"><Sparkles className="size-3" /> AI</span>}
                 <div className="ml-auto flex items-center gap-0.5">
-                  {s.action !== "profile_visit" && templates.length > 0 && (
+                  {s.action !== "profile_visit" && !s.ai_mode && templates.length > 0 && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild><Button variant="ghost" size="xs"><FileText /> Insert template</Button></DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
@@ -125,12 +128,39 @@ export function SequenceBuilder({
               <div className="space-y-3 p-4">
                 <p className="text-xs text-muted-foreground">{HELP[s.action]}</p>
                 {s.action === "email" && <p className="text-xs">From: <span className="font-medium">{emailSender ?? "choose a mailbox in the Senders step"}</span> · To: the prospect&apos;s email address</p>}
-                {(s.action === "inmail" || s.action === "email") && (
+                {AI_WRITABLE.includes(s.action) && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground">Written by</span>
+                    <Select value={s.ai_mode ?? "template"} onValueChange={(v) => update(i, { ai_mode: v === "template" ? null : (v as AiMode) })}>
+                      <SelectTrigger size="sm" className="w-64"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="template">You (template with variables)</SelectItem>
+                        <SelectItem value="review">AI, you review before it&apos;s sent</SelectItem>
+                        <SelectItem value="auto">AI, sent automatically</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {s.ai_mode ? (
+                  <div className="space-y-1.5">
+                    <Textarea
+                      value={s.body}
+                      onChange={(e) => update(i, { body: e.target.value, template_id: null })}
+                      rows={4}
+                      maxLength={4000}
+                      aria-label="Instructions for the AI"
+                      placeholder="What should this message do? e.g. Thank them for connecting, say we help recruiting teams book more interviews, and ask if a 15 minute call next week works. Our calendar: https://cal.example.com/alex"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      The AI writes a message for each prospect from these instructions, their profile, the campaign and the conversation so far. It only uses facts you give it, never uses em dashes, and anything it&apos;s unsure about waits on the Drafts page{s.ai_mode === "auto" ? " even in automatic mode" : ""}.
+                    </p>
+                  </div>
+                ) : (s.action === "inmail" || s.action === "email") && (
                   <Field label="Subject" hint={s.action === "email" ? "Supports {{variables}} and spintax." : undefined}>
                     <Input value={s.subject ?? ""} maxLength={s.action === "email" ? EMAIL_SUBJECT_MAX : undefined} onChange={(e) => update(i, { subject: e.target.value })} placeholder={s.action === "email" ? "Great to connect, {{first_name}}" : undefined} />
                   </Field>
                 )}
-                {s.action !== "profile_visit" && (
+                {s.action !== "profile_visit" && !s.ai_mode && (
                   <SpintaxEditor
                     value={s.body}
                     onChange={(body) => update(i, { body, template_id: null })}

@@ -29,6 +29,12 @@ const schema = z.object({
   FOXAIM_REPLY_CLASSIFIER: z.enum(["gemini", "claude", "mock", "off"]).optional(),
   /** Model(s) for the primary classifier; for Gemini, a comma-separated list tried in order. */
   FOXAIM_CLASSIFIER_MODEL: z.string().optional(),
+  /** OpenAI API key: writes AI-drafted messages. */
+  OPENAI_API_KEY: z.string().optional(),
+  /** Drafter: "openai", "mock" (fixed text, dev only) or "off". Default: openai with a key, mock in Unipile mock mode, else off. */
+  FOXAIM_DRAFTER: z.enum(["openai", "mock", "off"]).optional(),
+  /** Model that writes drafts (default gpt-6.1-terra). */
+  FOXAIM_DRAFT_MODEL: z.string().optional(),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
 });

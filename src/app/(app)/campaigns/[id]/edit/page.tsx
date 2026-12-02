@@ -3,6 +3,7 @@ import { requirePageContext } from "@/lib/auth/context";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
 import { CampaignBuilder } from "@/components/campaign/builder";
 import { classifierMode } from "@/lib/ai/reply-classifier";
+import { drafterMode } from "@/lib/ai/drafter";
 
 export const metadata = { title: "Edit campaign" };
 
@@ -42,6 +43,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
       accounts={(accounts ?? []) as LinkedInAccount[]}
       emailAccounts={(emailAccounts ?? []) as EmailAccount[]}
       aiMode={classifierMode()}
+      draftMode={drafterMode()}
       settings={(settings ?? []) as AccountSettings[]}
       templates={(templates ?? []) as Template[]}
       tags={(tags ?? []) as { id: string; name: string }[]}

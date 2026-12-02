@@ -4,7 +4,10 @@ import type { StepAction } from "@/lib/db/types";
 import { isTrackActive } from "./intents";
 import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
 
-export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack };
+export type AiMode = "review" | "auto";
+export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null };
+/** Step types the AI can write. */
+export const AI_WRITABLE: readonly StepAction[] = ["message", "inmail", "email"];
 export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string; track?: StepTrack };
 
 export const STEP_LABEL: Record<StepAction, string> = {
@@ -17,7 +20,7 @@ export const STEP_LABEL: Record<StepAction, string> = {
 
 export const EMAIL_SUBJECT_MAX = 200;
 
-type ValidateOpts = { anySenderCanInmail?: boolean; hasEmailAccount?: boolean; track?: StepTrack; acceptBranch?: boolean };
+type ValidateOpts = { anySenderCanInmail?: boolean; hasEmailAccount?: boolean; track?: StepTrack; acceptBranch?: boolean; aiDrafting?: boolean };
 
 /** Validates ONE track's steps. `track` adapts connection-related checks to what's known about the prospect there. */
 export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): SequenceIssue[] {
@@ -30,6 +33,16 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
 
   steps.forEach((s, i) => {
     const n = i + 1;
+    if (s.ai_mode) {
+      // The body holds instructions for the AI, not message text: no spintax/variable/subject checks.
+      if (!AI_WRITABLE.includes(s.action)) issues.push({ step: n, level: "error", message: "Only messages, InMails and emails can be written by AI." });
+      if (!s.body.trim()) issues.push({ step: n, level: "error", message: "Tell the AI what this message should do." });
+      if (opts.aiDrafting === false) issues.push({ step: n, level: "warning", message: "AI drafting isn't configured on this deployment (OPENAI_API_KEY): prospects will pause at this step." });
+      if (s.action === "email" && opts.hasEmailAccount === false) issues.push({ step: n, level: "error", message: "Choose an email account to send from (Senders step)." });
+      if (s.action === "inmail" && !opts.anySenderCanInmail) issues.push({ step: n, level: "warning", message: "None of the selected senders reported InMail credits; this step will be skipped for prospects if InMail is unavailable." });
+      if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
+      return;
+    }
     const v = validateSpintax(s.body ?? "");
     if (!v.valid) issues.push({ step: n, level: "error", message: v.errors[0].message });
     if ((s.action === "message" || s.action === "inmail") && !s.body.trim()) issues.push({ step: n, level: "error", message: "Message is empty." });

@@ -45,3 +45,15 @@ export const updateProfile = action(z.object({ full_name: z.string().trim().min(
   revalidatePath("/", "layout");
   return { ok: true };
 });
+
+/** The workspace's AI knowledge: what every AI draft may draw on. Managers edit it (it changes what's sent). */
+export const updateAiKnowledge = action(z.object({ ai_knowledge: z.string().max(20000, "Keep it under 20,000 characters") }), async ({ ai_knowledge }) => {
+  const { workspace, user } = await requireWorkspace("manager");
+  await createAdminClient()
+    .from("workspace_settings")
+    .update({ ai_knowledge: ai_knowledge.trim(), ai_knowledge_updated_at: new Date().toISOString(), ai_knowledge_updated_by: user.id })
+    .eq("workspace_id", workspace.id);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "workspace.ai_knowledge_updated", metadata: { length: ai_knowledge.trim().length } });
+  revalidatePath("/settings");
+  return { ok: true };
+});

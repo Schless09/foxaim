@@ -9,6 +9,7 @@ import { executeJob } from "@/lib/engine/executor";
 import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
+import { supersede } from "@/lib/campaigns/drafts";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -40,6 +41,8 @@ export const sendReply = action(z.object({ conversationId: z.string().uuid(), te
     if (error.code === "23505") return { outcome: "duplicate" as const };
     throw new UserFacingError("Could not queue the message");
   }
+  // A person answered by hand: any pending AI suggestion for this conversation is stale.
+  await supersede({ conversationId: conv.id as string, source: "reply" });
   const r = await executeJob(job.id as string);
   if (r.outcome === "succeeded" || r.outcome === "simulated") return { outcome: r.outcome };
   if (r.outcome === "unknown") return { outcome: "unknown" as const, message: "Delivery couldn't be confirmed. We'll verify with LinkedIn before any retry." };

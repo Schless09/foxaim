@@ -223,6 +223,34 @@ Configuration: `GEMINI_API_KEY` (default provider) and/or `ANTHROPIC_API_KEY` en
 model (a comma-separated list for Gemini). Without a key it's off, except in `UNIPILE_MODE=mock`, where a keyword
 stand-in (model `mock`) labels replies for local development.
 
+### AI-drafted messages
+
+OpenAI (`lib/ai/drafter.ts`, default model `gpt-6.1-terra`, low reasoning effort, structured output) writes messages
+in two places:
+
+- **Campaign steps.** Any message, InMail or email step can be **Written by AI**. Its text becomes instructions
+  ("thank them, mention X, offer a call"). Choose *you review before it's sent* (a draft waits on the Drafts page) or
+  *sent automatically*. Even in automatic mode a draft waits for a person when the AI flags it (missing facts,
+  pricing, negative tone) or when code finds a problem (a placeholder left in, an email without a subject).
+- **Replies.** When a LinkedIn reply is classified *interested* or *question*, a suggested answer appears above the
+  Unibox composer and on the Drafts page (unless the campaign already started its own follow-up steps). "Draft with
+  AI" in the composer writes one on demand.
+
+What the AI knows, per draft: the step instructions, the workspace's **AI knowledge** (Settings: company, offer,
+booking link, pricing policy, FAQs, tone, never-do list), the campaign's **AI brief** (builder, Details step), the
+prospect's profile, the last 20 messages across LinkedIn and email, and the latest reply's label. It is told to use only
+those facts; the prospect's messages are passed as data, not instructions.
+
+House rules enforced in code as well as in the prompt: **no em dashes or en dashes** (replaced deterministically),
+no placeholders, a subject on every email. Approving a draft creates an ordinary sending job (step drafts go out with the
+next engine tick, reply drafts immediately), so limits, working hours, the emergency stop, do-not-contact and the audit
+log all apply. Discarding a step draft skips that step for the prospect. When the prospect replies or changes path,
+pending drafts for them are superseded. Edits are kept next to the original AI text (`ai_drafts.ai_body`) for audit.
+
+Configuration: `OPENAI_API_KEY` (`FOXAIM_DRAFTER=openai|mock|off`, `FOXAIM_DRAFT_MODEL`). Without a key, AI steps pause
+their prospects with a clear reason; in `UNIPILE_MODE=mock` a fixed placeholder text stands in for local development.
+At most 10 drafts are generated per engine tick.
+
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn
