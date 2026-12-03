@@ -1,6 +1,6 @@
 # FoxAim public API (v1)
 
-Base URL: `https://foxaim.vercel.app/api/v1`
+Base URL: `https://gtm.recruitcha.com/api/v1`
 
 Use it to read campaigns and add LinkedIn prospects to them from scripts,
 automation tools, or AI clients (Claude, Cursor, Codex).
@@ -33,7 +33,7 @@ Rate limit: 120 requests per minute per key. Over the limit you get `429` with a
 ## OpenAPI
 
 A machine-readable OpenAPI 3.1 spec is published at
-`https://foxaim.vercel.app/api/v1/openapi.json` (no key needed). Import it into
+`https://gtm.recruitcha.com/api/v1/openapi.json` (no key needed). Import it into
 Postman, Zapier, Make or an SDK generator. It is generated from the same
 definitions as the API and the MCP tools, so it is always current.
 
@@ -215,7 +215,7 @@ Filters combine.
 
 ```bash
 curl -H "Authorization: Bearer $FOXAIM_API_KEY" \
-  "https://foxaim.vercel.app/api/v1/prospects?linkedin_url=linkedin.com/in/jane-doe"
+  "https://gtm.recruitcha.com/api/v1/prospects?linkedin_url=linkedin.com/in/jane-doe"
 ```
 
 ```json

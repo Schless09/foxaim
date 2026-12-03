@@ -3,7 +3,7 @@
 Connect Claude, Cursor, Codex and other MCP clients to FoxAim so they can look
 up campaigns and add LinkedIn prospects for you.
 
-- Endpoint: `https://foxaim.vercel.app/mcp` (Streamable HTTP)
+- Endpoint: `https://gtm.recruitcha.com/mcp` (Streamable HTTP)
 - Auth, either:
   - **OAuth ("Connect")**: add the URL as a connector and sign in to FoxAim when
     the client asks. No key to copy. Works in claude.ai, Claude Desktop, Claude
@@ -34,7 +34,7 @@ campaigns are never launched or resumed by the assistant.
 
 ### claude.ai and Claude Desktop
 
-Settings → Connectors → Add custom connector, enter `https://foxaim.vercel.app/mcp`,
+Settings → Connectors → Add custom connector, enter `https://gtm.recruitcha.com/mcp`,
 then click Connect. FoxAim asks you to sign in, choose a workspace and allow
 access. You need the manager role in that workspace.
 
@@ -43,10 +43,10 @@ access. You need the manager role in that workspace.
 Add the server with just its URL. The client opens your browser to connect:
 
 ```bash
-claude mcp add --transport http foxaim https://foxaim.vercel.app/mcp
+claude mcp add --transport http foxaim https://gtm.recruitcha.com/mcp
 ```
 
-Cursor: `{ "mcpServers": { "foxaim": { "url": "https://foxaim.vercel.app/mcp" } } }`
+Cursor: `{ "mcpServers": { "foxaim": { "url": "https://gtm.recruitcha.com/mcp" } } }`
 
 Connected apps appear in Settings → API keys, where you can disconnect them.
 
@@ -73,7 +73,7 @@ your key in the `FOXAIM_API_KEY` environment variable where the client allows it
 ### Claude Code
 
 ```bash
-claude mcp add --transport http foxaim https://foxaim.vercel.app/mcp --header "Authorization: Bearer $FOXAIM_API_KEY"
+claude mcp add --transport http foxaim https://gtm.recruitcha.com/mcp --header "Authorization: Bearer $FOXAIM_API_KEY"
 ```
 
 ### Cursor
@@ -84,7 +84,7 @@ claude mcp add --transport http foxaim https://foxaim.vercel.app/mcp --header "A
 {
   "mcpServers": {
     "foxaim": {
-      "url": "https://foxaim.vercel.app/mcp",
+      "url": "https://gtm.recruitcha.com/mcp",
       "headers": { "Authorization": "Bearer ${env:FOXAIM_API_KEY}" }
     }
   }
@@ -97,7 +97,7 @@ claude mcp add --transport http foxaim https://foxaim.vercel.app/mcp --header "A
 
 ```toml
 [mcp_servers.foxaim]
-url = "https://foxaim.vercel.app/mcp"
+url = "https://gtm.recruitcha.com/mcp"
 bearer_token_env_var = "FOXAIM_API_KEY"
 ```
 
@@ -110,7 +110,7 @@ Bridge through `mcp-remote`, which runs locally and adds the header:
   "mcpServers": {
     "foxaim": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://foxaim.vercel.app/mcp", "--header", "Authorization: Bearer ${FOXAIM_API_KEY}"],
+      "args": ["-y", "mcp-remote", "https://gtm.recruitcha.com/mcp", "--header", "Authorization: Bearer ${FOXAIM_API_KEY}"],
       "env": { "FOXAIM_API_KEY": "fxa_..." }
     }
   }
