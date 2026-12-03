@@ -8,6 +8,8 @@ import { ConnectAccountButton } from "./connect-button";
 import { AccountCard, type AccountView } from "./account-card";
 import { CallbackToast } from "./callback-toast";
 import { ConnectEmailButton, EmailAccountCard, type EmailAccountView } from "./email-accounts";
+import { ShareConnectLinkButton, ShareLinkList, type ShareLinkView } from "./share-links";
+import { connectLinkState, listConnectLinks } from "@/lib/accounts/connect-links";
 
 export const metadata: Metadata = { title: "Accounts" };
 
@@ -62,6 +64,12 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
   });
   const canManage = hasRole(workspace.role, "manager");
   const canAdmin = hasRole(workspace.role, "admin");
+  // Share links: managers only (service-role table). Show active ones and the last few ended ones.
+  const shareLinks: ShareLinkView[] = canManage
+    ? (await listConnectLinks(ws))
+        .map((l) => ({ id: l.id, label: l.label, state: connectLinkState(l), uses: l.uses, max_uses: l.max_uses, expires_at: l.expires_at, created_at: l.created_at, last_used_at: l.last_used_at }))
+        .filter((l, i, all) => l.state === "active" || all.slice(0, i).filter((x) => x.state !== "active").length < 5)
+    : [];
 
   return (
     <PageBody>
@@ -69,7 +77,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
       <PageHeader
         title="Accounts"
         description="LinkedIn accounts and mailboxes connected through secure hosted authentication. We never see or store passwords."
-        actions={canManage && <div className="flex flex-wrap gap-2"><ConnectEmailButton /><ConnectAccountButton /></div>}
+        actions={canManage && <div className="flex flex-wrap gap-2"><ConnectEmailButton /><ShareConnectLinkButton /><ConnectAccountButton /></div>}
       />
       <h2 className="mb-3 text-sm font-medium">LinkedIn</h2>
       {views.length === 0 ? (
@@ -77,13 +85,14 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
           icon={UserRoundCheck}
           title="No LinkedIn accounts yet"
           description="Connect a LinkedIn account to start sending campaigns and syncing conversations into the Unibox."
-          action={canManage && <ConnectAccountButton />}
+          action={canManage && <div className="flex flex-wrap justify-center gap-2"><ConnectAccountButton /><ShareConnectLinkButton /></div>}
         />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {views.map((v) => <AccountCard key={v.account.id} view={v} canManage={canManage} canAdmin={canAdmin} isPrimary={v.account.id === primaryId} />)}
         </div>
       )}
+      <ShareLinkList links={shareLinks} />
       <div className="mt-10 mb-3 flex items-end justify-between gap-4">
         <div>
           <h2 className="text-sm font-medium">Email</h2>

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Pill } from "@/components/status";
 import { AiKnowledgeForm, EmergencyStop, ProfileForm, WorkspaceSettingsForm } from "./client";
+import { WorkspaceLogoForm } from "./workspace-logo";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -17,6 +18,8 @@ export default async function SettingsPage() {
   const ws = workspace.id;
   const since = subDays(new Date(), 1).toISOString();
   const isAdmin = hasRole(workspace.role, "admin");
+  const { data: wsRow } = await supabase.from("workspaces").select("logo_data_url").eq("id", ws).maybeSingle();
+  const logo = (wsRow?.logo_data_url as string | null | undefined) ?? null;
   const [{ data: settings }, { data: profile }, { data: accounts }, jobsUnknown, jobsDead, jobsScheduled, { data: webhooks }, { data: lastWebhook }] = await Promise.all([
     supabase.from("workspace_settings").select("*").eq("workspace_id", ws).single(),
     supabase.from("profiles").select("full_name, email").eq("id", user.id).single(),
@@ -40,6 +43,12 @@ export default async function SettingsPage() {
         <Section title="Workspace" description="Applies to everyone in this workspace">
           <div className="p-5">
             <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14 }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
+          </div>
+        </Section>
+
+        <Section title="Workspace logo" description="Your branding on pages you share, like LinkedIn connect links">
+          <div className="p-5">
+            <WorkspaceLogoForm logo={logo} name={workspace.name} canEdit={isAdmin} />
           </div>
         </Section>
 
