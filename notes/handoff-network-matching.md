@@ -25,7 +25,7 @@ per-person LinkedIn profile reads (about 100 per account per day).
    Unipile guidance (random skip, else 1 to 3 pages of 50; ~1,450 a day per
    account). New connections are saved by `recordNewConnection`.
 4. **Network page** `/network` and the `find_connections` operation
-   (`GET /api/v1/network`, MCP tool): `src/lib/network.ts`, view `team_network`.
+   (`GET /api/v1/network`, MCP tool): `src/lib/network.ts`, table `network_people` (was the `team_network` view).
    Message button opens or starts a Unibox conversation (`src/app/(app)/network/actions.ts`).
 
 ## Production database state
