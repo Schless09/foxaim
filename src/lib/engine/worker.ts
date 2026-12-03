@@ -5,6 +5,7 @@ import { executeJob } from "./executor";
 import { reconcileUnknownJobs } from "./reconcile";
 import { scheduleCampaigns } from "./scheduler";
 import { processPendingWebhooks } from "@/lib/sync/webhooks";
+import { runDueBackfills } from "@/lib/sync/connections";
 
 /**
  * One engine tick (run every minute by cron). Order matters:
@@ -12,6 +13,7 @@ import { processPendingWebhooks } from "@/lib/sync/webhooks";
  *  2. reconcile unknown outcomes (before anything could resend)
  *  3. schedule campaign steps into jobs
  *  4. execute due jobs — at most one per account (LinkedIn or mailbox) per tick
+ *  5. run any connection import whose random slot has come, if time is left
  */
 export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   const started = Date.now();
@@ -53,6 +55,8 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   });
   await Promise.all(workers);
   summary.executed = results;
+  // Connection import, at each account's own random minute (see runDueBackfills).
+  if (timeLeft() > 15_000) summary.backfill = await runDueBackfills().catch((e) => ({ error: (e as Error).message }));
   summary.ms = Date.now() - started;
   logger.info("engine.tick", summary);
   return summary;

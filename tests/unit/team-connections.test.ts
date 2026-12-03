@@ -7,7 +7,7 @@ const listRelations = vi.fn();
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations }) }));
 
-const { backfillPagesThisRun, backfillRelations, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN } = await import("@/lib/sync/connections");
+const { backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
 const { findTeamConnections, pickConnectedSender, summarizeTeamConnections, describeTeammates } = await import("@/lib/campaigns/team-connections");
 const { warmSteps, warmCampaignName, DEFAULT_WARM_MESSAGE } = await import("@/lib/campaigns/warm-split");
 
@@ -71,12 +71,49 @@ describe("full connection import", () => {
   });
 
   it("paces the import within Unipile's 100 calls per account per day", () => {
-    expect(backfillPagesThisRun(() => 0.99)).toBe(0); // skips some runs at random
     expect(backfillPagesThisRun(() => 0)).toBe(1);
-    const seq = [0.1, 0.99];
-    expect(backfillPagesThisRun(() => seq.shift()!)).toBe(BACKFILL_MAX_PAGES_PER_RUN);
-    // Worst case: every hourly run reads the maximum, plus the incremental sync (2 pages, up to ~8 times a day).
-    expect(24 * BACKFILL_MAX_PAGES_PER_RUN + 16).toBeLessThan(100);
+    expect(backfillPagesThisRun(() => 0.99)).toBe(BACKFILL_MAX_PAGES_PER_RUN);
+    const t0 = Date.parse("2026-12-03T10:00:00Z");
+    expect(nextBackfillAt(t0, () => 0)).toBe("2026-12-03T11:00:00.000Z");
+    expect(nextBackfillAt(t0, () => 1)).toBe("2026-12-03T12:20:00.000Z");
+    expect(nextBackfillAt(t0, () => 0.123)).toBe("2026-12-03T11:09:50.400Z"); // not on a fixed minute
+    // Worst case: a run every minimum gap reading the maximum, plus the incremental sync (2 pages, up to ~8 times a day).
+    expect(((24 * 60) / BACKFILL_MIN_GAP_MINUTES) * BACKFILL_MAX_PAGES_PER_RUN + 16).toBeLessThan(100);
+  });
+
+  it("runs the import only at each account's own random slot, once per slot", async () => {
+    const now = Date.parse("2026-12-03T10:00:00Z");
+    const base = { workspace_id: WS, status: "running", is_locked: false, relations_bootstrapped: true, relations_backfilled_at: null, deleted_at: null, unipile_account_id: "u", last_relations_sync_at: null };
+    db = createFakeDb({
+      linkedin_accounts: [
+        { ...base, id: "new", relations_backfill_next_at: null },
+        { ...base, id: "due", relations_backfill_next_at: "2026-12-03T09:59:00Z" },
+        { ...base, id: "later", relations_backfill_next_at: "2026-12-03T10:30:00Z" },
+        { ...base, id: "done", relations_backfill_next_at: "2026-12-03T09:00:00Z", relations_backfilled_at: "2026-12-02T00:00:00Z" },
+      ],
+      workspace_settings: [{ workspace_id: WS, test_mode: false }],
+      linkedin_relations: [],
+    });
+    listRelations.mockResolvedValue({ data: [rel("A1", "ann")], next_cursor: "c2" });
+    const r = await runDueBackfills({ now, random: () => 0.5 });
+    expect(r).toMatchObject({ scheduled: 1, ran: 1 });
+    expect(listRelations).toHaveBeenCalledTimes(2); // 0.5 -> 2 pages, for "due" only
+    const byId = Object.fromEntries(db.tables.linkedin_accounts.map((a) => [a.id, a.relations_backfill_next_at]));
+    expect(byId.new).toBe("2026-12-03T10:30:00.000Z"); // first slot: a random minute within the hour, no run yet
+    expect(byId.due).toBe("2026-12-03T11:40:00.000Z"); // next slot 100 minutes on
+    expect(byId.later).toBe("2026-12-03T10:30:00Z");
+    // Same minute again: nothing is due, so no more LinkedIn calls.
+    await runDueBackfills({ now, random: () => 0.5 });
+    expect(listRelations).toHaveBeenCalledTimes(2);
+  });
+
+  it("never reads LinkedIn for a workspace in test mode", async () => {
+    db = createFakeDb({
+      linkedin_accounts: [{ id: "t", workspace_id: WS, status: "running", is_locked: false, relations_bootstrapped: true, relations_backfilled_at: null, deleted_at: null, relations_backfill_next_at: "2026-12-03T09:00:00Z" }],
+      workspace_settings: [{ workspace_id: WS, test_mode: true }],
+    });
+    await runDueBackfills({ now: Date.parse("2026-12-03T10:00:00Z") });
+    expect(listRelations).not.toHaveBeenCalled();
   });
 
   it("never blanks out saved details with a sparse payload", () => {

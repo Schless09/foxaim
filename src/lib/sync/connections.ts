@@ -247,17 +247,77 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
 
 /**
  * Pacing of the full connection import. Unipile recommends at most 100 calls
- * per account per route per day and warns that regular, fixed-time polling of
- * relations looks automated. So each hourly run skips at random (40% of the
- * time) and otherwise reads 1 to 3 pages of 50. That averages ~29 pages
- * (~1,450 connections) a day, and even the worst case (72 pages) plus the
- * incremental sync stays under 100 calls a day.
+ * per account per route per day and warns that polling relations every hour
+ * or at fixed times looks automated. So each account gets its own schedule:
+ * after a run, the next one is due 60 to 140 minutes later at a random
+ * minute (the minutely engine tick picks it up), and each run reads 1 to 3
+ * pages of 50. That averages ~14 runs and ~29 pages (~1,450 connections) a
+ * day, and even the worst case (a run every 60 minutes reading 3 pages, 72
+ * calls) plus the incremental sync stays under 100 calls a day.
  */
-export const BACKFILL_RUN_CHANCE = 0.6;
 export const BACKFILL_MAX_PAGES_PER_RUN = 3;
+export const BACKFILL_MIN_GAP_MINUTES = 60;
+export const BACKFILL_MAX_GAP_MINUTES = 140;
 export function backfillPagesThisRun(random = Math.random) {
-  if (random() >= BACKFILL_RUN_CHANCE) return 0;
-  return 1 + Math.floor(random() * BACKFILL_MAX_PAGES_PER_RUN);
+  return 1 + Math.min(BACKFILL_MAX_PAGES_PER_RUN - 1, Math.floor(random() * BACKFILL_MAX_PAGES_PER_RUN));
+}
+/** When the next import run is due: a random 60 to 140 minutes after `from`. */
+export function nextBackfillAt(from: number, random = Math.random) {
+  const minutes = BACKFILL_MIN_GAP_MINUTES + random() * (BACKFILL_MAX_GAP_MINUTES - BACKFILL_MIN_GAP_MINUTES);
+  return new Date(from + minutes * 60_000).toISOString();
+}
+
+/**
+ * Called every engine tick: runs the connection import for accounts whose
+ * random slot has come. An account seen for the first time is only given a
+ * slot (a random minute within the next hour), so imports never line up with
+ * the hourly sync. Each slot is claimed with a conditional update before any
+ * LinkedIn call, so overlapping ticks never run the same account twice.
+ */
+export async function runDueBackfills(opts: { now?: number; random?: () => number; limit?: number } = {}) {
+  const admin = createAdminClient();
+  const now = opts.now ?? Date.now();
+  const random = opts.random ?? Math.random;
+  const { data: accounts, error } = await admin
+    .from("linkedin_accounts")
+    .select("*")
+    .eq("status", "running")
+    .eq("is_locked", false)
+    .eq("relations_bootstrapped", true)
+    .is("relations_backfilled_at", null)
+    .is("deleted_at", null);
+  if (error) throw new Error(`backfill accounts query failed: ${error.message}`);
+  const summary = { scheduled: 0, ran: 0, added: 0 };
+  let budget = opts.limit ?? 3;
+  for (const acc of (accounts ?? []) as LinkedInAccount[]) {
+    const due = acc.relations_backfill_next_at;
+    if (due && Date.parse(due) > now) continue;
+    if (!due) {
+      const slot = new Date(now + random() * 60 * 60_000).toISOString();
+      await admin.from("linkedin_accounts").update({ relations_backfill_next_at: slot }).eq("id", acc.id).is("relations_backfill_next_at", null);
+      summary.scheduled++;
+      continue;
+    }
+    if (budget <= 0) break;
+    const { data: ws } = await admin.from("workspace_settings").select("test_mode").eq("workspace_id", acc.workspace_id).maybeSingle();
+    if (ws?.test_mode) continue; // test mode never reads from LinkedIn
+    const { data: claimed } = await admin
+      .from("linkedin_accounts")
+      .update({ relations_backfill_next_at: nextBackfillAt(now, random) })
+      .eq("id", acc.id)
+      .eq("relations_backfill_next_at", due)
+      .select("id");
+    if (!claimed?.length) continue; // another tick took this slot
+    budget--;
+    try {
+      const r = await backfillRelations(acc, { maxPages: backfillPagesThisRun(random) });
+      summary.ran++;
+      summary.added += r.added;
+    } catch (e) {
+      logger.warn("sync.backfill_failed", { account: acc.id, error: (e as Error).message });
+    }
+  }
+  return summary;
 }
 
 /**
@@ -277,7 +337,6 @@ export async function backfillRelations(account: LinkedInAccount, opts: { maxPag
   if (account.relations_backfilled_at || !account.relations_bootstrapped) return { done: !!account.relations_backfilled_at, added: 0 };
   const unipile = getUnipile();
   const maxPages = opts.maxPages ?? backfillPagesThisRun();
-  if (maxPages <= 0) return { done: false, added: 0 };
   const lastSync = account.last_relations_sync_at ? Date.parse(account.last_relations_sync_at) : null;
   let cursor = account.relations_backfill_cursor ?? undefined;
   let added = 0;

@@ -38,6 +38,8 @@ export type LinkedInAccount = {
   relations_backfill_cursor: string | null;
   /** Set once the account's full connection list has been imported. */
   relations_backfilled_at: string | null;
+  /** When the next run of the connection import is due (a random minute, set after each run). */
+  relations_backfill_next_at: string | null;
   created_at: string;
   deleted_at: string | null;
 };
