@@ -21,6 +21,63 @@ export function normalizePublicIdentifier(v: string | null | undefined): string 
 }
 
 /**
+ * People loaded from a workspace's network list (supabase/migrations/
+ * 20261210000001_network_list.sql) have no LinkedIn member id yet, so their
+ * relations use 'pub:<public identifier>'. Never send one to LinkedIn.
+ */
+export const PLACEHOLDER_PREFIX = "pub:";
+export const isPlaceholderProviderId = (id: string | null | undefined) => !!id && id.startsWith(PLACEHOLDER_PREFIX);
+
+/** Whether the workspace supplies its team network as a list (no bulk import, list people only). */
+export async function hasNetworkList(workspaceId: string): Promise<boolean> {
+  const { count, error } = await createAdminClient().from("network_list").select("workspace_id", { count: "exact", head: true }).eq("workspace_id", workspaceId).limit(1);
+  if (error) throw new Error(`network list check failed: ${error.message}`);
+  return (count ?? 0) > 0;
+}
+
+/**
+ * Swaps a list person's placeholder id for their real LinkedIn member id (one
+ * profile read through `unipileAccountId`), everywhere the workspace stores
+ * it. Returns the real id, or null if LinkedIn has no such profile.
+ */
+export async function resolvePlaceholder(workspaceId: string, unipileAccountId: string, placeholder: string): Promise<string | null> {
+  if (!isPlaceholderProviderId(placeholder)) return placeholder;
+  const admin = createAdminClient();
+  const publicIdentifier = placeholder.slice(PLACEHOLDER_PREFIX.length);
+  const profile = await getUnipile().getUserProfile(unipileAccountId, publicIdentifier);
+  const real = profile?.id;
+  if (!real) return null;
+  const { data: rels } = await admin.from("linkedin_relations").select("account_id").eq("workspace_id", workspaceId).eq("provider_id", placeholder);
+  for (const r of (rels ?? []) as { account_id: string }[]) {
+    // An account may already hold the real id (e.g. from a webhook): then the placeholder just goes.
+    const { error } = await admin.from("linkedin_relations").update({ provider_id: real, updated_at: new Date().toISOString() }).eq("account_id", r.account_id).eq("provider_id", placeholder);
+    if (error) await admin.from("linkedin_relations").delete().eq("account_id", r.account_id).eq("provider_id", placeholder);
+  }
+  const { error: posError } = await admin.from("profile_positions").update({ provider_id: real }).eq("workspace_id", workspaceId).eq("provider_id", placeholder);
+  if (posError) await admin.from("profile_positions").delete().eq("workspace_id", workspaceId).eq("provider_id", placeholder);
+  return real;
+}
+
+/**
+ * With a network list, only people on the list or in the workspace's prospects
+ * join the team network. Without one, everyone does.
+ */
+export async function keepForNetwork<T extends { provider_id: string; public_identifier?: string | null }>(workspaceId: string, rows: T[]): Promise<T[]> {
+  if (rows.length === 0 || !(await hasNetworkList(workspaceId))) return rows;
+  const admin = createAdminClient();
+  const pubs = [...new Set(rows.map((r) => r.public_identifier).filter(Boolean) as string[])];
+  const pids = [...new Set(rows.map((r) => r.provider_id))];
+  const [listed, byPub, byPid] = await Promise.all([
+    pubs.length ? admin.from("network_list").select("public_identifier").eq("workspace_id", workspaceId).in("public_identifier", pubs) : Promise.resolve({ data: [] }),
+    pubs.length ? admin.from("prospects").select("public_identifier").eq("workspace_id", workspaceId).is("deleted_at", null).in("public_identifier", pubs) : Promise.resolve({ data: [] }),
+    admin.from("prospects").select("provider_id").eq("workspace_id", workspaceId).is("deleted_at", null).in("provider_id", pids),
+  ]);
+  const okPub = new Set([...(listed.data ?? []), ...(byPub.data ?? [])].map((r) => (r as { public_identifier: string }).public_identifier));
+  const okPid = new Set((byPid.data ?? []).map((r) => (r as { provider_id: string }).provider_id));
+  return rows.filter((r) => okPid.has(r.provider_id) || (!!r.public_identifier && okPub.has(r.public_identifier)));
+}
+
+/**
  * A linkedin_relations row with the person's profile details. Null details are
  * left out so a sparse payload (e.g. from a message webhook) never erases
  * names saved from a fuller one.
@@ -71,8 +128,12 @@ export async function recordNewConnection(args: {
   if (!attendee) return { created: false };
   const occurredAt = args.occurredAt ?? new Date().toISOString();
 
-  // Every new connection joins the team network with their profile details.
-  await admin.from("linkedin_relations").upsert(relationRow(account, args.user, args.occurredAt ?? occurredAt), { onConflict: "account_id,provider_id" });
+  // New connections join the team network with their profile details (with a
+  // network list, only people on it or in the workspace's prospects).
+  const relation = relationRow(account, args.user, args.occurredAt ?? occurredAt) as { provider_id: string; public_identifier?: string | null };
+  if ((await keepForNetwork(account.workspace_id, [relation])).length) {
+    await admin.from("linkedin_relations").upsert(relation, { onConflict: "account_id,provider_id" });
+  }
 
   const conversation = await upsertConversation(account, attendee, args.chatId ?? null);
 
@@ -217,21 +278,33 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
     const res = await unipile.listRelations(account.unipile_account_id, { cursor, limit: 50 });
     const ids = res.data.map((r) => r.user?.id).filter(Boolean) as string[];
     if (ids.length === 0) break;
-    const { data: known } = await admin.from("linkedin_relations").select("provider_id").eq("account_id", account.id).in("provider_id", ids);
+    const pubs = res.data.map((r) => normalizePublicIdentifier(r.user?.public_identifier)).filter(Boolean) as string[];
+    const [{ data: known }, { data: knownPub }] = await Promise.all([
+      admin.from("linkedin_relations").select("provider_id").eq("account_id", account.id).in("provider_id", ids),
+      // People from a network list are stored under a placeholder id, so match them by public identifier too.
+      pubs.length ? admin.from("linkedin_relations").select("public_identifier").eq("account_id", account.id).in("public_identifier", pubs) : Promise.resolve({ data: [] }),
+    ]);
     const knownSet = new Set((known ?? []).map((k) => k.provider_id as string));
+    const knownPubSet = new Set((knownPub ?? []).map((k) => (k as { public_identifier: string }).public_identifier));
+    const bootstrap: Record<string, unknown>[] = [];
     for (const rel of res.data) {
       if (!rel.user?.id) continue;
-      if (knownSet.has(rel.user.id)) {
+      const pub = normalizePublicIdentifier(rel.user.public_identifier);
+      if (knownSet.has(rel.user.id) || (pub && knownPubSet.has(pub))) {
         knownStreak++;
         continue;
       }
       knownStreak = 0;
       if (!account.relations_bootstrapped) {
-        await admin.from("linkedin_relations").upsert(relationRow(account, rel.user, rel.created_at), { onConflict: "account_id,provider_id" });
+        bootstrap.push(relationRow(account, rel.user, rel.created_at));
       } else {
         const r = await recordNewConnection({ account, user: rel.user, source: "reconcile_relations", occurredAt: rel.created_at });
         if (r.created) newCount++;
       }
+    }
+    // The first run saves the newest connections silently (with a network list, only people on it).
+    for (const row of await keepForNetwork(account.workspace_id, bootstrap as { provider_id: string; public_identifier?: string | null }[])) {
+      await admin.from("linkedin_relations").upsert(row, { onConflict: "account_id,provider_id" });
     }
     // Relations are returned newest first; a run of known ones means we're caught up.
     if (account.relations_bootstrapped && knownStreak >= 10) break;
@@ -247,17 +320,83 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
 
 /**
  * Pacing of the full connection import. Unipile recommends at most 100 calls
- * per account per route per day and warns that regular, fixed-time polling of
- * relations looks automated. So each hourly run skips at random (40% of the
- * time) and otherwise reads 1 to 3 pages of 50. That averages ~29 pages
- * (~1,450 connections) a day, and even the worst case (72 pages) plus the
- * incremental sync stays under 100 calls a day.
+ * per account per route per day and warns that polling relations every hour
+ * or at fixed times looks automated. So each account gets its own schedule:
+ * after a run, the next one is due 60 to 140 minutes later at a random
+ * minute (the minutely engine tick picks it up), and each run reads 1 to 3
+ * pages of 50. That averages ~14 runs and ~29 pages (~1,450 connections) a
+ * day, and even the worst case (a run every 60 minutes reading 3 pages, 72
+ * calls) plus the incremental sync stays under 100 calls a day.
  */
-export const BACKFILL_RUN_CHANCE = 0.6;
 export const BACKFILL_MAX_PAGES_PER_RUN = 3;
+export const BACKFILL_MIN_GAP_MINUTES = 60;
+export const BACKFILL_MAX_GAP_MINUTES = 140;
 export function backfillPagesThisRun(random = Math.random) {
-  if (random() >= BACKFILL_RUN_CHANCE) return 0;
-  return 1 + Math.floor(random() * BACKFILL_MAX_PAGES_PER_RUN);
+  return 1 + Math.min(BACKFILL_MAX_PAGES_PER_RUN - 1, Math.floor(random() * BACKFILL_MAX_PAGES_PER_RUN));
+}
+/** When the next import run is due: a random 60 to 140 minutes after `from`. */
+export function nextBackfillAt(from: number, random = Math.random) {
+  const minutes = BACKFILL_MIN_GAP_MINUTES + random() * (BACKFILL_MAX_GAP_MINUTES - BACKFILL_MIN_GAP_MINUTES);
+  return new Date(from + minutes * 60_000).toISOString();
+}
+
+/**
+ * Called every engine tick: runs the connection import for accounts whose
+ * random slot has come. An account seen for the first time is only given a
+ * slot (a random minute within the next hour), so imports never line up with
+ * the hourly sync. Each slot is claimed with a conditional update before any
+ * LinkedIn call, so overlapping ticks never run the same account twice.
+ */
+export async function runDueBackfills(opts: { now?: number; random?: () => number; limit?: number } = {}) {
+  const admin = createAdminClient();
+  const now = opts.now ?? Date.now();
+  const random = opts.random ?? Math.random;
+  const { data: accounts, error } = await admin
+    .from("linkedin_accounts")
+    .select("*")
+    .eq("status", "running")
+    .eq("is_locked", false)
+    .eq("relations_bootstrapped", true)
+    .is("relations_backfilled_at", null)
+    .is("deleted_at", null);
+  if (error) throw new Error(`backfill accounts query failed: ${error.message}`);
+  const summary = { scheduled: 0, ran: 0, added: 0, skippedForList: 0 };
+  let budget = opts.limit ?? 3;
+  for (const acc of (accounts ?? []) as LinkedInAccount[]) {
+    // A workspace with a network list never bulk-imports: the list replaces it.
+    if (await hasNetworkList(acc.workspace_id)) {
+      await admin.from("linkedin_accounts").update({ relations_backfilled_at: new Date(now).toISOString(), relations_backfill_cursor: null }).eq("id", acc.id);
+      summary.skippedForList++;
+      continue;
+    }
+    const due = acc.relations_backfill_next_at;
+    if (due && Date.parse(due) > now) continue;
+    if (!due) {
+      const slot = new Date(now + random() * 60 * 60_000).toISOString();
+      await admin.from("linkedin_accounts").update({ relations_backfill_next_at: slot }).eq("id", acc.id).is("relations_backfill_next_at", null);
+      summary.scheduled++;
+      continue;
+    }
+    if (budget <= 0) break;
+    const { data: ws } = await admin.from("workspace_settings").select("test_mode").eq("workspace_id", acc.workspace_id).maybeSingle();
+    if (ws?.test_mode) continue; // test mode never reads from LinkedIn
+    const { data: claimed } = await admin
+      .from("linkedin_accounts")
+      .update({ relations_backfill_next_at: nextBackfillAt(now, random) })
+      .eq("id", acc.id)
+      .eq("relations_backfill_next_at", due)
+      .select("id");
+    if (!claimed?.length) continue; // another tick took this slot
+    budget--;
+    try {
+      const r = await backfillRelations(acc, { maxPages: backfillPagesThisRun(random) });
+      summary.ran++;
+      summary.added += r.added;
+    } catch (e) {
+      logger.warn("sync.backfill_failed", { account: acc.id, error: (e as Error).message });
+    }
+  }
+  return summary;
 }
 
 /**
@@ -277,7 +416,6 @@ export async function backfillRelations(account: LinkedInAccount, opts: { maxPag
   if (account.relations_backfilled_at || !account.relations_bootstrapped) return { done: !!account.relations_backfilled_at, added: 0 };
   const unipile = getUnipile();
   const maxPages = opts.maxPages ?? backfillPagesThisRun();
-  if (maxPages <= 0) return { done: false, added: 0 };
   const lastSync = account.last_relations_sync_at ? Date.parse(account.last_relations_sync_at) : null;
   let cursor = account.relations_backfill_cursor ?? undefined;
   let added = 0;

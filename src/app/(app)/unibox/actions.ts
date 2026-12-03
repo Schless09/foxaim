@@ -10,6 +10,7 @@ import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { supersede } from "@/lib/campaigns/drafts";
+import { loadChatHistory, resolveConversationPerson } from "@/lib/sync/inbox";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -29,6 +30,16 @@ export const sendReply = action(z.object({ conversationId: z.string().uuid(), te
   const { conv, user, workspace } = await loadConversation(conversationId, "member");
   await enforceRateLimit(`reply:${user.id}`, 30, 60);
   const admin = createAdminClient();
+  // Someone from the network list may still carry a placeholder id: get their real LinkedIn id first.
+  if ((conv.attendee_provider_id as string).startsWith("pub:")) {
+    const { data: acc } = await admin.from("linkedin_accounts").select("id, unipile_account_id").eq("id", conv.account_id).single();
+    if (!acc) throw new UserFacingError("This conversation's LinkedIn account is gone");
+    try {
+      conv.attendee_provider_id = await resolveConversationPerson(conv as { id: string; workspace_id: string; attendee_provider_id: string }, acc as { id: string; unipile_account_id: string });
+    } catch (e) {
+      throw new UserFacingError((e as Error).message);
+    }
+  }
   const { data: job, error } = await admin
     .from("sending_jobs")
     .insert({
@@ -54,6 +65,18 @@ export const markRead = action(z.object({ conversationId: z.string().uuid() }), 
   // Viewers can't update; silently ignore for them (RLS also blocks).
   await supabase.from("conversations").update({ unread_count: 0 }).eq("id", conv.id);
   return { ok: true };
+});
+
+/**
+ * Loads the earlier LinkedIn messages of a conversation the first time it is
+ * opened (e.g. one started from the Network page). One chat lookup and up to
+ * three message pages through Unipile; never again for the same conversation.
+ */
+export const loadEarlierMessages = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
+  const { conv, user } = await loadConversation(conversationId, "member");
+  await enforceRateLimit(`history:${user.id}`, 20, 60);
+  const r = await loadChatHistory(conv.id as string);
+  return { loaded: r.loaded, found: r.found };
 });
 
 export const setConversationStatus = action(z.object({ conversationId: z.string().uuid(), status: z.enum(["open", "needs_reply", "archived"]) }), async ({ conversationId, status }) => {

@@ -6,6 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit } from "@/lib/audit";
 import { upsertConversation } from "@/lib/sync/inbox";
+import { isPlaceholderProviderId, resolvePlaceholder } from "@/lib/sync/connections";
 import { ingestProspects } from "@/lib/prospects/ingest";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import type { ImportCandidate } from "@/lib/prospects/csv-import";
@@ -29,18 +30,19 @@ type RelationRow = {
  * sender if they're connected and can send, else any connected teammate who can.
  * Nothing is sent here: messages go out through the Unibox composer and its safety gate.
  */
-export const openNetworkConversation = action(z.object({ providerId: z.string().min(1).max(200), accountId: z.string().uuid().optional() }), async ({ providerId, accountId }) => {
+export const openNetworkConversation = action(z.object({ providerId: z.string().min(1).max(200), accountId: z.string().uuid().optional() }), async ({ providerId: requestedId, accountId }) => {
+  let providerId = requestedId;
   const { workspace } = await requireWorkspace("member");
   const admin = createAdminClient();
   const rels = (await admin.from("linkedin_relations").select("*").eq("workspace_id", workspace.id).eq("provider_id", providerId)).data as RelationRow[] | null;
   if (!rels?.length) throw new UserFacingError("This person isn't in your team's network");
   const { data: accRows } = await admin
     .from("linkedin_accounts")
-    .select("id, workspace_id, status, is_paused, is_locked")
+    .select("id, workspace_id, unipile_account_id, status, is_paused, is_locked")
     .eq("workspace_id", workspace.id)
     .is("deleted_at", null)
     .in("id", rels.map((r) => r.account_id));
-  const accounts = (accRows ?? []) as { id: string; workspace_id: string; status: string; is_paused: boolean; is_locked: boolean }[];
+  const accounts = (accRows ?? []) as { id: string; workspace_id: string; unipile_account_id: string; status: string; is_paused: boolean; is_locked: boolean }[];
   if (!accounts.length) throw new UserFacingError("None of the teammates connected to this person has an active LinkedIn account");
 
   let chosen = accountId ? accounts.find((a) => a.id === accountId) : undefined;
@@ -58,6 +60,13 @@ export const openNetworkConversation = action(z.object({ providerId: z.string().
     const { data: ws } = await admin.from("workspace_settings").select("primary_sender_account_id").eq("workspace_id", workspace.id).maybeSingle();
     const usable = accounts.filter((a) => a.status === "running" && !a.is_paused && !a.is_locked);
     chosen = usable.find((a) => a.id === ws?.primary_sender_account_id) ?? usable[0] ?? accounts[0];
+  }
+
+  // People from the network list have no LinkedIn id yet: look it up once, through the chosen account.
+  if (isPlaceholderProviderId(providerId)) {
+    const real = await resolvePlaceholder(workspace.id, chosen!.unipile_account_id, providerId);
+    if (!real) throw new UserFacingError("LinkedIn couldn't find this person's profile");
+    providerId = real;
   }
 
   const r = rels.find((x) => x.account_id === chosen!.id) ?? rels[0];
@@ -103,7 +112,7 @@ export const saveConnectionsAsProspects = action(
     const result = candidates.length ? await ingestProspects(supabase, candidates, { workspaceId: workspace.id, tagName: tag, source: "network" }) : null;
     // Remember the LinkedIn id so matching and sending skip a profile lookup.
     for (const r of byPerson.values()) {
-      if (r.public_identifier) await supabase.from("prospects").update({ provider_id: r.provider_id }).eq("workspace_id", workspace.id).eq("public_identifier", r.public_identifier).is("provider_id", null);
+      if (r.public_identifier && !isPlaceholderProviderId(r.provider_id)) await supabase.from("prospects").update({ provider_id: r.provider_id }).eq("workspace_id", workspace.id).eq("public_identifier", r.public_identifier).is("provider_id", null);
     }
     await audit({ workspaceId: workspace.id, actorId: user.id, action: "prospects.saved_from_network", metadata: { created: result?.created ?? 0, existing: result?.existing ?? 0 } });
     revalidatePath("/prospects");
