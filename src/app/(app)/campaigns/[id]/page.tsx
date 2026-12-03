@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { formatDistanceToNowStrict } from "date-fns";
-import { Pencil } from "lucide-react";
+import { Clock, Pencil } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type Campaign, type CampaignStep, type LinkedInAccount } from "@/lib/db/types";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,8 @@ import { SendersPanel } from "./senders-panel";
 import { CampaignProspects } from "./prospects";
 import { FirstDegreeBanner } from "./first-degree-banner";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { findRecentContacts } from "@/lib/campaigns/recent-contact";
+import { describeContactors, summarizeRecentContacts } from "@/lib/campaigns/recent-contact-summary";
 import { describeTeammates, findTeamConnections, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
 
 export default async function CampaignPage({ params, searchParams }: PageProps<"/campaigns/[id]">) {
@@ -87,6 +90,29 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
     }
   }
 
+  // Not-yet-contacted prospects another account reached within the contact
+  // cooldown: the send-time check will skip them unless they go to that account.
+  let recentlyContacted: string | null = null;
+  if (!["completed", "archived"].includes(campaign.status)) {
+    const fresh = rows.filter((r) => r.current_step === 0 && (r.status === "unassigned" || r.status === "pending")).slice(0, 2000);
+    if (fresh.length) {
+      const recent = await findRecentContacts(createAdminClient(), workspace.id, fresh.map((r) => r.prospects.id));
+      const senderIds = (senders ?? []).map((s) => s.account_id as string);
+      const blocked = new Map(
+        fresh
+          .filter((r) => {
+            const m = recent.matches.get(r.prospects.id);
+            return m && (r.assigned_account_id ? r.assigned_account_id !== m.accountId : !senderIds.includes(m.accountId));
+          })
+          .map((r) => [r.prospects.id, recent.matches.get(r.prospects.id)!]),
+      );
+      if (blocked.size) {
+        const s = summarizeRecentContacts(recent.days, blocked, []);
+        recentlyContacted = `${s.count === 1 ? "1 prospect was" : `${s.count.toLocaleString()} prospects were`} contacted in the last ${s.days} days by another of your accounts (${describeContactors(s)}). So nobody hears from two of your accounts, this campaign will skip them when it's their turn.`;
+      }
+    }
+  }
+
   return (
     <PageBody className="max-w-7xl">
       <div className="flex flex-wrap items-start justify-between gap-4 pb-6">
@@ -105,6 +131,13 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
       </div>
 
       {firstDegree && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
+      {recentlyContacted && (
+        <Alert className="mb-6">
+          <Clock />
+          <AlertTitle>Some prospects were contacted recently by another account</AlertTitle>
+          <AlertDescription>{recentlyContacted}</AlertDescription>
+        </Alert>
+      )}
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-6">
         {[["Prospects", total.toLocaleString(), ""], ["Invited", invited.toLocaleString(), pct(invited, total)], ["Connected", connected.toLocaleString(), pct(connected, invited)], ["Replied", replied.toLocaleString(), pct(replied, total)], ["Handed off", count((r) => r.status === "handed_off").toLocaleString(), ""], ["Awaiting acceptance", count((r) => r.status === "waiting_connection").toLocaleString(), ""]].map(([l, v, sub]) => (

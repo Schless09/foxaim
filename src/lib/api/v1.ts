@@ -9,6 +9,8 @@ import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { extractVariables, normalizeVariableKey, STANDARD_VARIABLES } from "@/lib/personalization";
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
+import { findRecentContactsByUrl } from "@/lib/campaigns/recent-contact";
+import { recentContactSentence, summarizeRecentContacts } from "@/lib/campaigns/recent-contact-summary";
 import { enrollProspects, IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
 import { describeTeammates, findTeamConnections, leadsForCandidates, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
 import { CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
@@ -261,6 +263,9 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
   const campaignSenders = (senderRows.data ?? []).map((r) => r.account_id as string);
   const tc = await findTeamConnections(ctx.db, ctx.workspaceId, await leadsForCandidates(ctx.db, ctx.workspaceId, plan.valid));
   const firstDegree = summarizeTeamConnections(tc, campaignSenders);
+  // Contact cooldown: leads another sender account reached recently.
+  const recent = await findRecentContactsByUrl(ctx.db, ctx.workspaceId, plan.valid.map((c) => c.linkedin_url_normalized));
+  const recentSummary = summarizeRecentContacts(recent.days, recent.matches, campaignSenders);
   const mode = input.first_degree ?? "keep";
   const warm = mode === "keep" ? [] : plan.valid.filter((c) => tc.matches.has(c.linkedin_url_normalized));
   const warmUrls = new Set(warm.map((c) => c.linkedin_url_normalized));
@@ -333,6 +338,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     already_in_campaign: result.alreadyInCampaign,
     missing_variables: missing.length,
     first_degree: firstDegree.count,
+    recently_contacted: recentSummary.count,
   };
 
   const viaOthers = firstDegree.count - firstDegree.connected_to_campaign_sender;
@@ -375,6 +381,11 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     campaign: { id: campaign.id, name: campaign.name, status: campaign.status, sending: sendingNote(campaign.status) },
     summary,
     first_degree: firstDegreeReport,
+    recently_contacted: {
+      ...recentSummary,
+      prospects: [...recent.matches].slice(0, 100).map(([url, m]) => ({ linkedin_url: url, contacted_by: m.name, at: m.at, is_campaign_sender: campaignSenders.includes(m.accountId) })),
+      suggestion: recentContactSentence(recentSummary),
+    },
     ...(split ? { split } : {}),
     errors,
     duplicates,

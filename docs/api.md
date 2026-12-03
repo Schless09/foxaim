@@ -138,7 +138,8 @@ Response (`201`, or `200` for dry runs):
   "dry_run": false,
   "campaign": { "id": "…", "name": "Founders", "status": "active", "sending": "…" },
   "summary": { "received": 5, "valid": 3, "invalid": 1, "duplicates_in_request": 1, "created": 2, "existing": 1,
-               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1, "first_degree": 1 },
+               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1, "first_degree": 1,
+               "recently_contacted": 1 },
   "first_degree": {
     "count": 1, "connected_to_campaign_sender": 0, "mode": "keep", "handled": "kept in this campaign",
     "by_teammate": [{ "account_id": "…", "name": "Sarah", "count": 1, "is_campaign_sender": false, "is_primary_sender": true }],
@@ -146,6 +147,12 @@ Response (`201`, or `200` for dry runs):
     "still_syncing": [],
     "prospects": [{ "linkedin_url": "https://www.linkedin.com/in/jane-doe", "connected_to": ["Sarah"] }],
     "suggestion": "1 of these leads are already 1st-degree connections (1 with Sarah). …"
+  },
+  "recently_contacted": {
+    "days": 45, "count": 1, "will_skip": 1,
+    "by_account": [{ "account_id": "…", "name": "Amy", "count": 1, "is_campaign_sender": false }],
+    "prospects": [{ "linkedin_url": "https://www.linkedin.com/in/sam", "contacted_by": "Amy", "at": "2026-11-20T10:00:00Z", "is_campaign_sender": false }],
+    "suggestion": "1 lead was contacted by one of your accounts in the last 45 days (1 by Amy). It will be skipped when it's its turn, …"
   },
   "errors": [{ "index": 3, "linkedin_url": "https://example.com/x", "error": "Not a linkedin.com URL: …" }],
   "duplicates": [{ "index": 4, "linkedin_url": "https://www.linkedin.com/in/jane-doe" }],
@@ -162,6 +169,15 @@ Behaviour:
 - Adding prospects never launches or resumes a campaign. In a draft or paused
   campaign they wait until someone starts it in FoxAim.
 - `missing_variables` is based on the data in the request.
+
+#### Leads another account contacted recently
+
+Every request also reports `recently_contacted`: leads one of your sender
+accounts sent a connection request, message or InMail to within the workspace's
+contact cooldown (Settings, 45 days by default). A campaign never lets a second
+account contact the same person inside that window. If the account that
+contacted them sends for this campaign, they're assigned to it; otherwise
+(`will_skip`) they're skipped at send time with the reason.
 
 #### Leads your team is already connected to
 

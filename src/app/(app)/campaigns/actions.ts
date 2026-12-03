@@ -1,4 +1,5 @@
 "use server";
+import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { action, check, UserFacingError } from "@/lib/actions";
@@ -302,7 +303,8 @@ export const addExistingProspects = action(z.object({ id: z.string().uuid(), tag
   }
   if (campaign.status === "active") await assignUnassigned(campaign);
   refresh(id);
-  return { added, skipped: ids.length - added };
+  const recentlyContacted = (await findRecentContacts(createAdminClient(), workspace.id, ids)).matches.size;
+  return { added, skipped: ids.length - added, recentlyContacted };
 });
 
 /**

@@ -15,7 +15,7 @@ import { importProspectsBatch } from "@/app/(app)/prospects/actions";
 const FIELD_LABEL: Record<string, string> = { first_name: "First name", last_name: "Last name", linkedin_url: "LinkedIn URL", company: "Company", job_title: "Job title", email: "Email" };
 const BATCH = 500;
 
-type Summary = { created: number; existing: number; addedToCampaign: number; alreadyInCampaign: number; firstDegree: number; duplicatesInFile: number; errors: { row: number; error: string }[] };
+type Summary = { created: number; existing: number; addedToCampaign: number; alreadyInCampaign: number; firstDegree: number; recentlyContacted: number; duplicatesInFile: number; errors: { row: number; error: string }[] };
 
 export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDone?: (s: Summary) => void }) {
   const [csv, setCsv] = useState<ParsedCsv | null>(null);
@@ -43,7 +43,7 @@ export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDo
 
   const run = async () => {
     if (!csv) return;
-    const total: Summary = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, firstDegree: 0, duplicatesInFile: plan?.duplicatesInFile.length ?? 0, errors: [] };
+    const total: Summary = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, firstDegree: 0, recentlyContacted: 0, duplicatesInFile: plan?.duplicatesInFile.length ?? 0, errors: [] };
     setProgress(0);
     for (let i = 0; i < csv.rows.length; i += BATCH) {
       const r = await importProspectsBatch({ rows: csv.rows.slice(i, i + BATCH), mapping, rowOffset: i, campaignId, tagName: tag || undefined });
@@ -57,6 +57,7 @@ export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDo
       total.addedToCampaign += r.data.addedToCampaign;
       total.alreadyInCampaign += r.data.alreadyInCampaign;
       total.firstDegree += r.data.firstDegree;
+      total.recentlyContacted += r.data.recentlyContacted;
       total.errors.push(...r.data.errors);
       setProgress(Math.min(100, Math.round(((i + BATCH) / csv.rows.length) * 100)));
     }
@@ -83,6 +84,12 @@ export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDo
           <p className="rounded-lg border bg-muted/40 p-3 text-sm">
             <span className="font-medium">{summary.firstDegree === 1 ? "1 lead is" : `${summary.firstDegree} leads are`} already 1st connections of your team.</span>{" "}
             <span className="text-muted-foreground">Open the campaign to move them into a message campaign sent by the teammate who knows them.</span>
+          </p>
+        )}
+        {campaignId && summary.recentlyContacted > 0 && (
+          <p className="rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">
+            <span className="font-medium">{summary.recentlyContacted === 1 ? "1 lead was" : `${summary.recentlyContacted} leads were`} contacted by one of your accounts recently.</span>{" "}
+            <span className="text-muted-foreground">Each goes to the account that already contacted them if it sends for this campaign; otherwise they&apos;re skipped so nobody hears from two of your accounts.</span>
           </p>
         )}
         {summary.errors.length > 0 && <ErrorList errors={summary.errors} />}

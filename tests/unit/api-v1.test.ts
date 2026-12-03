@@ -55,6 +55,9 @@ beforeEach(() => {
     linkedin_accounts: [],
     linkedin_relations: [],
     workspace_settings: [{ workspace_id: WS, primary_sender_account_id: null }],
+    sending_jobs: [],
+    conversations: [],
+    messages: [],
   });
 });
 
@@ -132,7 +135,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     const body = await res.json();
     expect(body.summary).toEqual({
       received: 5, valid: 3, invalid: 1, duplicates_in_request: 1, created: 2, existing: 1,
-      added_to_campaign: 2, already_in_campaign: 1, missing_variables: 2, first_degree: 0,
+      added_to_campaign: 2, already_in_campaign: 1, missing_variables: 2, first_degree: 0, recently_contacted: 0,
     });
     expect(body.first_degree).toMatchObject({ count: 0, mode: "keep", suggestion: null });
     expect(body.errors).toEqual([{ index: 3, linkedin_url: "https://example.com/nope", error: "Not a linkedin.com URL: https://example.com/nope" }]);
@@ -179,6 +182,51 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     expect((await closed.json()).error.code).toBe("campaign_closed");
     expect((await send(post(`/api/v1/campaigns/${FOREIGN}/prospects`, { prospects: people }))).status).toBe(404);
     expect(db.tables.prospects).toHaveLength(1);
+  });
+
+  it("reports leads another account contacted within the cooldown, and who goes to the same account", async () => {
+    const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+    db.tables.linkedin_accounts = [
+      { id: "acc1", workspace_id: WS, display_name: "Mike" },
+      { id: "acc2", workspace_id: WS, display_name: "Amy" },
+    ];
+    db.tables.prospects.push(
+      { id: "p-amy", workspace_id: WS, linkedin_url_normalized: "https://www.linkedin.com/in/amy-lead", deleted_at: null },
+      { id: "p-mike", workspace_id: WS, linkedin_url_normalized: "https://www.linkedin.com/in/mike-lead", deleted_at: null },
+      { id: "p-old2", workspace_id: WS, linkedin_url_normalized: "https://www.linkedin.com/in/long-ago", deleted_at: null },
+    );
+    db.tables.sending_jobs = [
+      // Amy (not a sender here) invited amy-lead 10 days ago.
+      { id: "j1", workspace_id: WS, account_id: "acc2", prospect_id: "p-amy", action: "connection_request", status: "succeeded", is_owner_request: false, claimed_at: daysAgo(10), created_at: daysAgo(10) },
+      // An owner request and a failed job don't count.
+      { id: "j2", workspace_id: WS, account_id: "acc2", prospect_id: "p-mike", action: "connection_request", status: "succeeded", is_owner_request: true, claimed_at: daysAgo(1), created_at: daysAgo(1) },
+      { id: "j3", workspace_id: WS, account_id: "acc2", prospect_id: "p-mike", action: "message", status: "failed", is_owner_request: false, claimed_at: daysAgo(1), created_at: daysAgo(1) },
+      // Too long ago.
+      { id: "j4", workspace_id: WS, account_id: "acc2", prospect_id: "p-old2", action: "message", status: "succeeded", is_owner_request: false, claimed_at: daysAgo(60), created_at: daysAgo(60) },
+    ];
+    // Mike (a sender here) messaged mike-lead from the LinkedIn app.
+    db.tables.conversations = [{ id: "c1", workspace_id: WS, prospect_id: "p-mike" }];
+    db.tables.messages = [{ id: "m1", workspace_id: WS, conversation_id: "c1", account_id: "acc1", direction: "outbound", sent_at: daysAgo(3) }];
+
+    const leads = ["amy-lead", "mike-lead", "long-ago", "brand-new"].map((x) => ({ linkedin_url: `https://linkedin.com/in/${x}`, first_name: "X" }));
+    const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }))).json();
+    expect(body.summary.recently_contacted).toBe(2);
+    expect(body.recently_contacted).toMatchObject({
+      days: 45, count: 2, will_skip: 1,
+      by_account: [
+        { account_id: "acc2", name: "Amy", count: 1, is_campaign_sender: false },
+        { account_id: "acc1", name: "Mike", count: 1, is_campaign_sender: true },
+      ],
+    });
+    expect(body.recently_contacted.prospects.map((p: { linkedin_url: string; contacted_by: string }) => [p.linkedin_url, p.contacted_by]).sort()).toEqual([
+      ["https://www.linkedin.com/in/amy-lead", "Amy"],
+      ["https://www.linkedin.com/in/mike-lead", "Mike"],
+    ]);
+    expect(body.recently_contacted.suggestion).toMatch(/2 leads were contacted by one of your accounts in the last 45 days .*1 go to the same account here; 1 will be skipped/);
+
+    db.tables.workspace_settings[0].contact_cooldown_days = 0;
+    const off = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }))).json();
+    expect(off.recently_contacted).toMatchObject({ days: 0, count: 0, suggestion: null });
   });
 
   describe("leads who are already 1st-degree connections of a teammate", () => {
