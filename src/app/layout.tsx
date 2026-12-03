@@ -8,7 +8,7 @@ const sans = Outfit({ variable: "--font-sans", subsets: ["latin"] });
 const mono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: { default: "Recruitcha GTM", template: "%s · Recruitcha GTM" },
+  title: { default: "Recruitcha GTM | Smarter Prospecting on Autopilot", template: "Recruitcha GTM | Smarter Prospecting on Autopilot" },
   description: "Signal-based client prospecting for recruiters: multi-account LinkedIn campaigns, a unified inbox and connection tracking.",
 };
 
