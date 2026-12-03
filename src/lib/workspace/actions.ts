@@ -6,6 +6,8 @@ import { action, check, UserFacingError } from "@/lib/actions";
 import { ACTIVE_WORKSPACE_COOKIE, AuthError, getUser, getWorkspaces, requireWorkspace } from "@/lib/auth/context";
 import { createClient } from "@/lib/supabase/server";
 import { audit } from "@/lib/audit";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { validateLogoDataUrl } from "@/lib/accounts/connect-links";
 
 async function setActiveCookie(id: string) {
   (await cookies()).set(ACTIVE_WORKSPACE_COOKIE, id, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 365 });
@@ -49,6 +51,24 @@ export const renameWorkspace = action(z.object({ workspaceId: z.string().uuid(),
   check(await supabase.from("workspaces").update({ name }).eq("id", workspace.id));
   await audit({ workspaceId, companyId: workspace.company_id, actorId: user.id, action: "workspace.renamed", entityType: "workspace", entityId: workspaceId, metadata: { name } });
   revalidatePath("/", "layout");
+  return { ok: true };
+});
+
+export const setWorkspaceLogo = action(z.object({ dataUrl: z.string().max(400_000) }), async ({ dataUrl }) => {
+  const { user, workspace } = await requireWorkspace("admin");
+  const v = validateLogoDataUrl(dataUrl);
+  if (!v.ok) throw new UserFacingError(v.error);
+  check(await createAdminClient().from("workspaces").update({ logo_data_url: v.dataUrl }).eq("id", workspace.id));
+  await audit({ workspaceId: workspace.id, companyId: workspace.company_id, actorId: user.id, action: "workspace.logo_updated", entityType: "workspace", entityId: workspace.id });
+  revalidatePath("/settings");
+  return { ok: true };
+});
+
+export const removeWorkspaceLogo = action(z.object({}), async () => {
+  const { user, workspace } = await requireWorkspace("admin");
+  check(await createAdminClient().from("workspaces").update({ logo_data_url: null }).eq("id", workspace.id));
+  await audit({ workspaceId: workspace.id, companyId: workspace.company_id, actorId: user.id, action: "workspace.logo_removed", entityType: "workspace", entityId: workspace.id });
+  revalidatePath("/settings");
   return { ok: true };
 });
 

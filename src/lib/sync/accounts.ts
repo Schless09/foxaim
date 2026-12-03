@@ -17,7 +17,14 @@ const HOSTED_AUTH_TTL_MINUTES = 30;
  * the workspace + user that requested it; the account is only attached to that
  * workspace when the same state comes back.
  */
-export async function startHostedAuth(args: { workspaceId: string; userId: string; reconnectAccountId?: string; channel?: "linkedin" | "email" }) {
+export async function startHostedAuth(args: {
+  workspaceId: string;
+  userId: string;
+  reconnectAccountId?: string;
+  channel?: "linkedin" | "email";
+  /** Started from a share link by someone without a login: tied to the link, returns to the public /connect pages. */
+  connectLinkId?: string;
+}) {
   const admin = createAdminClient();
   const state = randomBytes(24).toString("base64url");
   const expires = new Date(Date.now() + HOSTED_AUTH_TTL_MINUTES * 60_000);
@@ -56,17 +63,19 @@ export async function startHostedAuth(args: { workspaceId: string; userId: strin
     target = data as LinkedInAccount;
   }
 
-  await admin.from("unipile_auth_sessions").insert({
+  const { error: insertError } = await admin.from("unipile_auth_sessions").insert({
     workspace_id: args.workspaceId,
     user_id: args.userId,
     state_hash: sha256(state),
     kind: target ? "reconnect" : "create",
     target_account_id: target?.id ?? null,
     expires_at: expires.toISOString(),
+    ...(args.connectLinkId ? { connect_link_id: args.connectLinkId } : {}),
   });
+  if (insertError) throw new Error(`auth session insert failed: ${insertError.message}`);
 
   const { link } = await getUnipile().createHostedAuthLink({
-    redirectUri: appUrl("/api/accounts/callback"),
+    redirectUri: appUrl(args.connectLinkId ? "/connect/callback" : "/api/accounts/callback"),
     state,
     expiresOn: expires,
     reconnectAccountId: target?.unipile_account_id,
@@ -93,10 +102,12 @@ export function mapUnipileStatus(a: Pick<UnipileAccount, "status">): AccountStat
  * The account is re-fetched from Unipile with our API key, so a forged callback
  * cannot attach an account that doesn't exist in our Unipile application.
  */
-export async function completeHostedAuth(args: { state: string; unipileAccountId: string; expectedUserId?: string }) {
+export async function completeHostedAuth(args: { state: string; unipileAccountId: string; expectedUserId?: string; sharedOnly?: boolean }) {
   const admin = createAdminClient();
   const { data: session } = await admin.from("unipile_auth_sessions").select("*").eq("state_hash", sha256(args.state)).maybeSingle();
   if (!session) return { ok: false as const, error: "Unknown or expired connection attempt" };
+  // The public /connect callback only finishes attempts that a share link started.
+  if (args.sharedOnly && !session.connect_link_id) return { ok: false as const, error: "Unknown or expired connection attempt" };
   if (args.expectedUserId && session.user_id !== args.expectedUserId) return { ok: false as const, error: "This connection link belongs to another user" };
   if (session.status === "completed") {
     return session.unipile_account_id === args.unipileAccountId
@@ -144,6 +155,14 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
     await admin.from("unipile_auth_sessions").update({ status: "failed", error: "account_in_other_workspace" }).eq("id", session.id);
     return { ok: false as const, error: "This LinkedIn account is already connected to another workspace" };
   }
+  // Share link: count this connection against it (fails if it was revoked or used up meanwhile).
+  if (session.connect_link_id) {
+    const { data: consumed } = await admin.rpc("consume_account_connect_link", { p_link_id: session.connect_link_id });
+    if (consumed !== true) {
+      await admin.from("unipile_auth_sessions").update({ status: "failed", error: "connect_link_unavailable" }).eq("id", session.id);
+      return { ok: false as const, error: "This connect link is no longer valid. Ask for a new one." };
+    }
+  }
   const row = {
     workspace_id: workspaceId,
     unipile_account_id: remote.id,
@@ -169,8 +188,12 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
     accountId = data.id as string;
   }
   await finishSession(session.id, remote.id);
-  await audit({ workspaceId, actorId: session.user_id, action: "linkedin_account.connected", entityType: "linkedin_account", entityId: accountId });
-  await recordActivity({ workspaceId, kind: "account_connected", title: `${row.display_name ?? "LinkedIn account"} connected`, accountId });
+  const viaLink = Boolean(session.connect_link_id);
+  await audit({ workspaceId, actorId: session.user_id, action: "linkedin_account.connected", entityType: "linkedin_account", entityId: accountId, ...(viaLink ? { metadata: { via: "connect_link", connect_link_id: session.connect_link_id } } : {}) });
+  await recordActivity({ workspaceId, kind: "account_connected", title: `${row.display_name ?? "LinkedIn account"} connected${viaLink ? " via a share link" : ""}`, accountId });
+  if (viaLink) {
+    await notifyWorkspace(workspaceId, { kind: "account_connected", title: `${row.display_name ?? "A LinkedIn account"} connected through your share link`, body: "It's ready to use as a campaign sender.", link: "/accounts" }, "manager");
+  }
   return { ok: true as const, workspaceId, accountId };
 }
 

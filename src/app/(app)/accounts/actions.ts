@@ -9,6 +9,7 @@ import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { holdEmailJobs } from "@/lib/campaigns/email-hold";
+import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, revokeConnectLink } from "@/lib/accounts/connect-links";
 
 async function loadAccount(accountId: string, min: "manager" | "admin") {
   const ctx = await requireWorkspace(min);
@@ -29,6 +30,31 @@ export const reconnectAccount = action(z.object({ accountId: z.string().uuid() }
   await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
   const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id, reconnectAccountId: accountId });
   return { link };
+});
+
+export const createAccountConnectLink = action(
+  z.object({
+    label: z.string().trim().max(80).optional(),
+    expiresInDays: z.union(CONNECT_LINK_EXPIRY_DAYS.map((d) => z.literal(d)) as unknown as [z.ZodLiteral<1>, z.ZodLiteral<7>, z.ZodLiteral<30>]),
+    singleUse: z.boolean(),
+  }),
+  async ({ label, expiresInDays, singleUse }) => {
+    const { workspace, user } = await requireWorkspace("manager");
+    await enforceRateLimit(`connect-link:${user.id}`, 20, 3600);
+    const link = await createConnectLink({ workspaceId: workspace.id, userId: user.id, label, expiresInDays, singleUse });
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "connect_link.created", entityType: "connect_link", entityId: link.id, metadata: { label: label || null, expires_in_days: expiresInDays, single_use: singleUse } });
+    revalidatePath("/accounts");
+    return { url: link.url };
+  },
+);
+
+export const revokeAccountConnectLink = action(z.object({ linkId: z.string().uuid() }), async ({ linkId }) => {
+  const { workspace, user } = await requireWorkspace("manager");
+  const done = await revokeConnectLink({ workspaceId: workspace.id, linkId, userId: user.id });
+  if (!done) throw new UserFacingError("Link not found or already turned off");
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "connect_link.revoked", entityType: "connect_link", entityId: linkId });
+  revalidatePath("/accounts");
+  return { ok: true };
 });
 
 export const setAccountPaused = action(z.object({ accountId: z.string().uuid(), paused: z.boolean() }), async ({ accountId, paused }) => {

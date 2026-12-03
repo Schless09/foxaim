@@ -29,6 +29,8 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   createWorkspace: { reason: "Workspace setup happens in the app; API keys are scoped to one workspace." },
   switchWorkspace: { reason: "Browser session preference (active workspace cookie)." },
   renameWorkspace: { reason: "Workspace administration: admin UI only." },
+  setWorkspaceLogo: { reason: "Workspace branding: admin UI only." },
+  removeWorkspaceLogo: { reason: "Workspace branding: admin UI only." },
   markNotificationsRead: { reason: "In-app notification UI state." },
   updateProfile: { reason: "A person's own profile; edited in the app." },
 
@@ -49,6 +51,9 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   // LinkedIn accounts
   connectAccount: { reason: linkedinAccount },
   reconnectAccount: { reason: linkedinAccount },
+  createAccountConnectLink: { reason: "Share links let someone attach a LinkedIn account to the workspace: a credential, so humans create them in the app." },
+  revokeAccountConnectLink: { reason: credentials },
+  startConnectFromLink: { reason: "Public page for the person holding a share link; starts Unipile hosted auth in their browser." },
   disconnectAccount: { reason: "Removes a LinkedIn account and stops its campaigns: humans only." },
   setAccountPaused: { reason: "Account-level sending control; needs an accounts:write scope first.", later: true },
   updateAccountSettings: { reason: "Daily limits and sending safety settings: humans only." },
