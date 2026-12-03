@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
-import { ShieldCheck, Lock, EyeOff } from "lucide-react";
+import { ShieldCheck, Lock, EyeOff, Puzzle, ExternalLink } from "lucide-react";
 import { lookupConnectLink, STATE_MESSAGES } from "@/lib/accounts/connect-links";
 import { ConnectShell, WorkspaceBrand } from "../branding";
 import { StartConnectButton } from "./start-button";
+
+const UNILOGIN_URL = "https://chromewebstore.google.com/detail/unilogin/kmmoommiihbcemaebamojhchnnjhbkkl";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
@@ -45,7 +47,32 @@ export default async function ConnectLinkPage({ params }: PageProps<"/connect/[t
             <li className="flex gap-3"><EyeOff className="mt-0.5 size-4 shrink-0 text-primary" /><span>This doesn&apos;t give you access to {who}&apos;s workspace, and no account is created for you.</span></li>
             <li className="flex gap-3"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" /><span>Daily limits and pacing protect your account. Ask {who} to disconnect it at any time.</span></li>
           </ul>
-          <StartConnectButton token={token} />
+          <ol className="space-y-4">
+            <li className="flex gap-3">
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-medium text-primary-foreground">1</span>
+              <div className="grid gap-2">
+                <p className="text-sm">
+                  <span className="font-medium">Install the UniLogin extension for Google Chrome.</span>{" "}
+                  <span className="text-muted-foreground">It connects your LinkedIn from your own browser, so LinkedIn sees a normal sign-in.</span>
+                </p>
+                <a href={UNILOGIN_URL} target="_blank" rel="noopener noreferrer" className="inline-flex w-fit items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-sm font-medium hover:bg-accent">
+                  <Puzzle className="size-4 text-primary" />
+                  Get UniLogin from the Chrome Web Store
+                  <ExternalLink className="size-3.5 text-muted-foreground" />
+                </a>
+              </div>
+            </li>
+            <li className="flex gap-3">
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-medium text-primary-foreground">2</span>
+              <div className="grid flex-1 gap-2">
+                <p className="text-sm">
+                  <span className="font-medium">Continue to LinkedIn sign-in</span>{" "}
+                  <span className="text-muted-foreground">and choose the UniLogin tab.</span>
+                </p>
+                <StartConnectButton token={token} />
+              </div>
+            </li>
+          </ol>
           {found.link.label && <p className="text-center text-xs text-muted-foreground">Link: {found.link.label}</p>}
         </>
       )}
