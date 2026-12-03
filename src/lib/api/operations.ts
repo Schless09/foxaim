@@ -33,7 +33,7 @@ const findConnectionsInput = z.object({
   teammate_account_id: z.string().optional().describe("Only people this teammate's LinkedIn account is connected to (account ids come from the result's teammates)"),
   connected_after: z.string().optional().describe("Only people connected on or after this date (ISO 8601)"),
   connected_before: z.string().optional().describe("Only people connected before this date (ISO 8601)"),
-  status: z.enum(NETWORK_STATUSES).optional().describe("Where they stand in FoxAim: not_in_foxaim, prospect, in_campaign, not_in_campaign, has_conversation, no_conversation"),
+  status: z.enum(NETWORK_STATUSES).optional().describe("Where they stand in Recruitcha GTM: not_in_foxaim, prospect, in_campaign, not_in_campaign, has_conversation, no_conversation"),
   min_teammates: z.number().int().min(1).max(50).optional().describe("Only people at least this many teammates are connected to (2 = shared connections)"),
   sort: z.enum(NETWORK_SORTS).optional().describe("recent (default), oldest, name or most_shared"),
   limit: z.number().int().min(1).max(100).optional().describe("Maximum results (default 25)"),
@@ -46,7 +46,7 @@ export type ToolAnnotations = {
   readOnlyHint: boolean;
   destructiveHint?: boolean;
   idempotentHint?: boolean;
-  /** True when the operation can cause real-world effects outside FoxAim (LinkedIn outreach). */
+  /** True when the operation can cause real-world effects outside Recruitcha GTM (LinkedIn outreach). */
   openWorldHint: boolean;
 };
 
@@ -164,7 +164,7 @@ export const OPERATIONS: Operation[] = [
     name: "find_connections",
     title: "Search the team's LinkedIn network",
     description:
-      "Search everyone the team is connected to on LinkedIn: one entry per person with their headline, location, industry, current title and company (parsed from the headline and matched to company data with size, funding stage and industries, plus a match confidence), which teammates know them, when they connected, whether they're already a prospect (and in which campaigns) and any conversations. Filter by name, title, company, company size, funding stage, company industry, match confidence, headline words, location, industry, teammate, connection date, FoxAim status or shared connections. Use it to answer 'who do we know at Acme?' or 'which VPs of Sales do we know at Series A startups?', or to find warm leads; add them with add_prospects_to_campaign using their profile_url. Company data comes from headlines, so people whose headline names no company (about half) have no company and are left out by company filters; prefer min_match_confidence 'medium' when precision matters.",
+      "Search everyone the team is connected to on LinkedIn: one entry per person with their headline, location, industry, current title and company (parsed from the headline and matched to company data with size, funding stage and industries, plus a match confidence), which teammates know them, when they connected, whether they're already a prospect (and in which campaigns) and any conversations. Filter by name, title, company, company size, funding stage, company industry, match confidence, headline words, location, industry, teammate, connection date, Recruitcha GTM status or shared connections. Use it to answer 'who do we know at Acme?' or 'which VPs of Sales do we know at Series A startups?', or to find warm leads; add them with add_prospects_to_campaign using their profile_url. Company data comes from headlines, so people whose headline names no company (about half) have no company and are left out by company filters; prefer min_match_confidence 'medium' when precision matters.",
     method: "GET",
     path: "/network",
     scope: "prospects:read",

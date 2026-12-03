@@ -48,7 +48,7 @@ export type NetworkQuery = {
   /** Only people connected on or after / before these dates (ISO 8601). */
   connected_after?: string;
   connected_before?: string;
-  /** Where they stand in FoxAim. */
+  /** Where they stand in Recruitcha GTM. */
   status?: NetworkStatus;
   /** Only people at least this many teammates are connected to (2 = shared connections). */
   min_teammates?: number;

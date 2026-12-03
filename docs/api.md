@@ -1,4 +1,4 @@
-# FoxAim public API (v1)
+# Recruitcha GTM public API (v1)
 
 Base URL: `https://gtm.recruitcha.com/api/v1`
 
@@ -7,7 +7,7 @@ automation tools, or AI clients (Claude, Cursor, Codex).
 
 ## Authentication
 
-Create a key in FoxAim (Settings → API keys). Keys look like `fxa_...` and are
+Create a key in Recruitcha GTM (Settings → API keys). Keys look like `fxa_...` and are
 shown once. Send the key on every request:
 
 ```
@@ -170,7 +170,7 @@ Behaviour:
 - Existing prospects are reused as they are. Their custom fields are updated
   from the request, but standard fields (name, company, …) are not overwritten.
 - Adding prospects never launches or resumes a campaign. In a draft or paused
-  campaign they wait until someone starts it in FoxAim.
+  campaign they wait until someone starts it in Recruitcha GTM.
 - `missing_variables` is based on the data in the request.
 
 #### Leads your team is already connected to
@@ -200,7 +200,7 @@ that campaign's senders. Leads nobody knows are still assigned round robin.
 
 Each account's full connection list is imported in the background after it is
 connected. Until that finishes, the account is listed in `still_syncing` and
-the check may miss some connections. FoxAim still checks each lead's connection
+the check may miss some connections. Recruitcha GTM still checks each lead's connection
 status before sending, so nobody connected to the assigned sender gets a
 connection request.
 

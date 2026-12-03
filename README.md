@@ -1,4 +1,4 @@
-# Foxaim
+# Recruitcha GTM
 
 A multi-tenant LinkedIn outreach platform (an Aimfox / HeyReach alternative) built on
 **Next.js 16 (App Router) + Supabase + Unipile API v2**.
@@ -163,7 +163,7 @@ scheduler ──creates──▶ sending_jobs ──▶ executor ──▶ engin
 
 ### New connection detection
 
-Unipile v2 provides `relation.new`, but documents a delay of **up to 6 hours** for LinkedIn. Foxaim
+Unipile v2 provides `relation.new`, but documents a delay of **up to 6 hours** for LinkedIn. Recruitcha GTM
 combines three supported signals, all funnelled into one idempotent `recordNewConnection()`, which is
 deduplicated by `(account, person)`:
 
@@ -259,14 +259,14 @@ At most 10 drafts are generated per engine tick.
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn
-(`providers: ["google", "outlook", "imap"]`); Foxaim never sees the password. In the campaign builder, pick the
+(`providers: ["google", "outlook", "imap"]`); Recruitcha GTM never sees the password. In the campaign builder, pick the
 **Email sender** on the Senders step, then add **Email** steps (subject + body, both with spintax and `{{variables}}`).
 
 - **Send on acceptance.** Either set the “Invitation accepted” trigger to run steps and put the email there, or place
   the email after the connection request in the main sequence (it waits for acceptance, like a LinkedIn message). With
   a wait of 0 it is scheduled as soon as any of the acceptance signals above fires, and sent inside the campaign's
   sending window.
-- **Recipient.** The prospect's `email` (CSV import or API). If it's empty, Foxaim asks LinkedIn once, in live mode, for
+- **Recipient.** The prospect's `email` (CSV import or API). If it's empty, Recruitcha GTM asks LinkedIn once, in live mode, for
   the address a 1st-degree connection chose to share (best effort) and saves it. Prospects without an address skip the
   email step and continue the sequence; they are never dropped from the campaign.
 - **Own safety gate.** Email jobs live in `sending_jobs` but are claimed by `engine_claim_email_job`, which locks the
@@ -303,16 +303,16 @@ All endpoints were checked against https://developer.unipile.com/v2.0 (Dec 2026)
 Known limitations:
 
 - **v2 doesn't cache LinkedIn data.** Every read goes to LinkedIn through Unipile's limiter (about 100
-  reads per route per day by default). Foxaim relies on webhooks and keeps reconciliation sparse.
+  reads per route per day by default). Recruitcha GTM relies on webhooks and keeps reconciliation sparse.
 - **Account deletion:** no delete-account endpoint was found in the v2 docs. Removing an account in
-  Foxaim stops all activity and detaches it from the workspace; delete it in the Unipile dashboard if needed.
-- **Read receipts toward LinkedIn:** marking a conversation read in Foxaim is local, because the v2
+  Recruitcha GTM stops all activity and detaches it from the workspace; delete it in the Unipile dashboard if needed.
+- **Read receipts toward LinkedIn:** marking a conversation read in Recruitcha GTM is local, because the v2
   read-status endpoint wasn't verified.
 - `GET /v2/{acc}/chats/{chat_id}` is only used as a best-effort fallback to find the other participant
-  of a chat started outside Foxaim.
+  of a chat started outside Recruitcha GTM.
 - The exact error type for LinkedIn's weekly invitation limit (documented as 422 `cannot_resend_yet`)
   is matched on both type and detail.
-- Limits in Foxaim are conservative application safeguards, **not** LinkedIn-approved thresholds.
+- Limits in Recruitcha GTM are conservative application safeguards, **not** LinkedIn-approved thresholds.
 - LinkedIn contact emails: the `contact_info` field on profiles is read defensively. Unipile documents it in guides,
   not in the v2 reference, so if it isn't returned, prospects simply need an email from your import.
 - Email open/click tracking (`tracking_options`) is not enabled yet.

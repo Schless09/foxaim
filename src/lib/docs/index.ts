@@ -10,7 +10,7 @@ export const DOCS = [
     slug: "mcp",
     file: "mcp.md",
     title: "MCP server",
-    description: "Connect Claude, Cursor, Codex and other AI assistants to FoxAim with one click or an API key.",
+    description: "Connect Claude, Cursor, Codex and other AI assistants to Recruitcha GTM with one click or an API key.",
   },
   {
     slug: "api",

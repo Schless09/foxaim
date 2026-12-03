@@ -67,7 +67,7 @@ export function buildOpenApi(baseUrl: string) {
   return {
     openapi: "3.1.0",
     info: {
-      title: "FoxAim API",
+      title: "Recruitcha GTM API",
       version: "1.0.0",
       description: `Read campaigns and add LinkedIn prospects to them. Guide: ${base}/docs/api. Every operation is also an MCP tool at ${base}/mcp.`,
     },

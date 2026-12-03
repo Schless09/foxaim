@@ -97,7 +97,7 @@ export function Unibox(p: Props) {
                 onClick={() => nav({ f: key === "all" ? null : key, c: null })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
-                  p.filters.f === key ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground",
+                  p.filters.f === key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground",
                   key === "new" && p.filters.f !== key && p.newConnections > 0 && "bg-brand/10 text-brand",
                 )}
               >
@@ -401,7 +401,7 @@ function MessageBubble({ m }: { m: Message }) {
   const out = m.direction === "outbound";
   return (
     <div className={cn("flex py-0.5", out ? "justify-end" : "justify-start")}>
-      <div className={cn("max-w-[75%] rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap shadow-xs", out ? "rounded-br-md bg-foreground text-background" : "rounded-bl-md border bg-card")}>
+      <div className={cn("max-w-[75%] rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap shadow-xs", out ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md border bg-card")}>
         {m.body || <span className="italic opacity-60">(attachment or unsupported content)</span>}
         <div className={cn("mt-1 flex items-center justify-end gap-1 text-[10px]", out ? "text-background/60" : "text-muted-foreground")}>
           {format(new Date(m.sent_at), "p")}

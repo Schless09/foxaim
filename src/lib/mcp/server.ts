@@ -1,6 +1,6 @@
 import "server-only";
 /**
- * FoxAim MCP server: lets AI clients (Claude, Cursor, Codex, ...) read
+ * Recruitcha GTM MCP server: lets AI clients (Claude, Cursor, Codex, ...) read
  * campaigns and add LinkedIn prospects to them. Tools are generated from the
  * operations registry (src/lib/api/operations.ts), the same definitions the
  * REST API uses, so behaviour, validation and auditing are identical.
@@ -21,16 +21,16 @@ import { logger } from "@/lib/logger";
 export const MCP_SERVER_NAME = "foxaim";
 export const MCP_SERVER_VERSION = "1.0.0";
 
-export const MCP_INSTRUCTIONS = `FoxAim runs LinkedIn outreach campaigns (connection requests, messages, InMails) from the user's connected LinkedIn accounts.
+export const MCP_INSTRUCTIONS = `Recruitcha GTM runs LinkedIn outreach campaigns (connection requests, messages, InMails) from the user's connected LinkedIn accounts.
 
 Adding prospects to a campaign leads to real LinkedIn outreach to real people. Follow this workflow:
 1. list_campaigns to find the campaign. If several could match, ask the user which one.
 2. get_campaign to learn which personalization variables the sequence uses. Collect those for each prospect; custom variables go in custom_fields.
 3. add_prospects_to_campaign with dry_run=true (the default). Show the user the summary, any errors or missing variables, and the preview message.
 4. Check first_degree in the dry-run result. If first_degree.count > 0, some leads are already 1st-degree LinkedIn connections of someone on the team. Tell the user how many and with whom (e.g. "8 are already 1st connections: 5 with Sarah, 3 with Mike") and propose moving them into a separate message-only campaign sent by the teammate who knows them (first_degree="split"). The alternatives are keeping them in this campaign (first_degree="keep") or leaving them out (first_degree="skip"). Each lead goes to the workspace's primary sender (first_degree.primary_sender) whenever that account is one of the connected teammates and can send; otherwise to another connected teammate. If first_degree.still_syncing is not empty, mention that those teammates' connections are still being imported, so the count may be low.
-5. Only after the user confirms, call add_prospects_to_campaign again with the same prospects, the chosen first_degree option and dry_run=false. A split campaign is created as a draft: tell the user to review its message and launch it in FoxAim.
+5. Only after the user confirms, call add_prospects_to_campaign again with the same prospects, the chosen first_degree option and dry_run=false. A split campaign is created as a draft: tell the user to review its message and launch it in Recruitcha GTM.
 
-Before adding someone, find_prospects tells you whether they are already in FoxAim and which campaigns they are in.
+Before adding someone, find_prospects tells you whether they are already in Recruitcha GTM and which campaigns they are in.
 
 Prospects are identified by their LinkedIn profile URL (linkedin.com/in/...). Requests are safe to retry: nobody is added twice. Send at most ${MAX_INGEST_BATCH} prospects per call; split larger lists into several calls.`;
 

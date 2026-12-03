@@ -122,7 +122,7 @@ export function NetworkTable(p: {
         <Filter value={p.filters.match} onChange={(v) => nav({ match: v, page: null })} all="Any company match" options={[["high", "Confident company match"], ["medium", "Likely company match"], ["low", "Any company match"]]} />
         <Filter value={p.filters.teammate} onChange={(v) => nav({ teammate: v, page: null })} all="All teammates" options={p.teammates.map((t) => [t.id, `Connected to ${t.name}`])} />
         <Filter value={p.filters.connected} onChange={(v) => nav({ connected: v, page: null })} all="Connected any time" options={[["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["1y", "Last year"], ["older", "Over a year ago"]]} />
-        <Filter value={p.filters.status} onChange={(v) => nav({ status: v, page: null })} all="Any FoxAim status" options={[["not_in_foxaim", "Not in FoxAim yet"], ["prospect", "Saved as prospect"], ["in_campaign", "In a campaign"], ["not_in_campaign", "Not in any campaign"], ["has_conversation", "Has a conversation"], ["no_conversation", "No conversation yet"]]} />
+        <Filter value={p.filters.status} onChange={(v) => nav({ status: v, page: null })} all="Any Recruitcha GTM status" options={[["not_in_foxaim", "Not in Recruitcha GTM yet"], ["prospect", "Saved as prospect"], ["in_campaign", "In a campaign"], ["not_in_campaign", "Not in any campaign"], ["has_conversation", "Has a conversation"], ["no_conversation", "No conversation yet"]]} />
         <Filter value={p.filters.shared} onChange={(v) => nav({ shared: v, page: null })} all="Any number of teammates" options={[["2", "Known by 2+ teammates"]]} />
         <Filter value={p.filters.sort === "recent" ? "" : p.filters.sort} onChange={(v) => nav({ sort: v, page: null })} all="Newest connections" options={[["oldest", "Oldest connections"], ["name", "Name A to Z"], ["most_shared", "Most shared"]]} />
         {p.filtered && <Button variant="ghost" size="sm" onClick={() => { setQ(""); setTitle(""); setCompany(""); setLocation(""); setIndustry(""); router.push("/network"); }}>Clear filters</Button>}
@@ -151,7 +151,7 @@ export function NetworkTable(p: {
                 <TableHead>Person</TableHead>
                 <TableHead>Company</TableHead>
                 <TableHead>Connected to</TableHead>
-                <TableHead>In FoxAim</TableHead>
+                <TableHead>In Recruitcha GTM</TableHead>
                 <TableHead>Connected</TableHead>
                 <TableHead className="w-40" />
               </TableRow>

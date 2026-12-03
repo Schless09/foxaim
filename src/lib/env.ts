@@ -41,7 +41,7 @@ const schema = z.object({
    * Wilbur company warehouse (a separate Supabase project), read by the
    * company sync. Optional: without it the Network page still parses
    * headlines but has no company size or funding data. Read-only access is
-   * enough; FoxAim never writes to Wilbur.
+   * enough; Recruitcha GTM never writes to Wilbur.
    */
   WILBUR_SUPABASE_URL: z.string().url().optional(),
   WILBUR_SUPABASE_SECRET_KEY: z.string().min(10).optional(),

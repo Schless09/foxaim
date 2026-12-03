@@ -88,7 +88,7 @@ export function ApiKeysManager({ keys, apps, baseUrl, isAdmin }: { keys: KeyRow[
       >
         {keys.length === 0 ? (
           <div className="p-5">
-            <EmptyState icon={KeyRound} title="No API keys yet" description="Create a key to connect an AI assistant or script to FoxAim." action={<CreateKeyDialog baseUrl={baseUrl} />} />
+            <EmptyState icon={KeyRound} title="No API keys yet" description="Create a key to connect an AI assistant or script to Recruitcha GTM." action={<CreateKeyDialog baseUrl={baseUrl} />} />
           </div>
         ) : (
           <ul className="divide-y">
@@ -117,7 +117,7 @@ export function ApiKeysManager({ keys, apps, baseUrl, isAdmin }: { keys: KeyRow[
       <Section title="How keys work">
         <ul className="list-disc space-y-1.5 px-9 py-4 text-sm text-muted-foreground">
           <li>A key acts as the person who created it in this workspace. It stops working if they lose the manager role.</li>
-          <li>Keys are shown once. FoxAim only stores a fingerprint, so a lost key cannot be recovered: revoke it and create a new one.</li>
+          <li>Keys are shown once. Recruitcha GTM only stores a fingerprint, so a lost key cannot be recovered: revoke it and create a new one.</li>
           <li>Assistants preview additions first and can never launch or resume a campaign.</li>
           <li>Everything done with a key is recorded in the audit log.</li>
         </ul>

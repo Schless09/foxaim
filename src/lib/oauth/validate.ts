@@ -161,7 +161,7 @@ export function protectedResourceMetadata(base: string) {
     authorization_servers: [b],
     scopes_supported: [...ADVERTISED_SCOPES],
     bearer_methods_supported: ["header"],
-    resource_name: "FoxAim",
+    resource_name: "Recruitcha GTM",
     resource_documentation: `${b}/docs/mcp`,
   };
 }

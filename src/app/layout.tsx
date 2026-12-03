@@ -1,15 +1,15 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist_Mono, Outfit } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./globals.css";
 
-const sans = Geist({ variable: "--font-sans", subsets: ["latin"] });
+const sans = Outfit({ variable: "--font-sans", subsets: ["latin"] });
 const mono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: { default: "Foxaim", template: "%s · Foxaim" },
-  description: "LinkedIn outreach for teams: multi-account campaigns, unified inbox and connection tracking.",
+  title: { default: "Recruitcha GTM", template: "%s · Recruitcha GTM" },
+  description: "Signal-based client prospecting for recruiters: multi-account LinkedIn campaigns, a unified inbox and connection tracking.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

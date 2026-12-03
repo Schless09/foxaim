@@ -103,7 +103,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
         </div>
       )}
       <p className="mt-8 max-w-3xl text-xs text-muted-foreground">
-        Daily limits and pacing are safeguards enforced by Foxaim on every action, across all campaigns that share an account. They are not
+        Daily limits and pacing are safeguards enforced by Recruitcha GTM on every action, across all campaigns that share an account. They are not
         LinkedIn-approved thresholds: what is safe varies by account age, history and activity. Start conservatively.
       </p>
     </PageBody>

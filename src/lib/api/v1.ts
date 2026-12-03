@@ -36,9 +36,9 @@ function sendingNote(status: CampaignStatus): string {
     case "active":
       return "Active: new prospects are assigned to a sender and start the sequence within the campaign's working hours.";
     case "draft":
-      return "Draft: new prospects are queued and nothing is sent until someone launches the campaign in FoxAim.";
+      return "Draft: new prospects are queued and nothing is sent until someone launches the campaign in Recruitcha GTM.";
     case "paused":
-      return "Paused: new prospects are queued and nothing is sent until the campaign is resumed in FoxAim.";
+      return "Paused: new prospects are queued and nothing is sent until the campaign is resumed in Recruitcha GTM.";
     default:
       return "Closed: this campaign no longer accepts prospects.";
   }

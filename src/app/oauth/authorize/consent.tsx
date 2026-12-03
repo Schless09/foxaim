@@ -42,7 +42,7 @@ export function ConsentForm(props: {
           <Link2 className="size-5" />
         </div>
         <h1 className="text-lg font-semibold tracking-tight">
-          Connect <span className="break-all">{props.clientName}</span> to FoxAim
+          Connect <span className="break-all">{props.clientName}</span> to Recruitcha GTM
         </h1>
         <p className="text-sm text-muted-foreground">
           Signed in as {props.userEmail}. After you approve, you&apos;ll be sent back to <b className="break-all">{props.redirectHost}</b>.

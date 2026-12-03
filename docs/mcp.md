@@ -1,11 +1,11 @@
-# FoxAim MCP server
+# Recruitcha GTM MCP server
 
-Connect Claude, Cursor, Codex and other MCP clients to FoxAim so they can look
+Connect Claude, Cursor, Codex and other MCP clients to Recruitcha GTM so they can look
 up campaigns and add LinkedIn prospects for you.
 
 - Endpoint: `https://gtm.recruitcha.com/mcp` (Streamable HTTP)
 - Auth, either:
-  - **OAuth ("Connect")**: add the URL as a connector and sign in to FoxAim when
+  - **OAuth ("Connect")**: add the URL as a connector and sign in to Recruitcha GTM when
     the client asks. No key to copy. Works in claude.ai, Claude Desktop, Claude
     Code, Cursor and any client that supports MCP OAuth.
   - **API key**: create one in Settings → API keys and send it as
@@ -21,7 +21,7 @@ up campaigns and add LinkedIn prospects for you.
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
 | `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems, a message preview and which leads are already 1st-degree connections of a teammate, without saving. The assistant is instructed to show you the preview, offer to move already-connected leads into a separate message campaign sent by the teammate who knows them, and only add for real after you confirm. |
 | `find_prospects` | `prospects:read` | Looks people up by LinkedIn URL, name, company, campaign or tag, with their tags and campaign status. Handy for "is this person already in a campaign?" |
-| `find_connections` | `prospects:read` | Searches the team's whole LinkedIn network: who knows whom, title and company (from the headline, matched to company data with size, funding stage and industries), location, industry, when they connected, and whether they're already in FoxAim. Handy for "who do we know at Acme?" or "which sales leaders do we know at Series A startups?" |
+| `find_connections` | `prospects:read` | Searches the team's whole LinkedIn network: who knows whom, title and company (from the headline, matched to company data with size, funding stage and industries), location, industry, when they connected, and whether they're already in Recruitcha GTM. Handy for "who do we know at Acme?" or "which sales leaders do we know at Series A startups?" |
 | `tag_prospects` | `prospects:write` | Adds tags to existing prospects by id or LinkedIn URL. |
 | `list_templates` | `campaigns:read` | Lists saved message templates. |
 | `whoami` | any | Shows which workspace and permissions the connection has. |
@@ -35,7 +35,7 @@ campaigns are never launched or resumed by the assistant.
 ### claude.ai and Claude Desktop
 
 Settings → Connectors → Add custom connector, enter `https://gtm.recruitcha.com/mcp`,
-then click Connect. FoxAim asks you to sign in, choose a workspace and allow
+then click Connect. Recruitcha GTM asks you to sign in, choose a workspace and allow
 access. You need the manager role in that workspace.
 
 ### Claude Code, Cursor and other clients
@@ -120,7 +120,7 @@ Bridge through `mcp-remote`, which runs locally and adds the header:
 
 ## Example prompts
 
-- "Which FoxAim campaigns are active?"
+- "Which Recruitcha GTM campaigns are active?"
 - "Add these 12 people from this spreadsheet to the Founders campaign. Show me a preview first."
 - "What variables does the Q1 Agencies campaign need? Fill pain_point from the notes column."
 - "Who on the team knows someone at Stripe? Add the VPs to the Founders campaign."
