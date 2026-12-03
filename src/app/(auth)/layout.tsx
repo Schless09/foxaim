@@ -16,7 +16,9 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
               Smarter Prospecting <span className="bg-gradient-to-r from-[#4f46e5] to-[#8b5cf6] bg-clip-text text-transparent">on Autopilot</span>
             </p>
             <p className="text-base font-light text-muted-foreground">
-              Every connection, every reply, every LinkedIn account. Safety limits enforced on every action.
+              Every connection, every reply, every LinkedIn account.
+              <br />
+              Safety limits enforced on every action.
             </p>
           </blockquote>
         </div>
