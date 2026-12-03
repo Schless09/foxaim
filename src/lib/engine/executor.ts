@@ -20,6 +20,7 @@ import { stepsForTrack, trackOf, triggersOf, waitsForConnection } from "@/lib/ca
 import { applyAccept } from "@/lib/campaigns/transitions";
 import { normalizeEmail } from "@/lib/email/address";
 import { claimJob } from "./safety";
+import { CONNECTION_SYNC_RETRY_NOTE, connectionSyncRetryDelay } from "./connection-retry";
 import { emailHtmlFromText } from "./render";
 import { NO_EMAIL_ACCOUNT } from "./scheduler";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
@@ -33,6 +34,12 @@ type Ctx = { job: SendingJob; account: LinkedInAccount; emailAccount: EmailAccou
 class SkipProspect extends Error {}
 /** Only this step can't run for the prospect (e.g. no email address): move on to the next step. */
 class SkipStep extends Error {}
+/** Nothing was sent; try the same job again later (e.g. LinkedIn hasn't caught up with an accepted invitation). */
+class RetryLater extends Error {
+  constructor(message: string, readonly delayMinutes: number, readonly note: string) {
+    super(message);
+  }
+}
 
 export async function executeJob(jobId: string): Promise<ExecResult> {
   const admin = createAdminClient();
@@ -136,6 +143,10 @@ async function perform(ctx: Ctx): Promise<ActionResult> {
     case "inmail": {
       const profile = await resolveTarget(ctx);
       if (ctx.job.action === "message" && profile.specifics?.network_distance !== "FIRST_DEGREE") {
+        const delay = connectionSyncRetryDelay({ attempt: ctx.job.attempts, knownConnected: await knownConnected(ctx) });
+        if (delay !== null) {
+          throw new RetryLater(`LinkedIn still shows ${profile.specifics?.network_distance ?? "no connection"} after the invitation was accepted`, delay, CONNECTION_SYNC_RETRY_NOTE);
+        }
         throw new SkipProspect("Not a 1st-degree connection; LinkedIn messages require a connection");
       }
       if (ctx.job.action === "inmail" && profile.specifics?.can_send_inmail === false) {
@@ -215,6 +226,13 @@ export function linkedInContactEmail(profile: unknown): string | null {
     if (n) return n;
   }
   return null;
+}
+
+/** We have our own evidence (webhook, inbox or relations sync) that the prospect is connected to this sender. */
+async function knownConnected(ctx: Ctx): Promise<boolean> {
+  if (!ctx.job.campaign_prospect_id) return false;
+  const { data } = await createAdminClient().from("campaign_prospects").select("connection_status").eq("id", ctx.job.campaign_prospect_id).maybeSingle();
+  return data?.connection_status === "connected";
 }
 
 async function findChat(ctx: Ctx, providerId: string): Promise<string | null> {
@@ -367,6 +385,14 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
   const message = describeUnipileError(e);
   const jobId = ctx.job.id;
 
+  if (e instanceof RetryLater) {
+    await requeue(ctx, e.delayMinutes * 60, e.message, "awaiting_connection");
+    if (ctx.job.campaign_prospect_id) {
+      await admin.from("campaign_prospects").update({ last_error: e.note }).eq("id", ctx.job.campaign_prospect_id);
+    }
+    await log(ctx, "blocked", { error: e.message, retry_in_minutes: e.delayMinutes, attempt: ctx.job.attempts });
+    return { jobId, outcome: "deferred", detail: e.message };
+  }
   if (e instanceof SkipStep) {
     await admin.from("sending_jobs").update({ status: "failed", last_error: e.message, completed_at: now.toISOString() }).eq("id", jobId);
     await log(ctx, "failure", { error: e.message, skipped_step: true });
@@ -512,9 +538,9 @@ async function handleEmailFailure(ctx: Ctx, e: UnipileError, message: string): P
 }
 
 /** Puts a not-sent job back in the queue, keeping its already-rendered message. */
-async function requeue(ctx: Ctx, delaySeconds: number, reason: string) {
+async function requeue(ctx: Ctx, delaySeconds: number, reason: string, deferReason = "error_backoff") {
   await createAdminClient()
     .from("sending_jobs")
-    .update({ status: ctx.job.action === "manual_message" ? "failed" : "scheduled", scheduled_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), last_error: reason, defer_reason: "error_backoff" })
+    .update({ status: ctx.job.action === "manual_message" ? "failed" : "scheduled", scheduled_at: new Date(Date.now() + delaySeconds * 1000).toISOString(), last_error: reason, defer_reason: deferReason })
     .eq("id", ctx.job.id);
 }
