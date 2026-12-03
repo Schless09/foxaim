@@ -113,4 +113,25 @@ describe.skipIf(!dbEnabled)("sending safety gate (engine_claim_job)", () => {
       pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key) values ($1,$2,'message','cp:1:step:1')", [ws, account]),
     ).rejects.toThrow(/duplicate key/);
   });
+  it("deleting a prospect cancels their outreach but keeps manual replies", async () => {
+    const prospect = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'d','del/1') returning id", [ws])).rows[0].id;
+    const other = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'d','del/2') returning id", [ws])).rows[0].id;
+    const campaign = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'Del','active') returning id", [ws])).rows[0].id;
+    const cp = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'in_progress') returning id", [ws, campaign, prospect, account])).rows[0].id;
+    const cpOther = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'in_progress') returning id", [ws, campaign, other, account])).rows[0].id;
+    const mk = async (action: string, p: string, c: string | null) =>
+      (await pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key, prospect_id, campaign_id, campaign_prospect_id) values ($1,$2,$3,$4,$5,$6,$7) returning id", [ws, account, action, `del${n++}`, p, c ? campaign : null, c])).rows[0].id as string;
+    const step = await mk("message", prospect, cp);
+    const manual = await mk("manual_message", prospect, null);
+    const untouched = await mk("message", other, cpOther);
+
+    await pool.query("update prospects set deleted_at = now() where id = $1", [prospect]);
+
+    const status = async (id: string) => (await pool.query("select status, last_error from sending_jobs where id = $1", [id])).rows[0];
+    expect(await status(step)).toEqual({ status: "cancelled", last_error: "prospect_deleted" });
+    expect((await status(manual)).status).toBe("scheduled");
+    expect((await status(untouched)).status).toBe("scheduled");
+    const cps = await pool.query("select id, status from campaign_prospects where id in ($1,$2) order by id = $1 desc", [cp, cpOther]);
+    expect(cps.rows.map((r) => r.status)).toEqual(["skipped", "in_progress"]);
+  });
 });

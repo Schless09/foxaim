@@ -25,7 +25,7 @@ per-person LinkedIn profile reads (about 100 per account per day).
    Unipile guidance (random skip, else 1 to 3 pages of 50; ~1,450 a day per
    account). New connections are saved by `recordNewConnection`.
 4. **Network page** `/network` and the `find_connections` operation
-   (`GET /api/v1/network`, MCP tool): `src/lib/network.ts`, view `team_network`.
+   (`GET /api/v1/network`, MCP tool): `src/lib/network.ts`, table `network_people` (was the `team_network` view).
    Message button opens or starts a Unibox conversation (`src/app/(app)/network/actions.ts`).
 
 ## Production database state
@@ -69,7 +69,7 @@ per-person LinkedIn profile reads (about 100 per account per day).
   that location/industry actually arrive on relations. Check real rows in
   `linkedin_relations` once the re-import has run.
 
-## Built 2026-12-04 (branch claude/eager-cannon-baefab, not merged, migration NOT applied)
+## Built 2026-12-04 (merged in PR #2, migration applied)
 
 - Migration `20261204000001_network_people` (paste-ready, tested twice against a
   production-shaped DB: `notes/paste-20261204000001-network-people.sql`):
@@ -78,8 +78,9 @@ per-person LinkedIn profile reads (about 100 per account per day).
   per workspace + person, maintained by statement-level triggers on
   linkedin_relations, prospects, campaign_prospects, conversations), pg_trgm
   indexes, `match_company`, `network_apply_matches`,
-  `market_companies_finalize_sync`, `network_match_stats`. Keeps the
-  `team_network` view so the old code works until deploy; drop it later.
+  `market_companies_finalize_sync`, `network_match_stats`. Applied in
+  production and merged (PR #2). The old `team_network` view is dropped by
+  `20261205000001_drop_team_network` (paste script in `notes/`).
 - `src/lib/companies/`: `headline.ts` (parser), `normalize.ts` (size bands,
   funding stages, row mapping), `sync.ts` (Wilbur copy, resumable, daily),
   `match.ts` (parse + match queue). Cron `/api/cron/companies` every 10 min.

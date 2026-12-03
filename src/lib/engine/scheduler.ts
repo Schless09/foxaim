@@ -192,6 +192,10 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Do not contact", next_action_at: null }).eq("id", cp.id);
     return false;
   }
+  if ((prospect as Prospect).deleted_at) {
+    await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Prospect deleted", next_action_at: null }).eq("id", cp.id);
+    return false;
+  }
   // AI-written step: the model drafts it and a person reviews it on the Drafts page.
   if (step.ai_mode && AI_ACTIONS.includes(step.action)) {
     if (budget.drafts <= 0) return false; // stays due: next tick

@@ -75,6 +75,8 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
   try {
     // Never contact someone who asked to stop (manual Unibox replies are the user's own choice).
     if (ctx.prospect?.do_not_contact && ctx.job.action !== "manual_message") throw new SkipProspect("Do not contact");
+    // A deleted prospect is never contacted by a campaign (the DB trigger also cancels their jobs on delete).
+    if (ctx.prospect?.deleted_at && ctx.job.action !== "manual_message") throw new SkipProspect("Prospect deleted");
     const result = ctx.testMode ? await simulate(ctx) : await perform(ctx);
     await markSucceeded(ctx, result);
     return { jobId, outcome: ctx.testMode ? "simulated" : "succeeded" };
