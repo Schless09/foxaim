@@ -1,4 +1,5 @@
 import "server-only";
+import { queueAtlasOnReply } from "@/lib/atlas/queue";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
@@ -258,6 +259,7 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
 
   if (inserted && !outbound) {
     await handleReply(account, conversation);
+    await queueAtlasOnReply({ workspaceId: account.workspace_id, accountId: account.id, prospectId: conversation.prospect_id, conversationId: conversation.id });
     const who = conversation.attendee_name ?? attendee.name ?? "A contact";
     await notifyWorkspace(account.workspace_id, {
       kind: "message_received",

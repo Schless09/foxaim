@@ -16,7 +16,7 @@ import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { askOwnerToConnect, dismissNewConnection, getOwnerRequestStatus, markRead, sendReply, setConversationStatus } from "./actions";
+import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, markRead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
 import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
 
@@ -420,6 +420,7 @@ function ContactPanel({ conversation: c, account, info, canEdit, onNoteAdded }: 
         </Row>
         {info?.enrollment && <Row label="Sequence status"><ProspectStatusBadge status={info.enrollment.status} /></Row>}
         {info?.enrollment?.campaign && c.prospect_id && <OwnerRow conversationId={c.id} campaignId={info.enrollment.campaign.id} canEdit={canEdit} />}
+        {c.prospect_id && <AtlasRow conversationId={c.id} canEdit={canEdit} />}
         {p?.email && <Row label="Email"><a href={`mailto:${p.email}`} className="truncate hover:underline">{p.email}</a></Row>}
       </dl>
       {p && (
@@ -515,6 +516,49 @@ function OwnerRow({ conversationId, campaignId, canEdit }: { conversationId: str
         </Button>
       ) : (
         <span className="text-muted-foreground">{retryable ? `${r.owner}'s request ${OWNER_JOB_LABEL[r.jobStatus]}` : "Not requested"}</span>
+      )}
+    </Row>
+  );
+}
+
+/** Atlas sync state for this person, with a button to send them now. */
+function AtlasRow({ conversationId, canEdit }: { conversationId: string; canEdit: boolean }) {
+  const [loaded, setLoaded] = useState<{ key: string; data: AtlasStatus | null } | null>(null);
+  const status = loaded?.key === conversationId ? loaded.data : null;
+  const [pending, start] = useTransition();
+  useEffect(() => {
+    let live = true;
+    void getAtlasStatus({ conversationId }).then((r) => live && r.ok && setLoaded({ key: conversationId, data: r.data }));
+    return () => { live = false; };
+  }, [conversationId]);
+  if (!status?.connected) return null;
+  const item = status.item;
+  const send = (audience: CampaignAudience) => start(async () => {
+    const r = await sendToAtlas({ conversationId, audience });
+    if (!r.ok) return void toast.error(r.error);
+    setLoaded({ key: conversationId, data: r.data });
+    toast.success(`Sending to Atlas as a ${audience === "recruiting" ? "candidate" : "contact"}`);
+  });
+  const kind = (a: CampaignAudience | null) => (a === "business_development" ? "contact" : "candidate");
+  const buttons = (label: string) =>
+    !canEdit ? null : status.suggested && label !== "Retry" ? (
+      <Button size="xs" variant="outline" disabled={pending} onClick={() => send(status.suggested!)}>{label} as {kind(status.suggested)}</Button>
+    ) : (
+      <span className="flex gap-1">
+        <Button size="xs" variant="outline" disabled={pending} onClick={() => send("recruiting")}>Candidate</Button>
+        <Button size="xs" variant="outline" disabled={pending} onClick={() => send("business_development")}>Contact</Button>
+      </span>
+    );
+  return (
+    <Row label="Atlas">
+      {item?.status === "synced" ? (
+        <span title={item.syncedAt ? `Synced ${formatDistanceToNowStrict(new Date(item.syncedAt), { addSuffix: true })}` : undefined}><Pill tone="green">In Atlas as {kind(item.audience)}</Pill></span>
+      ) : item?.status === "pending" ? (
+        <span title={item.error ?? undefined}><Pill tone="gray">{item.error ? "Retrying" : "Sending"}</Pill></span>
+      ) : item ? (
+        <span className="flex items-center gap-1.5" title={item.error ?? undefined}><Pill tone="red">Not synced</Pill>{buttons("Retry")}</span>
+      ) : (
+        buttons("Add")
       )}
     </Row>
   );

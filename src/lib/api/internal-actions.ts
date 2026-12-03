@@ -74,6 +74,12 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   setCampaignOwners: { reason: "Chooses which accounts own relationships for a campaign; needs campaigns:write.", later: true },
   askOwnerToConnect: { reason: "Sends a LinkedIn connection request from a relationship owner: a human triggers it from the Unibox." },
   getOwnerRequestStatus: { reason: "Unibox UI state for the ask-an-owner button." },
+  connectAtlas: { reason: credentials },
+  updateAtlasSettings: { reason: "Atlas integration settings: admin UI only." },
+  disconnectAtlas: { reason: credentials },
+  retryAtlasFailures: { reason: "Operational retry for the Atlas sync queue: Settings UI only." },
+  getAtlasStatus: { reason: "Unibox UI state for the Atlas sync row." },
+  sendToAtlas: { reason: "Writes to the workspace's Atlas account; a person triggers it from the Unibox.", later: true },
 
   // Prospects
   deleteProspects: { reason: "Destructive; keep in the app until there is a reviewed delete flow." },

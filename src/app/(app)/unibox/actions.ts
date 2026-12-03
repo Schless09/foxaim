@@ -10,6 +10,8 @@ import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { getOwnerStatus, requestOwnerConnection } from "@/lib/campaigns/owners";
+import { atlasConnected, outreachCampaign, queueAtlasManually } from "@/lib/atlas/queue";
+import { CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -89,4 +91,45 @@ export const askOwnerToConnect = action(ownerTarget, async ({ conversationId, ca
   const status = await requestOwnerConnection({ workspaceId: workspace.id, campaignId, prospectId, userId: user.id });
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.owner_connection_requested", entityType: "campaign", entityId: campaignId, metadata: { prospect_id: prospectId, state: status.request.state } });
   return status;
+});
+
+export type AtlasStatus = {
+  connected: boolean;
+  /** The audience of the campaign that reached this person, if any. */
+  suggested: CampaignAudience | null;
+  item: { status: "pending" | "synced" | "failed" | "skipped"; audience: CampaignAudience | null; error: string | null; syncedAt: string | null; updatedAt: string } | null;
+};
+
+async function atlasStatus(workspaceId: string, prospectId: string, accountId: string): Promise<AtlasStatus> {
+  const admin = createAdminClient();
+  const [connected, campaign, { data: item }] = await Promise.all([
+    atlasConnected(workspaceId),
+    outreachCampaign(workspaceId, prospectId, accountId),
+    admin.from("atlas_sync_items").select("status, audience, last_error, synced_at, updated_at").eq("workspace_id", workspaceId).eq("prospect_id", prospectId).maybeSingle(),
+  ]);
+  return {
+    connected,
+    suggested: campaign?.audience ?? null,
+    item: item
+      ? { status: item.status as NonNullable<AtlasStatus["item"]>["status"], audience: item.audience as CampaignAudience | null, error: item.last_error as string | null, syncedAt: item.synced_at as string | null, updatedAt: item.updated_at as string }
+      : null,
+  };
+}
+
+export const getAtlasStatus = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
+  const { conv } = await loadConversation(conversationId, "viewer");
+  if (!conv.prospect_id) return null;
+  return atlasStatus(conv.workspace_id as string, conv.prospect_id as string, conv.account_id as string);
+});
+
+/** Sends the person to Atlas now as a candidate or a contact (again, if already there: adds a fresh note). */
+export const sendToAtlas = action(z.object({ conversationId: z.string().uuid(), audience: z.enum(CAMPAIGN_AUDIENCES) }), async ({ conversationId, audience }) => {
+  const { conv, user, workspace } = await loadConversation(conversationId, "member");
+  if (!conv.prospect_id) throw new UserFacingError("This person isn't a prospect yet");
+  await enforceRateLimit(`atlas-send:${user.id}`, 60, 60);
+  if (!(await atlasConnected(workspace.id))) throw new UserFacingError("Connect Atlas in Settings first");
+  const campaign = await outreachCampaign(workspace.id, conv.prospect_id as string, conv.account_id as string);
+  await queueAtlasManually({ workspaceId: workspace.id, prospectId: conv.prospect_id as string, conversationId: conv.id as string, audience, campaignId: campaign?.campaignId ?? null, userId: user.id });
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "atlas.sync_requested", entityType: "prospect", entityId: conv.prospect_id as string, metadata: { audience } });
+  return atlasStatus(workspace.id, conv.prospect_id as string, conv.account_id as string);
 });
