@@ -127,6 +127,10 @@ describe.skipIf(!dbEnabled)("tenant isolation & RLS", () => {
     await expect(
       asUser(pool, alice, (c) => c.query("update email_accounts set status = 'running', next_action_at = null where id = $1", [mailbox])),
     ).rejects.toThrow(/permission denied/);
+    // Pausing is engine state too: setEmailAccountPaused writes it with the service role after its role check.
+    await expect(
+      asUser(pool, alice, (c) => c.query("update email_accounts set is_paused = false, paused_reason = null where id = $1", [mailbox])),
+    ).rejects.toThrow(/permission denied/);
   });
 
   it("set-based policies keep the same visibility rules", async () => {

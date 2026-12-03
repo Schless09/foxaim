@@ -127,13 +127,16 @@ export const reconnectEmailAccount = action(z.object({ emailAccountId: z.string(
 });
 
 export const setEmailAccountPaused = action(z.object({ emailAccountId: z.string().uuid(), paused: z.boolean() }), async ({ emailAccountId, paused }) => {
-  const { supabase, workspace, user } = await loadEmailAccount(emailAccountId, "manager");
+  const { workspace, user } = await loadEmailAccount(emailAccountId, "manager");
   // Pending email jobs are held by the email safety gate while the mailbox is paused.
+  // Pause state and pacing are engine-owned columns that clients cannot write
+  // (20261206000001_db_hardening), so the role-checked action writes them with the service role.
   check(
-    await supabase
+    await createAdminClient()
       .from("email_accounts")
       .update(paused ? { is_paused: true, paused_reason: "Paused manually", paused_at: new Date().toISOString() } : { is_paused: false, paused_reason: null, paused_at: null, next_action_at: null })
-      .eq("id", emailAccountId),
+      .eq("id", emailAccountId)
+      .eq("workspace_id", workspace.id),
   );
   await audit({ workspaceId: workspace.id, actorId: user.id, action: paused ? "email_account.paused" : "email_account.resumed", entityType: "email_account", entityId: emailAccountId });
   revalidatePath("/accounts");
