@@ -9,7 +9,7 @@ import { isValidTimeZone } from "@/lib/engine/window";
 import { hasRole } from "@/lib/db/types";
 
 export const updateWorkspaceSettings = action(
-  z.object({ test_mode: z.boolean(), default_timezone: z.string().refine(isValidTimeZone, "Unknown timezone"), webhook_retention_days: z.number().int().min(1).max(90) }),
+  z.object({ test_mode: z.boolean(), default_timezone: z.string().refine(isValidTimeZone, "Unknown timezone"), webhook_retention_days: z.number().int().min(1).max(90), contact_cooldown_days: z.number().int().min(0, "Use 0 to turn the cooldown off").max(45, "The cooldown can be at most 45 days") }),
   async (input) => {
     const { supabase, workspace, user } = await requireWorkspace("admin");
     check(await supabase.from("workspace_settings").update(input).eq("workspace_id", workspace.id));

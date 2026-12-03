@@ -48,7 +48,7 @@ export function EmergencyStop({ active, since, canEngage, canRelease }: { active
   );
 }
 
-export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial: { test_mode: boolean; default_timezone: string; webhook_retention_days: number }; canEdit: boolean; liveMode: boolean }) {
+export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial: { test_mode: boolean; default_timezone: string; webhook_retention_days: number; contact_cooldown_days: number }; canEdit: boolean; liveMode: boolean }) {
   const [v, setV] = useState(initial);
   const [pending, start] = useTransition();
   const router = useRouter();
@@ -74,6 +74,9 @@ export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial:
         </Field>
         <Field label="Webhook log retention (days)" hint="Processed webhook payloads are deleted after this period">
           <Input type="number" min={1} max={90} value={v.webhook_retention_days} onChange={(e) => setV({ ...v, webhook_retention_days: Number(e.target.value) })} />
+        </Field>
+        <Field label="Contact cooldown (days)" hint="A campaign won't reach someone another sender account contacted within this many days. Relationship owners' requests and your own replies are exempt. 0 turns it off; 45 at most.">
+          <Input type="number" min={0} max={45} value={v.contact_cooldown_days} onChange={(e) => setV({ ...v, contact_cooldown_days: Number(e.target.value) })} />
         </Field>
       </div>
       {canEdit && <Button disabled={pending} onClick={() => save()}>Save changes</Button>}

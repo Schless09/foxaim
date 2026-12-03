@@ -14,7 +14,7 @@ import { getOwnerStatus, requestOwnerConnection } from "@/lib/campaigns/owners";
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
   const supabase = await createClient();
-  const { data: conv } = await supabase.from("conversations").select("id, workspace_id, account_id, attendee_provider_id").eq("id", id).maybeSingle();
+  const { data: conv } = await supabase.from("conversations").select("id, workspace_id, account_id, attendee_provider_id, prospect_id").eq("id", id).maybeSingle();
   if (!conv) throw new UserFacingError("Conversation not found");
   const ctx = await requireWorkspace(min, conv.workspace_id as string);
   return { ...ctx, conv };
@@ -33,7 +33,7 @@ export const sendReply = action(z.object({ conversationId: z.string().uuid(), te
     .from("sending_jobs")
     .insert({
       workspace_id: workspace.id, account_id: conv.account_id, action: "manual_message", idempotency_key: `manual:${nonce}`,
-      conversation_id: conv.id, target_provider_id: conv.attendee_provider_id, rendered_message: text, template_body: text, max_attempts: 1, created_by: user.id,
+      conversation_id: conv.id, prospect_id: conv.prospect_id ?? null, target_provider_id: conv.attendee_provider_id, rendered_message: text, template_body: text, max_attempts: 1, created_by: user.id,
     })
     .select("id")
     .single();
@@ -72,9 +72,8 @@ const ownerTarget = z.object({ conversationId: z.string().uuid(), campaignId: z.
 
 async function ownerContext(conversationId: string, min: "viewer" | "member") {
   const ctx = await loadConversation(conversationId, min);
-  const { data } = await ctx.supabase.from("conversations").select("prospect_id").eq("id", conversationId).single();
-  if (!data?.prospect_id) throw new UserFacingError("This conversation isn't linked to a prospect");
-  return { ...ctx, prospectId: data.prospect_id as string };
+  if (!ctx.conv.prospect_id) throw new UserFacingError("This conversation isn't linked to a prospect");
+  return { ...ctx, prospectId: ctx.conv.prospect_id as string };
 }
 
 /** The campaign's relationship owners and whether one was asked to connect with this person. */

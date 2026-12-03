@@ -139,6 +139,13 @@ scheduler ──creates──▶ sending_jobs ──▶ executor ──▶ engin
   working hours in the account's timezone, randomized pacing with cooldowns, and per-action plus total
   daily ceilings across **all** campaigns that share the account. Only then does it consume quota.
   Concurrency tests prove ceilings hold under parallel claims.
+- **Contact cooldown:** one person is never worked by two sender accounts at once. Before a campaign
+  job sends, the gate checks whether a different account in the workspace contacted the same person
+  (invite, message, InMail, manual reply, or a message sent from the LinkedIn app) within the
+  workspace's cooldown (default and maximum 45 days; 0 turns it off). If so, the job is cancelled and
+  the prospect is skipped with the reason. The check runs under a per-prospect lock, so concurrent
+  claims can't both pass. Same-account follow-ups, profile visits, manual replies and
+  relationship-owner requests are exempt.
 - Manual Unibox replies use the same gate. They skip hours and pacing but respect health, emergency
   stop, and the message ceiling.
 - Each job has an idempotency key (`cp:<enrollment>:step:<step>`) and stores the **template and the

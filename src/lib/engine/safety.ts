@@ -37,4 +37,5 @@ export const DEFER_REASON_LABELS: Record<string, string> = {
   daily_inmail_limit: "Daily InMail limit reached",
   daily_profile_visit_limit: "Daily profile visit limit reached",
   error_backoff: "Retrying after an error",
+  recently_contacted: "Another account contacted this person recently",
 };
