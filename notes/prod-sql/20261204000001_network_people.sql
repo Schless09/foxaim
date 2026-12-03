@@ -1,27 +1,31 @@
 -- Paste into the Supabase SQL Editor (FoxAim project) and run once. Safe to re-run.
--- Applies migration 20261204000001_network_people, records it, then prints checks that should all be true.
+-- Applies migration 20261204000001_network_people, then prints checks that should all be true.
+-- Production has no supabase_migrations.schema_migrations table; the migration is
+-- recorded there only if it exists.
 begin;
 
--- Guard: stop (changing nothing) if any object this migration creates already
--- exists from somewhere else. Skipped when the migration is already recorded.
+-- Guards. Stop, changing nothing, if this is not the FoxAim database, or if
+-- an object this migration creates already exists from somewhere else.
 do $$
 declare clash text;
 begin
-  -- Wrong project? FoxAim has these; Wilbur and other projects don't.
-  if to_regclass('public.linkedin_relations') is null or to_regclass('public.workspaces') is null
-     or to_regclass('supabase_migrations.schema_migrations') is null then
-    raise exception 'Not applied: this does not look like the FoxAim database (missing linkedin_relations, workspaces or supabase_migrations.schema_migrations). Check the project picker.';
+  if to_regclass('public.linkedin_relations') is null or to_regclass('public.workspaces') is null then
+    raise exception 'Not applied: this does not look like the FoxAim database (missing linkedin_relations or workspaces). Check the project picker.';
   end if;
-  if exists (select 1 from supabase_migrations.schema_migrations where version = '20261204000001') then return; end if;
+  -- Already applied by this script before: re-running is fine.
+  if to_regclass('public.network_people') is not null
+     and obj_description(to_regclass('public.network_people'), 'pg_class') = 'foxaim migration 20261204000001_network_people' then
+    return;
+  end if;
   select string_agg(x, ', ') into clash from (
     select 'table ' || c.relname as x from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'public' and c.relname in ('company_directory', 'company_sync_state', 'network_people')
     union all
     select 'function ' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-      where n.nspname = 'public' and p.proname in (
+      where n.nspname = 'public' and (p.proname in (
         'network_company_name_key', 'network_size_min', 'network_size_band', 'network_linkedin_company_key',
         'network_people_refresh', 'network_people_refresh_flags', 'match_network_companies', 'network_match_stats')
-        or (n.nspname = 'public' and p.proname like 'tg\_network\_people\_%')
+        or p.proname like 'tg\_network\_people\_%')
   ) s;
   if clash is not null then
     raise exception 'Not applied: these already exist in public and would be overwritten: %', clash;
@@ -189,6 +193,9 @@ create table if not exists public.network_people (
   updated_at timestamptz not null default now(),
   primary key (workspace_id, provider_id)
 );
+
+-- Marker the paste-ready script uses to recognise a re-run.
+comment on table public.network_people is 'foxaim migration 20261204000001_network_people';
 
 create index if not exists network_people_ws_recent_idx on public.network_people (workspace_id, first_connected_at desc nulls last, provider_id);
 create index if not exists network_people_ws_name_idx on public.network_people (workspace_id, sort_name, provider_id);
@@ -653,9 +660,13 @@ begin
   end loop;
 end $$;
 
-insert into supabase_migrations.schema_migrations (version, name, statements)
-values ('20261204000001', 'network_people', array[]::text[])
-on conflict (version) do nothing;
+-- Record the migration where the Supabase CLI looks, if that table exists.
+do $$ begin
+  if to_regclass('supabase_migrations.schema_migrations') is not null then
+    execute $q$insert into supabase_migrations.schema_migrations (version, name, statements)
+      values ('20261204000001', 'network_people', array[]::text[]) on conflict (version) do nothing$q$;
+  end if;
+end $$;
 
 commit;
 
@@ -667,5 +678,4 @@ select
   (select count(*) from public.network_people)
     = (select count(*) from (select distinct workspace_id, provider_id from public.linkedin_relations) r) as people_backfilled,
   (select count(*) from public.team_network) = (select count(*) from public.network_people) as view_reads_table,
-  public.network_company_name_key('The Acme Co., Inc.') = 'acme' as normalize_works,
-  exists (select 1 from supabase_migrations.schema_migrations where version = '20261204000001') as migration_recorded;
+  public.network_company_name_key('The Acme Co., Inc.') = 'acme' as normalize_works;

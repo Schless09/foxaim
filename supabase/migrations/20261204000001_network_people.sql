@@ -160,6 +160,9 @@ create table if not exists public.network_people (
   primary key (workspace_id, provider_id)
 );
 
+-- Marker the paste-ready script uses to recognise a re-run.
+comment on table public.network_people is 'foxaim migration 20261204000001_network_people';
+
 create index if not exists network_people_ws_recent_idx on public.network_people (workspace_id, first_connected_at desc nulls last, provider_id);
 create index if not exists network_people_ws_name_idx on public.network_people (workspace_id, sort_name, provider_id);
 create index if not exists network_people_ws_public_idx on public.network_people (workspace_id, public_identifier) where public_identifier is not null;

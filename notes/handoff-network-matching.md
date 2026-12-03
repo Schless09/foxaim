@@ -31,15 +31,18 @@ per-person LinkedIn profile reads (about 100 per account per day).
 ## Production database state
 
 - Migrations `20261202000001_team_connections` and `20261203000001_team_network`
-  are applied and recorded in `supabase_migrations.schema_migrations`.
+  are applied. CORRECTION (2026-12-03): production has NO
+  `supabase_migrations.schema_migrations` table, so nothing is recorded there.
+  Paste scripts must not require it (record only if it exists).
 - They were applied by the user pasting SQL into the Supabase SQL Editor. The
   Supabase MCP connector in these sessions only sees the "healthleap"
   organization, not FoxAim. The user has no Supabase CLI login set up.
 - So for schema changes: write the migration file, make it idempotent
   (`if not exists`, `drop ... if exists`), test it locally (below), then give
-  the user a paste-ready script wrapped in `begin; ... commit;` that also
-  inserts the `schema_migrations` row and ends with a `select` of checks that
-  should all return true. Merge code only after they confirm the checks, since
+  the user a paste-ready script wrapped in `begin; ... commit;` that starts with
+  guards (FoxAim tables present, no clashing objects), records the migration only
+  if `schema_migrations` exists, and ends with a `select` of checks that should all
+  return true. Test it on a prod-shaped database WITHOUT `schema_migrations`. Merge code only after they confirm the checks, since
   the code depends on the schema.
 - The 20261203 migration reset `relations_backfilled_at` so every account
   re-imports once to fill in names, headlines, location and industry.
