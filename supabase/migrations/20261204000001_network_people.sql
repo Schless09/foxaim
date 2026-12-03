@@ -26,7 +26,7 @@ end $$;
 
 -- Company names compared on both sides: lowercase, "&" -> "and", punctuation to
 -- spaces, leading "the" and trailing legal suffixes removed. Null when nothing is left.
-create or replace function public.normalize_company_name(p_name text)
+create or replace function public.network_company_name_key(p_name text)
 returns text language sql immutable parallel safe set search_path = '' as $$
   select nullif(btrim(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
     lower(coalesce(p_name, '')),
@@ -38,20 +38,20 @@ returns text language sql immutable parallel safe set search_path = '' as $$
 $$;
 
 -- "https://www.linkedin.com/company/stripe/" -> "stripe" (also numeric ids, schools, showcases).
-create or replace function public.linkedin_company_key(p_url text)
+create or replace function public.network_linkedin_company_key(p_url text)
 returns text language sql immutable parallel safe set search_path = '' as $$
   select nullif(lower(substring(p_url from '/(?:company|school|showcase)/([^/?#]+)')), '')
 $$;
 
 -- Wilbur sizes mix LinkedIn bands ("11-50"), other ranges ("51-100", "251-500")
 -- and raw counts ("44"). Map onto LinkedIn's bands by the lower bound.
-create or replace function public.company_size_min(p_raw text)
+create or replace function public.network_size_min(p_raw text)
 returns int language sql immutable parallel safe set search_path = '' as $$
   select case when d is null or length(d) > 9 then null else d::int end
   from (select substring(replace(coalesce(p_raw, ''), ',', '') from '([0-9]+)') as d) s
 $$;
 
-create or replace function public.company_size_band(p_raw text)
+create or replace function public.network_size_band(p_raw text)
 returns text language sql immutable parallel safe set search_path = '' as $$
   select case
     when n is null then null
@@ -64,7 +64,7 @@ returns text language sql immutable parallel safe set search_path = '' as $$
     when n <= 10000 then '5001-10000'
     else '10001+'
   end
-  from (select public.company_size_min(p_raw) as n) s
+  from (select public.network_size_min(p_raw) as n) s
 $$;
 
 -- Company directory ----------------------------------------------------------------
@@ -72,15 +72,15 @@ $$;
 create table if not exists public.company_directory (
   id uuid primary key,                      -- jobo_companies.id in Wilbur
   name text not null,
-  name_normalized text generated always as (public.normalize_company_name(name)) stored,
+  name_normalized text generated always as (public.network_company_name_key(name)) stored,
   linkedin_url text,
-  linkedin_key text generated always as (public.linkedin_company_key(linkedin_url)) stored,
+  linkedin_key text generated always as (public.network_linkedin_company_key(linkedin_url)) stored,
   domain text,
   website text,
   logo_url text,
   size_raw text,
-  size_band text generated always as (public.company_size_band(size_raw)) stored,
-  size_min int generated always as (public.company_size_min(size_raw)) stored,
+  size_band text generated always as (public.network_size_band(size_raw)) stored,
+  size_min int generated always as (public.network_size_min(size_raw)) stored,
   funding_stage text,                       -- Wilbur funding_stage_norm: seed, series_a, growth_stage, public, ...
   total_funding_usd bigint,
   last_round_type text,
@@ -513,7 +513,7 @@ begin
 
   with todo as (
     select p.workspace_id, p.provider_id, p.company_linkedin_key, p.industry, p.location,
-      public.normalize_company_name(p.current_company) as norm
+      public.network_company_name_key(p.current_company) as norm
     from public.network_people p
     where p.workspace_id = p_workspace_id
       and p.company_match is null

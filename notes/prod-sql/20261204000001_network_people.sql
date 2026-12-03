@@ -2,6 +2,27 @@
 -- Applies migration 20261204000001_network_people, records it, then prints checks that should all be true.
 begin;
 
+-- Guard: stop (changing nothing) if any object this migration creates already
+-- exists from somewhere else. Skipped when the migration is already recorded.
+do $$
+declare clash text;
+begin
+  if exists (select 1 from supabase_migrations.schema_migrations where version = '20261204000001') then return; end if;
+  select string_agg(x, ', ') into clash from (
+    select 'table ' || c.relname as x from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relname in ('company_directory', 'company_sync_state', 'network_people')
+    union all
+    select 'function ' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname in (
+        'network_company_name_key', 'network_size_min', 'network_size_band', 'network_linkedin_company_key',
+        'network_people_refresh', 'network_people_refresh_flags', 'match_network_companies', 'network_match_stats')
+        or (n.nspname = 'public' and p.proname like 'tg\_network\_people\_%')
+  ) s;
+  if clash is not null then
+    raise exception 'Not applied: these already exist in public and would be overwritten: %', clash;
+  end if;
+end $$;
+
 -- Scalable team network + company directory.
 --
 -- 1. company_directory: companies copied from Wilbur (jobo_companies, canonical
@@ -30,7 +51,7 @@ end $$;
 
 -- Company names compared on both sides: lowercase, "&" -> "and", punctuation to
 -- spaces, leading "the" and trailing legal suffixes removed. Null when nothing is left.
-create or replace function public.normalize_company_name(p_name text)
+create or replace function public.network_company_name_key(p_name text)
 returns text language sql immutable parallel safe set search_path = '' as $$
   select nullif(btrim(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
     lower(coalesce(p_name, '')),
@@ -42,20 +63,20 @@ returns text language sql immutable parallel safe set search_path = '' as $$
 $$;
 
 -- "https://www.linkedin.com/company/stripe/" -> "stripe" (also numeric ids, schools, showcases).
-create or replace function public.linkedin_company_key(p_url text)
+create or replace function public.network_linkedin_company_key(p_url text)
 returns text language sql immutable parallel safe set search_path = '' as $$
   select nullif(lower(substring(p_url from '/(?:company|school|showcase)/([^/?#]+)')), '')
 $$;
 
 -- Wilbur sizes mix LinkedIn bands ("11-50"), other ranges ("51-100", "251-500")
 -- and raw counts ("44"). Map onto LinkedIn's bands by the lower bound.
-create or replace function public.company_size_min(p_raw text)
+create or replace function public.network_size_min(p_raw text)
 returns int language sql immutable parallel safe set search_path = '' as $$
   select case when d is null or length(d) > 9 then null else d::int end
   from (select substring(replace(coalesce(p_raw, ''), ',', '') from '([0-9]+)') as d) s
 $$;
 
-create or replace function public.company_size_band(p_raw text)
+create or replace function public.network_size_band(p_raw text)
 returns text language sql immutable parallel safe set search_path = '' as $$
   select case
     when n is null then null
@@ -68,7 +89,7 @@ returns text language sql immutable parallel safe set search_path = '' as $$
     when n <= 10000 then '5001-10000'
     else '10001+'
   end
-  from (select public.company_size_min(p_raw) as n) s
+  from (select public.network_size_min(p_raw) as n) s
 $$;
 
 -- Company directory ----------------------------------------------------------------
@@ -76,15 +97,15 @@ $$;
 create table if not exists public.company_directory (
   id uuid primary key,                      -- jobo_companies.id in Wilbur
   name text not null,
-  name_normalized text generated always as (public.normalize_company_name(name)) stored,
+  name_normalized text generated always as (public.network_company_name_key(name)) stored,
   linkedin_url text,
-  linkedin_key text generated always as (public.linkedin_company_key(linkedin_url)) stored,
+  linkedin_key text generated always as (public.network_linkedin_company_key(linkedin_url)) stored,
   domain text,
   website text,
   logo_url text,
   size_raw text,
-  size_band text generated always as (public.company_size_band(size_raw)) stored,
-  size_min int generated always as (public.company_size_min(size_raw)) stored,
+  size_band text generated always as (public.network_size_band(size_raw)) stored,
+  size_min int generated always as (public.network_size_min(size_raw)) stored,
   funding_stage text,                       -- Wilbur funding_stage_norm: seed, series_a, growth_stage, public, ...
   total_funding_usd bigint,
   last_round_type text,
@@ -517,7 +538,7 @@ begin
 
   with todo as (
     select p.workspace_id, p.provider_id, p.company_linkedin_key, p.industry, p.location,
-      public.normalize_company_name(p.current_company) as norm
+      public.network_company_name_key(p.current_company) as norm
     from public.network_people p
     where p.workspace_id = p_workspace_id
       and p.company_match is null
@@ -641,5 +662,5 @@ select
   (select count(*) from public.network_people)
     = (select count(*) from (select distinct workspace_id, provider_id from public.linkedin_relations) r) as people_backfilled,
   (select count(*) from public.team_network) = (select count(*) from public.network_people) as view_reads_table,
-  public.normalize_company_name('The Acme Co., Inc.') = 'acme' as normalize_works,
+  public.network_company_name_key('The Acme Co., Inc.') = 'acme' as normalize_works,
   exists (select 1 from supabase_migrations.schema_migrations where version = '20261204000001') as migration_recorded;

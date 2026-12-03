@@ -107,7 +107,7 @@ Agreed with the user (not yet built):
 - Migration `20261204000001_network_people` written and tested (not yet applied in
   production): `company_directory` (the copy; `public.companies` is already the tenant
   table), `company_sync_state`, stored `network_people` kept current by statement-level
-  triggers, trigram indexes, `normalize_company_name`, `company_size_band`,
+  triggers, trigram indexes, `network_company_name_key`, `network_size_band`,
   `linkedin_company_key`, `match_network_companies(ws, limit)`, `network_match_stats(ws)`.
   `team_network` is now a thin view over `network_people` (same columns), so the
   current code keeps working. Paste-ready script: `notes/prod-sql/20261204000001_network_people.sql`.
@@ -116,7 +116,7 @@ Agreed with the user (not yet built):
   `match_network_companies` from the cron, then filters in `src/lib/network.ts`,
   the page and `find_connections` (+ docs).
 - Idea: strip generic words ("technologies", "group", "labs", "hq") in
-  `normalize_company_name`; "Datadog Technologies" vs "Datadog" only scores 0.38.
+  `network_company_name_key`; "Datadog Technologies" vs "Datadog" only scores 0.38.
 
 ### First step: inspect Wilbur (done)
 
@@ -168,3 +168,7 @@ statements text[], name text)`, then run the script twice.
   primary sender menu) have not been checked in a browser.
 - `splitFirstDegree` is app-only; it's marked `later: true` for when a
   `campaigns:write` scope exists.
+
+Note: production already has a `public.normalize_company_name(p text)` that is not in
+this repo (created elsewhere). Don't replace or drop it; ours is `network_company_name_key`.
+The paste-ready script starts with a guard that aborts if any object it creates already exists.

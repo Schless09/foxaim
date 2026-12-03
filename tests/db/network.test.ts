@@ -38,10 +38,10 @@ describe.skipIf(!dbEnabled)("network_people + company matching", () => {
 
   it("normalizes company names, sizes and LinkedIn keys", async () => {
     const r = await pool.query(`select
-      normalize_company_name('The Acme Company, Inc.') a, normalize_company_name('AT&T') b, normalize_company_name('Foo GmbH') c,
-      normalize_company_name('Bar L.L.C.') d, normalize_company_name('  ') e,
-      company_size_band('51-100') s1, company_size_band('10,001+') s2, company_size_band('44') s3, company_size_band('Self-employed') s4,
-      linkedin_company_key('https://www.linkedin.com/company/Stripe/') k1, linkedin_company_key('https://www.linkedin.com/company/65706971') k2`);
+      network_company_name_key('The Acme Company, Inc.') a, network_company_name_key('AT&T') b, network_company_name_key('Foo GmbH') c,
+      network_company_name_key('Bar L.L.C.') d, network_company_name_key('  ') e,
+      network_size_band('51-100') s1, network_size_band('10,001+') s2, network_size_band('44') s3, network_size_band('Self-employed') s4,
+      network_linkedin_company_key('https://www.linkedin.com/company/Stripe/') k1, network_linkedin_company_key('https://www.linkedin.com/company/65706971') k2`);
     expect(r.rows[0]).toEqual({ a: "acme company", b: "at and t", c: "foo", d: "bar", e: null, s1: "51-200", s2: "10001+", s3: "11-50", s4: null, k1: "stripe", k2: "65706971" });
   });
 
