@@ -9,7 +9,7 @@ export function DraftsRefresher({ workspaceId }: { workspaceId: string }) {
   const supabase = useMemo(() => createClient(), []);
   useEffect(() => {
     const ch = supabase
-      .channel(`drafts-${workspaceId}`)
+      .channel(`drafts-${workspaceId}-${crypto.randomUUID()}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "ai_drafts", filter: `workspace_id=eq.${workspaceId}` }, () => router.refresh())
       .subscribe();
     return () => {

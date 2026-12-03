@@ -49,6 +49,9 @@ export function Unibox(p: Props) {
   const params = useSearchParams();
   const supabase = useMemo(() => createClient(), []);
   const selected = p.conversations.find((c) => c.id === p.selectedId) ?? null;
+  // Highlight a clicked chat right away, before the navigation to it finishes.
+  const [clicked, setClicked] = useState<{ id: string; from: string | null } | null>(null);
+  const activeId = clicked && clicked.from === p.selectedId ? clicked.id : p.selectedId;
   const accountById = useMemo(() => new Map(p.accounts.map((a) => [a.id, a])), [p.accounts]);
 
   const nav = (patch: Record<string, string | null>) => {
@@ -64,7 +67,9 @@ export function Unibox(p: Props) {
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const wsIds = p.filters.ws === "all" ? Object.keys(p.workspaceNames) : [p.workspaceId];
-    const channel = supabase.channel(`unibox-${p.userId}`);
+    // A unique name per subscription: removing a channel finishes asynchronously, and reusing the
+    // name of one still being removed returns it already subscribed, which throws on .on().
+    const channel = supabase.channel(`unibox-${p.userId}-${crypto.randomUUID()}`);
     for (const ws of wsIds) {
       channel.on("postgres_changes", { event: "*", schema: "public", table: "conversations", filter: `workspace_id=eq.${ws}` }, () => {
         if (refreshTimer.current) clearTimeout(refreshTimer.current);
@@ -134,10 +139,18 @@ export function Unibox(p: Props) {
           ) : (
             p.conversations.map((c) => {
               const acc = accountById.get(c.account_id);
-              const active = c.id === p.selectedId;
+              const active = c.id === activeId;
               const unread = c.unread_count > 0;
               return (
-                <button key={c.id} onClick={() => nav({ c: c.id })} className={cn("flex w-full gap-3 border-b px-3 py-3 text-left transition-colors hover:bg-muted/40", active && "bg-muted/70")}>
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    setClicked({ id: c.id, from: p.selectedId });
+                    nav({ c: c.id });
+                  }}
+                  aria-current={active ? "true" : undefined}
+                  className={cn("flex w-full gap-3 border-b border-l-2 border-l-transparent px-3 py-3 text-left transition-colors hover:bg-muted/40", active && "border-l-brand bg-brand/10 hover:bg-brand/10")}
+                >
                   <div className="relative">
                     <PersonAvatar name={c.attendee_name} src={c.attendee_avatar_url} className="size-9" />
                     {c.is_new_connection && <span className="absolute -right-0.5 -bottom-0.5 grid size-4 place-items-center rounded-full bg-brand text-brand-foreground ring-2 ring-background"><Handshake className="size-2.5" /></span>}
@@ -209,6 +222,7 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
   const [draft, setDraft] = useState<DraftView | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyRequested = useRef(new Set<string>());
   const [, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -259,7 +273,8 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     void loadDraft();
     if (c.unread_count > 0) void markRead({ conversationId: c.id });
     // First open: pull in the earlier LinkedIn messages (the realtime channel below shows them as they land).
-    if (!c.history_loaded_at && canReply) {
+    if (!c.history_loaded_at && canReply && !historyRequested.current.has(c.id)) {
+      historyRequested.current.add(c.id);
       setLoadingHistory(true);
       void loadEarlierMessages({ conversationId: c.id })
         .then((r) => {
@@ -269,7 +284,7 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
         .finally(() => setLoadingHistory(false));
     }
     const ch = supabase
-      .channel(`thread-${c.id}`)
+      .channel(`thread-${c.id}-${crypto.randomUUID()}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${c.id}` }, () => void load())
       .on("postgres_changes", { event: "*", schema: "public", table: "ai_drafts", filter: `conversation_id=eq.${c.id}` }, () => void loadDraft())
       .subscribe();
