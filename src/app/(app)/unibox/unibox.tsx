@@ -208,6 +208,7 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState<DraftView | null>(null);
   const [drafting, setDrafting] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -258,7 +259,15 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     void loadDraft();
     if (c.unread_count > 0) void markRead({ conversationId: c.id });
     // First open: pull in the earlier LinkedIn messages (the realtime channel below shows them as they land).
-    if (!c.history_loaded_at && canReply) void loadEarlierMessages({ conversationId: c.id }).then(() => load());
+    if (!c.history_loaded_at && canReply) {
+      setLoadingHistory(true);
+      void loadEarlierMessages({ conversationId: c.id })
+        .then((r) => {
+          if (!r.ok) toast.error(`Couldn't load earlier LinkedIn messages: ${r.error}`);
+          return load();
+        })
+        .finally(() => setLoadingHistory(false));
+    }
     const ch = supabase
       .channel(`thread-${c.id}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${c.id}` }, () => void load())
@@ -312,10 +321,16 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
         </header>
 
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto bg-muted/20 px-4 py-6">
-          {items === null ? (
-            <div className="flex justify-center py-10"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+          {items === null || (loadingHistory && items.length === 0) ? (
+            <div className="flex flex-col items-center gap-2 py-10 text-sm text-muted-foreground">
+              <Loader2 className="size-5 animate-spin" />
+              {loadingHistory && <p>Loading earlier LinkedIn messages…</p>}
+            </div>
           ) : (
             <>
+              {loadingHistory && (
+                <p className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" /> Loading earlier LinkedIn messages…</p>
+              )}
               {items.length === 0 && !c.is_new_connection && <p className="py-10 text-center text-sm text-muted-foreground">No messages yet.</p>}
               {items.map((it, i) => {
                 const prev = items[i - 1];

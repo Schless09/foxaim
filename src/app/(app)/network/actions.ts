@@ -34,7 +34,17 @@ export const openNetworkConversation = action(z.object({ providerId: z.string().
   let providerId = requestedId;
   const { workspace } = await requireWorkspace("member");
   const admin = createAdminClient();
-  const rels = (await admin.from("linkedin_relations").select("*").eq("workspace_id", workspace.id).eq("provider_id", providerId)).data as RelationRow[] | null;
+  let rels = (await admin.from("linkedin_relations").select("*").eq("workspace_id", workspace.id).eq("provider_id", providerId)).data as RelationRow[] | null;
+  // A list person's placeholder may already have been swapped for their real id (e.g. a second click
+  // before the page refreshed): find them by public identifier instead.
+  if (!rels?.length && isPlaceholderProviderId(providerId)) {
+    const byPub = (await admin.from("linkedin_relations").select("*").eq("workspace_id", workspace.id).eq("public_identifier", providerId.slice("pub:".length))).data as RelationRow[] | null;
+    const real = byPub?.find((r) => !isPlaceholderProviderId(r.provider_id));
+    if (real) {
+      providerId = real.provider_id;
+      rels = byPub!.filter((r) => r.provider_id === providerId);
+    }
+  }
   if (!rels?.length) throw new UserFacingError("This person isn't in your team's network");
   const { data: accRows } = await admin
     .from("linkedin_accounts")
