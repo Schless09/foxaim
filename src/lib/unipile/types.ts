@@ -40,8 +40,27 @@ export type UnipileUserProfile = {
     can_send_inmail?: boolean;
     is_open_profile?: boolean;
     is_premium?: boolean;
+    /** Only with the linkedin_experience section requested. Read defensively: not verified on a live account. */
+    experience?: UnipileExperience[] | null;
     [k: string]: unknown;
   } | null;
+};
+
+/** A position from the profile's experience section (v2, linkedin_classic). */
+export type UnipileExperience = {
+  job_title?: string | null;
+  company?: {
+    name?: string | null;
+    id?: string | null;
+    public_identifier?: string | null;
+    profile_url?: string | null;
+    [k: string]: unknown;
+  } | null;
+  /** Dates come as strings or {year, month}; null/absent ended_on means current. */
+  started_on?: unknown;
+  ended_on?: unknown;
+  location?: string | null;
+  [k: string]: unknown;
 };
 
 export type UnipileUser = {

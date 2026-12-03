@@ -5,7 +5,7 @@
  */
 import { UnipileError } from "./errors";
 import type { HostedAuthArgs, SendEmailArgs, UnipileApi } from "./client";
-import type { UnipileEmailSender, UnipileAccount, UnipileChat, UnipileMessage, UnipileRelation, UnipileRelationRequest, UnipileUserProfile } from "./types";
+import type { UnipileEmailSender, UnipileAccount, UnipileChat, UnipileMessage, UnipileRelation, UnipileRelationRequest, UnipileUserProfile, UnipileExperience } from "./types";
 
 export type MockCall = { method: string; args: unknown[] };
 
@@ -14,6 +14,8 @@ export class MockUnipile implements UnipileApi {
   accounts = new Map<string, UnipileAccount>();
   invitations: UnipileRelationRequest[] = [];
   relations: UnipileRelation[] = [];
+  /** Experience returned for an identifier when the section is requested. */
+  experience = new Map<string, UnipileExperience[]>();
   chats = new Map<string, { accountId: string; userId: string; messages: UnipileMessage[] }>();
   emails: { id: string; accountId: string; args: SendEmailArgs }[] = [];
   /** Force the next call of a method to throw. */
@@ -62,8 +64,8 @@ export class MockUnipile implements UnipileApi {
     throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Account not found" });
   }
 
-  async getUserProfile(accountId: string, identifier: string): Promise<UnipileUserProfile> {
-    this.record("getUserProfile", accountId, identifier);
+  async getUserProfile(accountId: string, identifier: string, opts: { withExperience?: boolean } = {}): Promise<UnipileUserProfile> {
+    this.record("getUserProfile", accountId, identifier, opts);
     if (identifier === "me") {
       return { id: `ACoMe${accountId.slice(-6)}`, public_identifier: "mock-sender", display_name: "Mock Sender", first_name: "Mock", last_name: "Sender", profile_url: "https://www.linkedin.com/in/mock-sender" };
     }
@@ -80,6 +82,7 @@ export class MockUnipile implements UnipileApi {
         relation_request_status: pending ? "PENDING" : null,
         notify_visit_token: `visit_${providerId}`,
         can_send_inmail: true,
+        ...(opts.withExperience ? { experience: this.experience.get(identifier) ?? [] } : {}),
       },
     };
   }

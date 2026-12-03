@@ -1,4 +1,4 @@
--- Read-only: which migrations are applied in this database?
+-- Read-only: which migrations (20261201000008 onward) are applied in this database?
 -- Paste into the Supabase SQL Editor (FoxAim project). Changes nothing.
 -- One row per migration: applied = true when every object it creates is present.
 -- "missing" lists what is absent, so a half-applied migration is easy to spot.
@@ -59,7 +59,13 @@ with checks (migration, item, ok) as (
   ('20261206000001_db_hardening', 'policy linkedin_accounts_update gone', not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'linkedin_accounts' and policyname = 'linkedin_accounts_update')),
   ('20261206000001_db_hardening', 'no policies left on has_workspace_role(workspace_id, ...)', not exists (select 1 from pg_policies where schemaname = 'public' and (qual ~ 'has_workspace_role\(workspace_id,' or with_check ~ 'has_workspace_role\(workspace_id,'))),
   ('20261206000001_db_hardening', 'index campaign_prospects_sender_due_idx', to_regclass('public.campaign_prospects_sender_due_idx') is not null),
-  ('20261206000001_db_hardening', 'index prospects_ws_created_idx', to_regclass('public.prospects_ws_created_idx') is not null)
+  ('20261206000001_db_hardening', 'index prospects_ws_created_idx', to_regclass('public.prospects_ws_created_idx') is not null),
+
+  -- 20261207000001_profile_positions
+  ('20261207000001_profile_positions', 'table profile_positions', to_regclass('public.profile_positions') is not null),
+  ('20261207000001_profile_positions', 'network_people.company_source', exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'network_people' and column_name = 'company_source')),
+  ('20261207000001_profile_positions', 'trigger profile_positions_queue_match', exists (select 1 from pg_trigger where tgname = 'profile_positions_queue_match')),
+  ('20261207000001_profile_positions', 'generic words dropped from company keys', public.normalize_company_name('Datadog Technologies') = 'datadog')
 )
 select
   migration,

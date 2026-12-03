@@ -28,6 +28,24 @@ per-person LinkedIn profile reads (about 100 per account per day).
    (`GET /api/v1/network`, MCP tool): `src/lib/network.ts`, table `network_people` (was the `team_network` view).
    Message button opens or starts a Unibox conversation (`src/app/(app)/network/actions.ts`).
 
+## Profile positions (branch claude/optimistic-goldberg-4yk5bw, 2026-12-03)
+
+- `resolveTarget` (executor) now asks for `with_sections=linkedin_experience` on the
+  profile read it already makes before an invitation or visit, and saves the
+  current position to `profile_positions` (`src/lib/companies/experience.ts`,
+  `profile-positions.ts`). Best effort: a failed save never blocks the send.
+- `network_apply_matches` prefers a profile position over the parsed headline and
+  matches by the company's LinkedIn page (slug or numeric id) first: confidence
+  `high`, method `linkedin`. `network_people.company_source` = `headline` | `profile`.
+- `normalize_company_name` drops trailing generic words (Technologies, Group, Labs,
+  HQ, Holdings, International, Global, Solutions, Systems) unless fewer than 3
+  characters would be left. The migration recomputes `market_companies.name_norm`
+  and re-queues everyone with a company.
+- NOT verified on a live account: the `with_sections` parameter and the experience
+  field shapes. After deploy, check that `profile_positions` gets rows.
+- Production schema: run `supabase/manual/check_production_schema.sql` (read only).
+  Paste scripts live in `supabase/manual/apply_*.sql`.
+
 ## Production database state
 
 - Migrations `20261202000001_team_connections` and `20261203000001_team_network`

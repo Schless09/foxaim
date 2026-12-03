@@ -24,6 +24,7 @@ import { emailHtmlFromText } from "./render";
 import { NO_EMAIL_ACCOUNT } from "./scheduler";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
 import { recordNewConnection } from "@/lib/sync/connections";
+import { saveProfilePosition } from "@/lib/companies/profile-positions";
 
 export type ExecResult = { jobId: string; outcome: "succeeded" | "simulated" | "failed" | "unknown" | "deferred" | "blocked"; detail?: string };
 
@@ -97,8 +98,13 @@ async function resolveTarget(ctx: Ctx) {
   const unipile = getUnipile();
   const ident = ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? ctx.prospect?.public_identifier;
   if (!ident) throw new SkipProspect("Prospect has no LinkedIn identifier");
-  const profile = await unipile.getUserProfile(ctx.account.unipile_account_id, ident);
+  // The experience section rides along on the same call (no extra LinkedIn request).
+  const profile = await unipile.getUserProfile(ctx.account.unipile_account_id, ident, { withExperience: true });
   const admin = createAdminClient();
+  // Best effort: the lead's current employer for company matching. Never blocks the send.
+  await saveProfilePosition(admin, ctx.job.workspace_id, profile).catch((e) =>
+    logger.warn("executor.profile_position_failed", { job: ctx.job.id, error: e instanceof Error ? e.message : String(e) }),
+  );
   if (ctx.prospect && (!ctx.prospect.provider_id || !ctx.prospect.avatar_url)) {
     await admin
       .from("prospects")

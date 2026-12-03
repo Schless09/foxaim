@@ -38,7 +38,8 @@ export type UnipileClientOptions = {
 export interface UnipileApi {
   createHostedAuthLink(args: HostedAuthArgs): Promise<{ link: string }>;
   getAccount(accountId: string): Promise<UnipileAccount>;
-  getUserProfile(accountId: string, identifier: string): Promise<UnipileUserProfile>;
+  /** withExperience adds the experience section to the same call (no extra request). */
+  getUserProfile(accountId: string, identifier: string, opts?: { withExperience?: boolean }): Promise<UnipileUserProfile>;
   sendInvitation(accountId: string, args: { userId: string; message?: string }): Promise<UnipileRelationRequest>;
   visitProfile(accountId: string, notifyVisitToken: string): Promise<void>;
   startChat(accountId: string, args: { userId: string; text: string; inmail?: boolean }): Promise<{ chat_id: string; message_id: string | null }>;
@@ -164,9 +165,10 @@ export class UnipileHttpClient implements UnipileApi {
   }
 
   // ---------------------------------------------------------------- users
-  getUserProfile(accountId: string, identifier: string) {
+  getUserProfile(accountId: string, identifier: string, opts: { withExperience?: boolean } = {}) {
     return this.request<UnipileUserProfile>("GET", `/${enc(accountId)}/users/${enc(identifier)}`, undefined, {
       variant: "linkedin_classic",
+      with_sections: opts.withExperience ? "linkedin_experience" : undefined,
     });
   }
 
