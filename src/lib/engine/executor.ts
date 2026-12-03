@@ -94,12 +94,32 @@ type ActionResult = {
   to?: string;
 };
 
-async function resolveTarget(ctx: Ctx) {
+/**
+ * The experience section rides along on the profile read (no extra LinkedIn
+ * request). If Unipile rejects the section parameter (400/422), read the
+ * profile without it (and stop asking for the rest of this process) so the
+ * send is never blocked by the extra section.
+ */
+let experienceSectionRejected = false;
+async function readTargetProfile(accountId: string, ident: string) {
   const unipile = getUnipile();
+  if (experienceSectionRejected) return unipile.getUserProfile(accountId, ident);
+  try {
+    return await unipile.getUserProfile(accountId, ident, { withExperience: true });
+  } catch (e) {
+    if (e instanceof UnipileError && (e.status === 400 || e.status === 422)) {
+      logger.warn("executor.experience_section_rejected", { status: e.status, error: describeUnipileError(e) });
+      experienceSectionRejected = true; // don't spend a second call on every send in this process
+      return unipile.getUserProfile(accountId, ident);
+    }
+    throw e;
+  }
+}
+
+async function resolveTarget(ctx: Ctx) {
   const ident = ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? ctx.prospect?.public_identifier;
   if (!ident) throw new SkipProspect("Prospect has no LinkedIn identifier");
-  // The experience section rides along on the same call (no extra LinkedIn request).
-  const profile = await unipile.getUserProfile(ctx.account.unipile_account_id, ident, { withExperience: true });
+  const profile = await readTargetProfile(ctx.account.unipile_account_id, ident);
   const admin = createAdminClient();
   // Best effort: the lead's current employer for company matching. Never blocks the send.
   await saveProfilePosition(admin, ctx.job.workspace_id, profile).catch((e) =>

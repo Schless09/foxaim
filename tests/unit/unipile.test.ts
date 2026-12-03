@@ -21,6 +21,20 @@ describe("Unipile client", () => {
     expect(JSON.parse(init!.body as string)).toEqual({ user_id: "ACoA1", message: "Hi" });
   });
 
+  it("asks for the experience section only when requested", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const f = vi.fn(async (..._args: [string, RequestInit?]) => json(200, { object: "UserProfile", id: "ACoA1" }));
+    const c = make(f);
+    await c.getUserProfile("acc_1", "jane", { withExperience: true });
+    await c.getUserProfile("acc_1", "jane");
+    const first = new URL(f.mock.calls[0][0]);
+    const second = new URL(f.mock.calls[1][0]);
+    expect(first.pathname).toBe("/v2/acc_1/users/jane");
+    expect(first.searchParams.get("variant")).toBe("linkedin_classic");
+    expect(first.searchParams.get("with_sections")).toBe("linkedin_experience");
+    expect(second.searchParams.has("with_sections")).toBe(false);
+  });
+
   it("uses users_ids and the inmail flag when starting chats", async () => {
     const f = vi.fn(async () => json(200, { object: "ChatStarted", chat_id: "c1", message_id: ["m1"] }));
     const r = await make(f).startChat("acc_1", { userId: "ACoA1", text: "Hello", inmail: true });

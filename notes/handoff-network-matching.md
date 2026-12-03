@@ -42,7 +42,9 @@ per-person LinkedIn profile reads (about 100 per account per day).
   characters would be left. The migration recomputes `market_companies.name_norm`
   and re-queues everyone with a company.
 - NOT verified on a live account: the `with_sections` parameter and the experience
-  field shapes. After deploy, check that `profile_positions` gets rows.
+  field shapes. If Unipile rejects the parameter (400/422) the executor re-reads
+  without it and stops asking for the rest of that process (log:
+  `executor.experience_section_rejected`). After deploy, check `profile_positions` gets rows.
 - Production schema: run `supabase/manual/check_production_schema.sql` (read only).
   Paste scripts live in `supabase/manual/apply_*.sql`.
 
