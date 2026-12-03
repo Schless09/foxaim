@@ -95,7 +95,30 @@ Agreed with the user (not yet built):
    `with_sections=linkedin_experience` there costs no extra call), plus an
    optional slow trickle or on-demand "Get full profile".
 
-### First step: inspect Wilbur
+### Progress (2026-12-03)
+
+- Wilbur inspected. Source table: `jobo_companies` (~215k rows; canonical rows have
+  `canonical_company_id is null`, ~169k). Keys: `linkedin_url` (92%, mostly
+  `/company/<slug>`), `domain` (98%), `name`. Filters: `company_size` (mixed formats),
+  `funding_stage_norm` (23%, already normalized), `industries`, `headquarters_location`,
+  `country_code`, `is_agency`. Wilbur PostgREST has aggregates disabled.
+  `network_talent_candidates` comes from Aimfox (being retired): ignore.
+- Decision: copy `jobo_companies` into FoxAim on a schedule.
+- Migration `20261204000001_network_people` written and tested (not yet applied in
+  production): `company_directory` (the copy; `public.companies` is already the tenant
+  table), `company_sync_state`, stored `network_people` kept current by statement-level
+  triggers, trigram indexes, `normalize_company_name`, `company_size_band`,
+  `linkedin_company_key`, `match_network_companies(ws, limit)`, `network_match_stats(ws)`.
+  `team_network` is now a thin view over `network_people` (same columns), so the
+  current code keeps working. Paste-ready script: `notes/prod-sql/20261204000001_network_people.sql`.
+- Next: Wilbur -> `company_directory` sync job, headline parser (TS, writes
+  `current_title`/`current_company`/`past_companies`/`headline_parsed_at`), call
+  `match_network_companies` from the cron, then filters in `src/lib/network.ts`,
+  the page and `find_connections` (+ docs).
+- Idea: strip generic words ("technologies", "group", "labs", "hq") in
+  `normalize_company_name`; "Datadog Technologies" vs "Datadog" only scores 0.38.
+
+### First step: inspect Wilbur (done)
 
 Env vars (load at session start): `WILBUR_SUPABASE_URL`,
 `WILBUR_SUPABASE_SECRET_KEY`, `WILBUR_SUPABASE_PUBLISHABLE_KEY`. Never print
