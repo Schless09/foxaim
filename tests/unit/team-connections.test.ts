@@ -5,9 +5,10 @@ import type { LinkedInAccount } from "@/lib/db/types";
 let db: FakeDb;
 const listRelations = vi.fn();
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
-vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations }) }));
+const getUserProfile = vi.fn();
+vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations, getUserProfile }) }));
 
-const { backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
+const { backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, keepForNetwork, resolvePlaceholder, reconcileRelations, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
 const { findTeamConnections, pickConnectedSender, summarizeTeamConnections, describeTeammates } = await import("@/lib/campaigns/team-connections");
 const { warmSteps, warmCampaignName, DEFAULT_WARM_MESSAGE } = await import("@/lib/campaigns/warm-split");
 
@@ -18,6 +19,7 @@ const rel = (id: string, pub: string, created_at = "2025-01-01T00:00:00Z") => ({
 
 beforeEach(() => {
   listRelations.mockReset();
+  getUserProfile.mockReset();
   db = createFakeDb({ linkedin_accounts: [account()], linkedin_relations: [] });
 });
 
@@ -105,6 +107,53 @@ describe("full connection import", () => {
     // Same minute again: nothing is due, so no more LinkedIn calls.
     await runDueBackfills({ now, random: () => 0.5 });
     expect(listRelations).toHaveBeenCalledTimes(2);
+  });
+
+  it("with a network list, keeps only people on it or in prospects", async () => {
+    db = createFakeDb({
+      network_list: [{ workspace_id: WS, public_identifier: "jane", teammate_public_identifier: "andy" }],
+      prospects: [{ workspace_id: WS, provider_id: "ACoP", public_identifier: "pat", deleted_at: null }],
+    });
+    const rows = [
+      { provider_id: "ACoJ", public_identifier: "jane" },
+      { provider_id: "ACoP", public_identifier: null },
+      { provider_id: "ACoI", public_identifier: "india-person" },
+    ];
+    expect((await keepForNetwork(WS, rows)).map((r) => r.provider_id)).toEqual(["ACoJ", "ACoP"]);
+    expect(await keepForNetwork("ws-without-list", rows)).toHaveLength(3);
+  });
+
+  it("with a network list, never bulk-imports and stores only listed people on the first sync", async () => {
+    const now = Date.parse("2026-12-03T10:00:00Z");
+    db = createFakeDb({
+      linkedin_accounts: [{ id: "acc1", workspace_id: WS, unipile_account_id: "u1", status: "running", is_locked: false, relations_bootstrapped: true, relations_backfilled_at: null, deleted_at: null, relations_backfill_next_at: "2026-12-03T09:00:00Z" }],
+      network_list: [{ workspace_id: WS, public_identifier: "jane", teammate_public_identifier: "andy" }],
+      linkedin_relations: [{ account_id: "acc1", workspace_id: WS, provider_id: "pub:jane", public_identifier: "jane" }],
+      prospects: [],
+    });
+    expect(await runDueBackfills({ now })).toMatchObject({ skippedForList: 1, ran: 0 });
+    expect(listRelations).not.toHaveBeenCalled();
+    expect(db.tables.linkedin_accounts[0].relations_backfilled_at).toBe("2026-12-03T10:00:00.000Z");
+
+    // First incremental sync of a new teammate: Jane is already known (by public identifier), the stranger is dropped.
+    listRelations.mockResolvedValue({ data: [rel("ACoJane", "Jane"), rel("ACoStranger", "stranger"), rel("ACoNew", "jane-2")], next_cursor: null });
+    db.tables.network_list.push({ workspace_id: WS, public_identifier: "jane-2", teammate_public_identifier: "andy" });
+    await reconcileRelations(account({ relations_bootstrapped: false }), { maxPages: 1 });
+    expect(db.tables.linkedin_relations.map((r) => r.provider_id).sort()).toEqual(["ACoNew", "pub:jane"]);
+  });
+
+  it("swaps a list person's placeholder for their LinkedIn id before anything is sent", async () => {
+    db = createFakeDb({
+      linkedin_relations: [{ account_id: "acc1", workspace_id: WS, provider_id: "pub:jane", public_identifier: "jane" }],
+      profile_positions: [{ workspace_id: WS, provider_id: "pub:jane", title: "VP" }],
+    });
+    getUserProfile.mockResolvedValue({ id: "ACoJane" });
+    expect(await resolvePlaceholder(WS, "u1", "pub:jane")).toBe("ACoJane");
+    expect(getUserProfile).toHaveBeenCalledWith("u1", "jane");
+    expect(db.tables.linkedin_relations[0].provider_id).toBe("ACoJane");
+    expect(db.tables.profile_positions[0].provider_id).toBe("ACoJane");
+    expect(await resolvePlaceholder(WS, "u1", "ACoReal")).toBe("ACoReal");
+    expect(getUserProfile).toHaveBeenCalledTimes(1);
   });
 
   it("never reads LinkedIn for a workspace in test mode", async () => {
