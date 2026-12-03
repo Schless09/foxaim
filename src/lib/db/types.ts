@@ -188,6 +188,7 @@ export type Prospect = {
   headline: string | null;
   do_not_contact?: boolean;
   created_at: string;
+  deleted_at?: string | null;
 };
 
 export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message" | "email";
