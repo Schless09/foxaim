@@ -18,7 +18,7 @@ import { PersonAvatar } from "@/components/person-avatar";
 import { Pill, ProspectStatusBadge } from "@/components/status";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { dismissNewConnection, markRead, sendReply, setConversationStatus } from "./actions";
+import { dismissNewConnection, loadEarlierMessages, markRead, sendReply, setConversationStatus } from "./actions";
 import { addNote, setProspectTags } from "../prospects/actions";
 
 type Account = { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string };
@@ -257,6 +257,8 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     void loadInfo();
     void loadDraft();
     if (c.unread_count > 0) void markRead({ conversationId: c.id });
+    // First open: pull in the earlier LinkedIn messages (the realtime channel below shows them as they land).
+    if (!c.history_loaded_at && canReply) void loadEarlierMessages({ conversationId: c.id }).then(() => load());
     const ch = supabase
       .channel(`thread-${c.id}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${c.id}` }, () => void load())
@@ -265,7 +267,7 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [supabase, c.id, c.unread_count, load, loadInfo, loadDraft]);
+  }, [supabase, c.id, c.unread_count, c.history_loaded_at, canReply, load, loadInfo, loadDraft]);
 
   useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [items]);
 

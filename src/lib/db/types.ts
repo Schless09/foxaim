@@ -228,6 +228,8 @@ export type Conversation = {
   workspace_id: string;
   account_id: string;
   unipile_chat_id: string | null;
+  /** When the earlier LinkedIn messages were looked up (once per conversation). */
+  history_loaded_at: string | null;
   attendee_provider_id: string;
   attendee_name: string | null;
   attendee_avatar_url: string | null;

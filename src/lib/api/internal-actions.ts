@@ -87,6 +87,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   // Inbox
   sendReply: { reason: "Sends a LinkedIn message as the user: never from an assistant without a review flow." },
   markRead: { reason: "Inbox UI state: whether someone has read a conversation." },
+  loadEarlierMessages: { reason: "Inbox UI: pulls a conversation's earlier LinkedIn messages once, when someone opens it." },
   setConversationStatus: { reason: "Inbox triage; candidate for an inbox scope.", later: true },
   dismissNewConnection: { reason: "Inbox UI state: hides a new-connection card." },
 

@@ -140,6 +140,12 @@ export class MockUnipile implements UnipileApi {
     return { id: chatId, is_1to1: true, user_id: c.userId };
   }
 
+  async getUserChat(accountId: string, userId: string) {
+    this.record("getUserChat", accountId, userId);
+    const found = [...this.chats.entries()].filter(([, c]) => c.accountId === accountId && c.userId === userId);
+    return { data: found.map(([id, c]) => ({ chat_id: id, has_history: c.messages.length > 0 })) };
+  }
+
   async listMessages(accountId: string, chatId: string) {
     this.record("listMessages", accountId, chatId);
     return { data: this.chats.get(chatId)?.messages ?? [], next_cursor: null };

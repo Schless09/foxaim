@@ -46,6 +46,8 @@ export interface UnipileApi {
   sendMessage(accountId: string, chatId: string, text: string): Promise<{ message_id: string | null }>;
   listChats(accountId: string, args?: { cursor?: string; limit?: number; after?: string }): Promise<Page<UnipileChat>>;
   getChat(accountId: string, chatId: string): Promise<UnipileChat>;
+  /** The existing 1:1 chat(s) with a user, if any (GET /v2/{acc}/users/{user}/chat). */
+  getUserChat(accountId: string, userId: string): Promise<{ data: { chat_id: string; inbox_id?: string | null; has_history?: boolean | null }[] }>;
   listMessages(accountId: string, chatId: string, args?: { cursor?: string; limit?: number; after?: string }): Promise<Page<UnipileMessage>>;
   listRelations(accountId: string, args?: { cursor?: string; limit?: number }): Promise<Page<UnipileRelation>>;
   listSentInvitations(accountId: string, args?: { offset?: number; limit?: number }): Promise<Page<UnipileRelationRequest>>;
@@ -228,6 +230,10 @@ export class UnipileHttpClient implements UnipileApi {
 
   getChat(accountId: string, chatId: string) {
     return this.request<UnipileChat>("GET", `/${enc(accountId)}/chats/${enc(chatId)}`);
+  }
+
+  getUserChat(accountId: string, userId: string) {
+    return this.request<{ data: { chat_id: string; inbox_id?: string | null; has_history?: boolean | null }[] }>("GET", `/${enc(accountId)}/users/${enc(userId)}/chat`);
   }
 
   listMessages(accountId: string, chatId: string, args: { cursor?: string; limit?: number; after?: string } = {}) {
