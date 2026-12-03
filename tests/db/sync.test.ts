@@ -157,6 +157,41 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     await expect(pool.query("insert into campaigns (workspace_id, name, audience) values ($1,'Bad','sales')", [ws])).rejects.toThrow(/invalid input value/);
   });
 
+  it("owner requests survive campaign pause, completion and hand-off, but not account-level stops", async () => {
+    const p = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'o1','o1') returning id", [ws])).rows[0].id;
+    const owner = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_owner','running') returning id", [ws])).rows[0].id;
+    const c = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'Junior','completed') returning id", [ws])).rows[0].id;
+    await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'in_progress')", [ws, c, p, account]);
+    const ownerJob = "insert into sending_jobs (workspace_id, account_id, action, idempotency_key, campaign_id, prospect_id, is_owner_request) values ($1,$2,'connection_request',$3,$4,$5,true)";
+    await pool.query(ownerJob, [ws, owner, `owner:${c}:${p}`, c, p]);
+    const status = async () => (await pool.query("select status from sending_jobs where idempotency_key = $1", [`owner:${c}:${p}`])).rows[0].status;
+
+    await pool.query("select engine_cancel_jobs(null, $1, 'campaign_completed')", [c]);
+    await pool.query("select engine_cancel_jobs($1, $2, 'sender_removed')", [owner, c]);
+    await pool.query("select engine_hand_off($1, $2)", [ws, p]);
+    expect(await status()).toBe("scheduled");
+
+    await pool.query("select engine_cancel_account_jobs($1, 'emergency_stop')", [owner]);
+    expect(await status()).toBe("cancelled");
+  });
+
+  it("campaign owners are readable by viewers, managed by managers, and stay inside the workspace", async () => {
+    const owner = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_owner2','running') returning id", [ws])).rows[0].id;
+    const mgr = (await pool.query("select user_id from workspace_members where workspace_id = $1 limit 1", [ws])).rows[0].user_id;
+    await asUser(pool, mgr, (cl) => cl.query("insert into campaign_owners (workspace_id, campaign_id, account_id) values ($1,$2,$3)", [ws, campaign, owner]));
+    const viewer = await createUser(pool, "ov@x.com");
+    await pool.query("insert into workspace_members (workspace_id, user_id, role) values ($1,$2,'viewer')", [ws, viewer]);
+    expect((await asUser(pool, viewer, (cl) => cl.query("select count(*)::int as n from campaign_owners where campaign_id = $1", [campaign]))).rows[0].n).toBe(1);
+    await expect(asUser(pool, viewer, (cl) => cl.query("delete from campaign_owners where campaign_id = $1 returning 1", [campaign])).then((r) => r.rowCount)).resolves.toBe(0);
+
+    const u4 = await createUser(pool, "ow@x.com");
+    const ws4 = (await asUser(pool, u4, (cl) => cl.query("select create_company('O') as r"))).rows[0].r.workspace_id;
+    expect((await asUser(pool, u4, (cl) => cl.query("select count(*)::int as n from campaign_owners"))).rows[0].n).toBe(0);
+    // Another workspace's account can never be an owner here (composite foreign key).
+    const foreign = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_foreign_owner') returning id", [ws4])).rows[0].id;
+    await expect(pool.query("insert into campaign_owners (workspace_id, campaign_id, account_id) values ($1,$2,$3)", [ws, campaign, foreign])).rejects.toThrow(/foreign key/);
+  });
+
   it("account settings are created automatically with the workspace timezone", async () => {
     await pool.query("update workspace_settings set default_timezone = 'Europe/Paris' where workspace_id = $1", [ws]);
     const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_tz') returning id", [ws])).rows[0].id;

@@ -90,6 +90,8 @@ export type Campaign = {
   window_start: string;
   window_end: string;
   stop_on_reply: boolean;
+  /** Note on relationship owners' connection requests (spintax and {{variables}}); empty sends none. */
+  owner_note: string;
   missing_variable_policy: "skip" | "fallback";
   variable_fallbacks: Record<string, string>;
   launched_at: string | null;
@@ -175,6 +177,8 @@ export type SendingJob = {
   last_error: string | null;
   result: Record<string, unknown> | null;
   created_by: string | null;
+  /** A relationship owner's connection request (no enrollment; survives campaign-level cancels). */
+  is_owner_request: boolean;
 };
 
 export type Conversation = {

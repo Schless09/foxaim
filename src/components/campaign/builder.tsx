@@ -24,7 +24,8 @@ import { validateSequence, STEP_LABEL, type StepInput } from "@/lib/campaigns/se
 import { estimateWorkload } from "@/lib/campaigns/assignment";
 import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIABLES, type ProspectVariables } from "@/lib/personalization";
 import type { AccountSettings, Campaign, CampaignStep, LinkedInAccount, Template } from "@/lib/db/types";
-import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignSenders } from "@/app/(app)/campaigns/actions";
+import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignOwners, setCampaignSenders } from "@/app/(app)/campaigns/actions";
+import { SpintaxEditor } from "@/components/spintax-editor";
 
 const STEPS = ["Details", "Senders", "Prospects", "Sequence", "Review & launch"];
 
@@ -35,6 +36,7 @@ type Props = {
   campaign: Campaign;
   steps: CampaignStep[];
   senderIds: string[];
+  ownerIds: string[];
   accounts: LinkedInAccount[];
   settings: AccountSettings[];
   templates: Template[];
@@ -69,6 +71,8 @@ export function CampaignBuilder(p: Props) {
     variable_fallbacks: p.campaign.variable_fallbacks ?? {},
   });
   const [senders, setSenders] = useState<string[]>(p.senderIds);
+  const [owners, setOwners] = useState<string[]>(p.ownerIds);
+  const [ownerNote, setOwnerNote] = useState(p.campaign.owner_note ?? "");
   const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id })));
   const [existingTag, setExistingTag] = useState<string>("all");
 
@@ -90,6 +94,7 @@ export function CampaignBuilder(p: Props) {
     }
     if (r.ok && which === 2) {
       r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
+      if (r.ok) r = await setCampaignOwners({ id: p.campaign.id, accountIds: owners, owner_note: ownerNote });
     } else if (which === 4) {
       r = await saveSteps({ id: p.campaign.id, steps });
     }
@@ -266,6 +271,31 @@ export function CampaignBuilder(p: Props) {
               ))}
             </div>
             <p className="text-xs text-muted-foreground">If a sender is later paused or disconnected, its prospects are not moved to other accounts automatically.</p>
+            {p.accounts.length > 0 && (
+              <div className="space-y-3 rounded-xl border p-4">
+                <div>
+                  <h2 className="text-sm font-medium">Relationship owners <span className="font-normal text-muted-foreground">(optional)</span></h2>
+                  <p className="text-sm text-muted-foreground">People who should own the relationship. From the Unibox you can ask an owner to send their own connection request to someone this campaign reached. With several owners, requests rotate between them.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {p.accounts.map((a) => {
+                    const on = owners.includes(a.id);
+                    return (
+                      <label key={a.id} className={cn("flex cursor-pointer items-center gap-2 rounded-full border py-1 pr-3 pl-1.5 text-sm hover:bg-muted/30", on && "border-brand bg-brand/5")}>
+                        <Checkbox checked={on} onCheckedChange={() => setOwners(on ? owners.filter((x) => x !== a.id) : [...owners, a.id])} />
+                        <PersonAvatar name={a.display_name} src={a.avatar_url} className="size-5" />
+                        <span className="truncate">{a.display_name ?? a.unipile_account_id}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {owners.length > 0 && (
+                  <Field label="Owner's connection note" hint="Optional. Leave empty to send the request without a note.">
+                    <SpintaxEditor value={ownerNote} onChange={setOwnerNote} customFields={p.customFields} maxLength={300} rows={3} placeholder="Optional note…" sample={firstSample} />
+                  </Field>
+                )}
+              </div>
+            )}
           </div>
         )}
 

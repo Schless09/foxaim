@@ -71,6 +71,10 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
     later: true,
   },
 
+  setCampaignOwners: { reason: "Chooses which accounts own relationships for a campaign; needs campaigns:write.", later: true },
+  askOwnerToConnect: { reason: "Sends a LinkedIn connection request from a relationship owner: a human triggers it from the Unibox." },
+  getOwnerRequestStatus: { reason: "Unibox UI state for the ask-an-owner button." },
+
   // Prospects
   deleteProspects: { reason: "Destructive; keep in the app until there is a reviewed delete flow." },
   addNote: { reason: "Internal notes; candidate for a notes:write operation.", later: true },

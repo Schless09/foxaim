@@ -8,6 +8,7 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
 import { validateSequence } from "@/lib/campaigns/sequence";
+import { validateSpintax } from "@/lib/spintax";
 import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
 import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
@@ -88,6 +89,36 @@ export const setCampaignSenders = action(z.object({ id: z.string().uuid(), accou
   refresh(id);
   return { ok: true };
 });
+
+/**
+ * Relationship owners: accounts (e.g. the founders) that send their own
+ * connection request when asked from the Unibox, round robin. Allowed on any
+ * campaign that isn't archived, including completed ones, because owners are
+ * usually asked after the junior's outreach is done.
+ */
+export const setCampaignOwners = action(
+  z.object({ id: z.string().uuid(), accountIds: z.array(z.string().uuid()).max(10), owner_note: z.string().max(1000) }),
+  async ({ id, accountIds, owner_note }) => {
+    const { supabase, campaign, workspace, user } = await loadCampaign(id);
+    if (campaign.status === "archived") throw new UserFacingError("This campaign is archived");
+    const spin = validateSpintax(owner_note);
+    if (!spin.valid) throw new UserFacingError(`Owner note: ${spin.errors[0].message}`);
+    if (accountIds.length) {
+      const { data: valid } = await supabase.from("linkedin_accounts").select("id").eq("workspace_id", workspace.id).is("deleted_at", null).in("id", accountIds);
+      if ((valid ?? []).length !== new Set(accountIds).size) throw new UserFacingError("One or more accounts are not available in this workspace");
+    }
+    const { data: current } = await supabase.from("campaign_owners").select("account_id").eq("campaign_id", id);
+    const currentIds = new Set((current ?? []).map((c) => c.account_id as string));
+    const toAdd = [...new Set(accountIds)].filter((a) => !currentIds.has(a));
+    const toRemove = [...currentIds].filter((a) => !accountIds.includes(a));
+    if (toAdd.length) check(await supabase.from("campaign_owners").insert(toAdd.map((account_id) => ({ workspace_id: workspace.id, campaign_id: id, account_id }))));
+    if (toRemove.length) check(await supabase.from("campaign_owners").delete().eq("campaign_id", id).in("account_id", toRemove));
+    if (owner_note !== campaign.owner_note) check(await supabase.from("campaigns").update({ owner_note }).eq("id", id).eq("workspace_id", workspace.id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.owners_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove } });
+    refresh(id);
+    return { ok: true };
+  },
+);
 
 async function removeSenderInternal(campaign: Campaign, accountId: string, reassign: boolean) {
   const admin = createAdminClient();

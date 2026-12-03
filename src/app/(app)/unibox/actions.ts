@@ -9,6 +9,7 @@ import { executeJob } from "@/lib/engine/executor";
 import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
+import { getOwnerStatus, requestOwnerConnection } from "@/lib/campaigns/owners";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -65,4 +66,28 @@ export const dismissNewConnection = action(z.object({ conversationId: z.string()
   check(await supabase.from("conversations").update({ is_new_connection: false }).eq("id", conv.id));
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "conversation.new_connection_dismissed", entityType: "conversation", entityId: conv.id as string });
   return { ok: true };
+});
+
+const ownerTarget = z.object({ conversationId: z.string().uuid(), campaignId: z.string().uuid() });
+
+async function ownerContext(conversationId: string, min: "viewer" | "member") {
+  const ctx = await loadConversation(conversationId, min);
+  const { data } = await ctx.supabase.from("conversations").select("prospect_id").eq("id", conversationId).single();
+  if (!data?.prospect_id) throw new UserFacingError("This conversation isn't linked to a prospect");
+  return { ...ctx, prospectId: data.prospect_id as string };
+}
+
+/** The campaign's relationship owners and whether one was asked to connect with this person. */
+export const getOwnerRequestStatus = action(ownerTarget, async ({ conversationId, campaignId }) => {
+  const { workspace, prospectId } = await ownerContext(conversationId, "viewer");
+  return getOwnerStatus(workspace.id, campaignId, prospectId);
+});
+
+/** Asks one of the campaign's relationship owners (round robin) to send their own connection request. */
+export const askOwnerToConnect = action(ownerTarget, async ({ conversationId, campaignId }) => {
+  const { workspace, user, prospectId } = await ownerContext(conversationId, "member");
+  await enforceRateLimit(`owner-request:${user.id}`, 60, 60);
+  const status = await requestOwnerConnection({ workspaceId: workspace.id, campaignId, prospectId, userId: user.id });
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.owner_connection_requested", entityType: "campaign", entityId: campaignId, metadata: { prospect_id: prospectId, state: status.request.state } });
+  return status;
 });

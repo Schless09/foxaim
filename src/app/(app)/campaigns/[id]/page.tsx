@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { AudienceBadge, CampaignStatusBadge } from "@/components/status";
 import { PageBody, Section } from "@/components/shell/page";
 import { STEP_LABEL } from "@/lib/campaigns/sequence";
+import { PersonAvatar } from "@/components/person-avatar";
 import { CampaignControls } from "./controls";
 import { SendersPanel } from "./senders-panel";
 import { CampaignProspects } from "./prospects";
@@ -24,12 +25,14 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   if (!c) notFound();
   const campaign = c as Campaign;
 
-  const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }] = await Promise.all([
+  const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }, { data: ownerRows }] = await Promise.all([
     supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position"),
     supabase.from("campaign_senders").select("account_id, is_paused, linkedin_accounts(*)").eq("campaign_id", id),
     supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, last_error, replied_at, connected_at, prospects(id, first_name, last_name, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
     supabase.from("sending_logs").select("id, account_id, action, outcome, message, created_at, detail, prospects(first_name, last_name)").eq("campaign_id", id).order("created_at", { ascending: false }).limit(40),
+    supabase.from("campaign_owners").select("linkedin_accounts(id, display_name, avatar_url)").eq("campaign_id", id).order("created_at"),
   ]);
+  const owners = (ownerRows ?? []).map((o) => o.linkedin_accounts as unknown as { id: string; display_name: string | null; avatar_url: string | null });
 
   const rows = (cps ?? []) as unknown as {
     id: string; status: string; connection_status: string; assigned_account_id: string | null; current_step: number; last_error: string | null;
@@ -144,6 +147,18 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
               )}
             </Section>
           </div>
+          <div className="space-y-6">
+          <Section title="Relationship owners">
+            {owners.length === 0 ? (
+              <p className="px-5 py-4 text-sm text-muted-foreground">None. Add owners in the campaign&apos;s Senders step to ask them to connect from the Unibox.</p>
+            ) : (
+              <ul className="divide-y">
+                {owners.map((o) => (
+                  <li key={o.id} className="flex items-center gap-2 px-5 py-2.5 text-sm"><PersonAvatar name={o.display_name} src={o.avatar_url} className="size-6" />{o.display_name ?? "Account"}</li>
+                ))}
+              </ul>
+            )}
+          </Section>
           <Section title="Sequence">
             <ol className="divide-y">
               {((steps ?? []) as CampaignStep[]).map((s, i) => (
@@ -157,6 +172,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
               ))}
             </ol>
           </Section>
+          </div>
         </div>
       ) : (
         <CampaignProspects

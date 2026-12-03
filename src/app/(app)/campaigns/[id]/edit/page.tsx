@@ -23,6 +23,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
     supabase.from("campaign_prospects").select("id, status, assigned_account_id, prospect_id").eq("campaign_id", id).limit(20000),
     supabase.from("prospect_custom_fields").select("key").eq("workspace_id", workspace.id).limit(2000),
   ]);
+  const { data: owners } = await supabase.from("campaign_owners").select("account_id").eq("campaign_id", id).order("created_at");
 
   // Which variables are missing for which share of prospects (for warnings in review).
   const prospectIds = (cps ?? []).slice(0, 1000).map((c) => c.prospect_id as string);
@@ -37,6 +38,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
       campaign={campaign as Campaign}
       steps={(steps ?? []) as CampaignStep[]}
       senderIds={(senders ?? []).map((s) => s.account_id as string)}
+      ownerIds={(owners ?? []).map((o) => o.account_id as string)}
       accounts={(accounts ?? []) as LinkedInAccount[]}
       settings={(settings ?? []) as AccountSettings[]}
       templates={(templates ?? []) as Template[]}
