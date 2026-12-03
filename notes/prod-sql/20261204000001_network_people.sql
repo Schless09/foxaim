@@ -7,6 +7,11 @@ begin;
 do $$
 declare clash text;
 begin
+  -- Wrong project? FoxAim has these; Wilbur and other projects don't.
+  if to_regclass('public.linkedin_relations') is null or to_regclass('public.workspaces') is null
+     or to_regclass('supabase_migrations.schema_migrations') is null then
+    raise exception 'Not applied: this does not look like the FoxAim database (missing linkedin_relations, workspaces or supabase_migrations.schema_migrations). Check the project picker.';
+  end if;
   if exists (select 1 from supabase_migrations.schema_migrations where version = '20261204000001') then return; end if;
   select string_agg(x, ', ') into clash from (
     select 'table ' || c.relname as x from pg_class c join pg_namespace n on n.oid = c.relnamespace
