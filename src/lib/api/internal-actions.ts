@@ -112,6 +112,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   regenerateDraft: { reason: "Part of the human review of AI drafts." },
   // Hand-offs to Aimfox: a person approves each one by design
   approveHandoffs: { reason: "Adds leads to another tool's outreach campaign (Aimfox); approval must stay a human action." },
+  postHandoffsToSlack: { reason: "Posts waiting hand-offs to the team's Slack channel; a button for people checking Slack setup, not something clients need." },
   dismissHandoffs: { reason: "Part of the human review of hand-offs." },
   draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
   dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },

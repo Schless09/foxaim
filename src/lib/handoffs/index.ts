@@ -6,7 +6,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { appUrl } from "@/lib/env";
-import { postToUniboxChannel, slackConfigured } from "@/lib/slack";
+import { postToUniboxChannelDetailed, slackConfigured } from "@/lib/slack";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
@@ -97,19 +97,52 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect) {
   await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off to Aimfox`, body: `Accepted in ${c.name} and hasn't replied.`, link: "/handoffs" }, "member");
   await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
 
-  if (!slackConfigured()) return;
+  if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null);
+}
+
+async function postHandoffToSlack(c: Pick<Campaign, "name">, cp: Pick<CampaignProspect, "connected_at" | "track_started_at">, p: Prospect, senderName: string | null, conversationId: string | null) {
   const acceptedAt = cp.connected_at ?? cp.track_started_at;
   const msg = handoffSlackMessage({
-    prospectName: name,
+    prospectName: fullName(p),
     headline: p.headline,
     profileUrl: p.linkedin_url,
     senderName,
     campaignName: c.name,
     waitedMinutes: acceptedAt ? Math.max(1, Math.round((Date.now() - Date.parse(acceptedAt)) / 60_000)) : 30,
     reviewUrl: appUrl("/handoffs"),
-    conversationUrl: conv ? appUrl(`/unibox?c=${(conv as { id: string }).id}`) : null,
+    conversationUrl: conversationId ? appUrl(`/unibox?c=${conversationId}`) : null,
   });
-  await postToUniboxChannel(msg);
+  return postToUniboxChannelDetailed(msg);
+}
+
+/**
+ * Posts a workspace's waiting hand-offs to Slack again (e.g. ones queued before
+ * Slack was set up). Doubles as a check that Slack works: returns Slack's error.
+ */
+export async function repostPendingHandoffs(workspaceId: string): Promise<{ posted: number; error?: string }> {
+  const admin = createAdminClient();
+  const { data } = await admin
+    .from("handoffs")
+    .select("account_id, campaigns(name), prospects(*), campaign_prospects(connected_at, track_started_at)")
+    .eq("workspace_id", workspaceId)
+    .eq("status", "pending")
+    .order("created_at")
+    .limit(20);
+  let posted = 0;
+  for (const h of data ?? []) {
+    const p = h.prospects as unknown as Prospect | null;
+    const c = h.campaigns as unknown as { name: string } | null;
+    const cp = h.campaign_prospects as unknown as { connected_at: string | null; track_started_at: string | null } | null;
+    if (!p || !c || !cp) continue;
+    const [{ data: sender }, { data: conv }] = await Promise.all([
+      h.account_id ? admin.from("linkedin_accounts").select("display_name").eq("id", h.account_id).maybeSingle() : Promise.resolve({ data: null }),
+      h.account_id ? admin.from("conversations").select("id").eq("account_id", h.account_id).eq("prospect_id", p.id).limit(1).maybeSingle() : Promise.resolve({ data: null }),
+    ]);
+    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null);
+    if (!r.ok) return { posted, error: r.error };
+    posted++;
+  }
+  return { posted };
 }
 
 /** Adds an approved lead to the Aimfox campaign. Updates the hand-off's status. */
