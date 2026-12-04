@@ -5,7 +5,8 @@ import "server-only";
  */
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
-import { appUrl, env } from "@/lib/env";
+import { appUrl } from "@/lib/env";
+import { postToUniboxChannel, slackConfigured } from "@/lib/slack";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
@@ -96,8 +97,7 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect) {
   await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off to Aimfox`, body: `Accepted in ${c.name} and hasn't replied.`, link: "/handoffs" }, "member");
   await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
 
-  const webhook = env().SLACK_UNIBOX_WEBHOOK_URL;
-  if (!webhook) return;
+  if (!slackConfigured()) return;
   const acceptedAt = cp.connected_at ?? cp.track_started_at;
   const msg = handoffSlackMessage({
     prospectName: name,
@@ -109,8 +109,7 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect) {
     reviewUrl: appUrl("/handoffs"),
     conversationUrl: conv ? appUrl(`/unibox?c=${(conv as { id: string }).id}`) : null,
   });
-  const res = await fetch(webhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(msg), signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) logger.warn("handoff.slack_failed", { status: res.status });
+  await postToUniboxChannel(msg);
 }
 
 /** Adds an approved lead to the Aimfox campaign. Updates the hand-off's status. */

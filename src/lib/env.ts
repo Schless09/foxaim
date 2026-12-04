@@ -46,9 +46,13 @@ const schema = z.object({
   WILBUR_SUPABASE_URL: z.string().url().optional(),
   WILBUR_SUPABASE_SECRET_KEY: z.string().min(10).optional(),
   /**
-   * Slack incoming webhook (one channel, e.g. #unibox). Hand-offs waiting for
-   * approval are posted there. Optional: without it they only show in the app.
+   * Slack: hand-offs waiting for approval are posted to one channel. Preferred:
+   * a bot token (xoxb-, scope chat:write, bot invited to the channel) and the
+   * channel name or ID. Fallback: an incoming webhook URL. Optional: without
+   * either, hand-offs only show in the app.
    */
+  SLACK_BOT_TOKEN: z.string().optional(), // checked when posting, so a bad value never breaks the app
+  SLACK_UNIBOX_CHANNEL: z.string().min(1).default("#unibox"),
   SLACK_UNIBOX_WEBHOOK_URL: z.string().url().optional(),
   // Aimfox API keys are read by name from the hand-off step (any *AIMFOX_API_KEY variable), see lib/handoffs.
 });
