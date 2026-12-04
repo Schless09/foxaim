@@ -64,6 +64,11 @@ export class MockUnipile implements UnipileApi {
     throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Account not found" });
   }
 
+  async deleteAccount(accountId: string) {
+    this.record("deleteAccount", accountId);
+    this.accounts.delete(accountId);
+  }
+
   async getUserProfile(accountId: string, identifier: string, opts: { withExperience?: boolean } = {}): Promise<UnipileUserProfile> {
     this.record("getUserProfile", accountId, identifier, opts);
     if (identifier === "me") {

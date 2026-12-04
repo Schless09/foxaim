@@ -38,6 +38,8 @@ export type UnipileClientOptions = {
 export interface UnipileApi {
   createHostedAuthLink(args: HostedAuthArgs): Promise<{ link: string }>;
   getAccount(accountId: string): Promise<UnipileAccount>;
+  /** Deletes the account from our Unipile application (ends its LinkedIn session there). */
+  deleteAccount(accountId: string): Promise<void>;
   /** withExperience adds the experience section to the same call (no extra request). */
   getUserProfile(accountId: string, identifier: string, opts?: { withExperience?: boolean }): Promise<UnipileUserProfile>;
   sendInvitation(accountId: string, args: { userId: string; message?: string }): Promise<UnipileRelationRequest>;
@@ -164,6 +166,10 @@ export class UnipileHttpClient implements UnipileApi {
 
   getAccount(accountId: string) {
     return this.request<UnipileAccount>("GET", `/accounts/${enc(accountId)}`);
+  }
+
+  async deleteAccount(accountId: string) {
+    await this.request<unknown>("DELETE", `/accounts/${enc(accountId)}`);
   }
 
   // ---------------------------------------------------------------- users

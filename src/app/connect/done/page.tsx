@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { CircleCheck, CircleAlert } from "lucide-react";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ConnectShell, WorkspaceBrand } from "../branding";
+import { MarkConnectDone } from "./mark-done";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
@@ -46,7 +47,9 @@ export default async function ConnectDonePage({ searchParams }: PageProps<"/conn
         <div className="space-y-3 text-center">
           <CircleCheck className="mx-auto size-10 text-success" />
           <h1 className="text-2xl font-normal tracking-[-0.03em]">You&apos;re connected</h1>
-          <p className="text-sm text-muted-foreground">Your LinkedIn account is now connected to {who}. You can close this page.</p>
+          <p className="text-sm text-muted-foreground">Your LinkedIn account is now connected to {who}.</p>
+          <p className="text-sm font-medium">You&apos;re all done. Close this tab, and don&apos;t open the link again: that would connect your account a second time.</p>
+          <MarkConnectDone />
         </div>
       )}
     </ConnectShell>
