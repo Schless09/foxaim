@@ -8,6 +8,7 @@ import { logger } from "@/lib/logger";
 import type { AccountStatus, LinkedInAccount } from "@/lib/db/types";
 import { EMAIL_PROVIDERS, type UnipileAccount } from "@/lib/unipile/types";
 import { completeEmailHostedAuth } from "./email-accounts";
+import { forgetAccountConnections } from "./connections";
 
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const HOSTED_AUTH_TTL_MINUTES = 30;
@@ -319,6 +320,7 @@ export async function applyAccountStatus(account: LinkedInAccount, next: Account
       link: "/accounts",
     }, "manager");
     await recordActivity({ workspaceId: account.workspace_id, kind: next === "disconnected" ? "account_disconnected" : "account_error", title: `${name} ${next}`, accountId: account.id });
+    if (next === "removed") await forgetAccountConnections(account.id, admin);
     logger.info("account.status", { account: account.id, status: next, cancelled: cancelled.data });
   } else if (next === "running" && (account.status === "disconnected" || account.status === "errored")) {
     await recordActivity({ workspaceId: account.workspace_id, kind: "account_reconnected", title: `${name} is running again`, accountId: account.id });

@@ -5,6 +5,7 @@ import { action, check, UserFacingError } from "@/lib/actions";
 import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { startHostedAuth } from "@/lib/sync/accounts";
+import { forgetAccountConnections } from "@/lib/sync/connections";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
@@ -122,6 +123,7 @@ export const disconnectAccount = action(z.object({ accountId: z.string().uuid() 
   const admin = createAdminClient();
   await admin.from("linkedin_accounts").update({ deleted_at: new Date().toISOString(), status: "removed", is_paused: true }).eq("id", accountId).eq("workspace_id", workspace.id);
   await admin.rpc("engine_cancel_account_jobs", { p_account_id: accountId, p_reason: "account_removed" });
+  await forgetAccountConnections(accountId, admin);
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.removed", entityType: "linkedin_account", entityId: accountId });
   await recordActivity({ workspaceId: workspace.id, kind: "account_disconnected", title: `${account.display_name ?? "Account"} removed`, accountId });
   revalidatePath("/accounts");
