@@ -28,6 +28,21 @@ export function normalizePublicIdentifier(v: string | null | undefined): string 
 export const PLACEHOLDER_PREFIX = "pub:";
 export const isPlaceholderProviderId = (id: string | null | undefined) => !!id && id.startsWith(PLACEHOLDER_PREFIX);
 
+/**
+ * Drops a removed account's imported connections, so it stops counting in the
+ * team network (the network_people triggers refresh those people) and in
+ * "a teammate is already connected" checks. The import state is reset too, so
+ * if the same account is added back it imports its connections from scratch.
+ */
+export async function forgetAccountConnections(accountId: string, db = createAdminClient()) {
+  const { error } = await db.from("linkedin_relations").delete().eq("account_id", accountId);
+  if (error) throw new Error(`forget connections failed: ${error.message}`);
+  await db
+    .from("linkedin_accounts")
+    .update({ relations_bootstrapped: false, last_relations_sync_at: null, relations_backfill_cursor: null, relations_backfilled_at: null, relations_backfill_next_at: null })
+    .eq("id", accountId);
+}
+
 /** Whether the workspace supplies its team network as a list (no bulk import, list people only). */
 export async function hasNetworkList(workspaceId: string): Promise<boolean> {
   const { count, error } = await createAdminClient().from("network_list").select("workspace_id", { count: "exact", head: true }).eq("workspace_id", workspaceId).limit(1);
