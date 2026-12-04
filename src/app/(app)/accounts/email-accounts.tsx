@@ -1,7 +1,7 @@
 "use client";
 import { useState, useTransition } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
-import { CircleAlert, Mail, MoreHorizontal, Pause, Play, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react";
+import { ChevronRight, CircleAlert, Mail, MoreHorizontal, Pause, Play, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Field, FormError } from "@/components/forms";
 import { AccountStatusBadge } from "@/components/status";
-import { UsageBar } from "@/components/usage-bar";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
 import type { EmailAccount } from "@/lib/db/types";
 import { connectEmailAccount, reconnectEmailAccount, removeEmailAccount, setEmailAccountPaused, updateEmailAccountSettings } from "./actions";
@@ -24,6 +26,7 @@ export type EmailAccountView = {
 };
 
 const PROVIDER_LABEL: Record<string, string> = { google: "Google", outlook: "Microsoft", imap: "IMAP" };
+const EMAIL_COLS = 8;
 const ago = (d?: string | null) => (d ? formatDistanceToNowStrict(new Date(d), { addSuffix: true }) : "Never");
 
 export function ConnectEmailButton({ reconnectId, size = "default", variant = "outline" }: { reconnectId?: string; size?: "default" | "sm"; variant?: "default" | "outline" }) {
@@ -47,8 +50,9 @@ export function ConnectEmailButton({ reconnectId, size = "default", variant = "o
   );
 }
 
-export function EmailAccountCard({ view, canManage, canAdmin }: { view: EmailAccountView; canManage: boolean; canAdmin: boolean }) {
+function EmailAccountRow({ view, canManage, canAdmin }: { view: EmailAccountView; canManage: boolean; canAdmin: boolean }) {
   const a = view.account;
+  const [open, setOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [pending, start] = useTransition();
@@ -61,75 +65,62 @@ export function EmailAccountCard({ view, canManage, canAdmin }: { view: EmailAcc
       else toast.error(r.error);
     });
 
+  const hasDetails = view.recent.length > 0 || !!a.last_error;
+  const alert = needsReauth || a.is_paused;
+  const pct = a.daily_email_limit > 0 ? Math.min(100, Math.round((view.sentToday / a.daily_email_limit) * 100)) : 100;
+
   return (
-    <div className="flex flex-col rounded-xl border bg-card">
-      <div className="flex items-start gap-3 p-5 pb-4">
-        <div className="grid size-10 shrink-0 place-items-center rounded-full bg-brand/10 text-brand"><Mail className="size-5" /></div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="truncate font-medium">{a.email_address ?? a.display_name ?? "Email account"}</h3>
-            <AccountStatusBadge status={a.status} paused={a.is_paused} />
-          </div>
-          <p className="truncate text-xs text-muted-foreground">{PROVIDER_LABEL[a.provider] ?? a.provider}{a.display_name && a.display_name !== a.email_address ? ` · ${a.display_name}` : ""}</p>
-        </div>
-        {canManage && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Email account actions"><MoreHorizontal /></Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => setSettingsOpen(true)}><Settings2 className="size-4" /> Limits & pacing</DropdownMenuItem>
-              <DropdownMenuItem onSelect={togglePause} disabled={pending}>{a.is_paused ? <><Play className="size-4" /> Resume sending</> : <><Pause className="size-4" /> Pause sending</>}</DropdownMenuItem>
-              {canAdmin && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" onSelect={() => setRemoveOpen(true)}><Trash2 className="size-4" /> Remove from workspace</DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-
-      {(needsReauth || a.is_paused) && (
-        <div className="mx-5 mb-4 flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
-          <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <p className="font-medium">{needsReauth ? "Authentication required" : "Sending paused"}</p>
-            <p className="text-xs text-muted-foreground">{needsReauth ? "Campaign emails from this mailbox are on hold until it is reconnected." : "Campaign emails wait until you resume."}{a.status_reason ? ` (${a.status_reason})` : ""}</p>
-          </div>
-          {canManage && needsReauth && <ConnectEmailButton reconnectId={a.id} size="sm" />}
-          {canManage && !needsReauth && a.is_paused && <Button size="sm" variant="outline" onClick={togglePause} disabled={pending}><Play /> Resume</Button>}
-        </div>
-      )}
-
-      <div className="px-5 pb-4">
-        <UsageBar label="Emails today" used={view.sentToday} limit={a.daily_email_limit} />
-      </div>
-
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t px-5 py-4 text-xs sm:grid-cols-3">
-        <div><dt className="text-muted-foreground">Last sent</dt><dd className="mt-0.5 font-medium">{ago(a.last_success_at)}</dd></div>
-        <div><dt className="text-muted-foreground">Pacing</dt><dd className="mt-0.5 font-medium">{Math.round(a.min_interval_seconds / 60 * 10) / 10}–{Math.round(a.max_interval_seconds / 60 * 10) / 10} min</dd></div>
-        <div>
-          <dt className="text-muted-foreground">Used by</dt>
-          <dd className="mt-0.5 truncate font-medium" title={view.campaigns.map((c) => c.name).join(", ")}>{view.campaigns.length ? `${view.campaigns.length} campaign${view.campaigns.length === 1 ? "" : "s"}` : "No campaigns"}</dd>
-        </div>
-      </dl>
-
-      {(view.recent.length > 0 || a.last_error) && (
-        <div className="mt-auto space-y-2 border-t px-5 py-4">
-          {a.last_error && <p className="truncate text-xs text-destructive" title={a.last_error}>Last error {ago(a.last_error_at)} · {a.last_error}</p>}
-          {view.recent.length > 0 && (
-            <ul className="space-y-0.5">
-              {view.recent.map((r) => (
-                <li key={r.id} className="flex justify-between gap-3 text-xs text-muted-foreground">
-                  <span className="truncate">{r.subject ?? "Email"} · <span className={r.outcome === "failure" ? "text-destructive" : r.outcome === "simulated" ? "text-warning" : ""}>{r.outcome}</span></span>
-                  <span className="shrink-0">{ago(r.created_at)}</span>
-                </li>
-              ))}
-            </ul>
+    <>
+      <TableRow className={cn(alert && "border-b-0", "[&>td]:py-3")}>
+        <TableCell className="w-8 pr-0">
+          {hasDetails && (
+            <Button variant="ghost" size="icon-sm" aria-label={open ? "Hide activity" : "Show activity"} aria-expanded={open} onClick={() => setOpen(!open)}>
+              <ChevronRight className={cn("transition-transform", open && "rotate-90")} />
+            </Button>
           )}
-        </div>
-      )}
-
+        </TableCell>
+        <TableCell className="max-w-80">
+          <div className="flex items-center gap-3">
+            <div className="grid size-8 shrink-0 place-items-center rounded-full bg-brand/10 text-brand"><Mail className="size-4" /></div>
+            <div className="min-w-0">
+              <p className="truncate font-medium">{a.email_address ?? a.display_name ?? "Email account"}</p>
+              <p className="truncate text-xs text-muted-foreground">{PROVIDER_LABEL[a.provider] ?? a.provider}{a.display_name && a.display_name !== a.email_address ? ` · ${a.display_name}` : ""}</p>
+            </div>
+          </div>
+        </TableCell>
+        <TableCell><AccountStatusBadge status={a.status} paused={a.is_paused} /></TableCell>
+        <TableCell>
+          <div className="w-24 space-y-1">
+            <p className="text-sm tabular-nums"><span className="font-medium">{view.sentToday}</span><span className="text-muted-foreground"> / {a.daily_email_limit}</span></p>
+            <div className="h-1 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", pct >= 100 ? "bg-destructive" : pct >= 80 ? "bg-warning" : "bg-brand")} style={{ width: `${pct}%` }} /></div>
+          </div>
+        </TableCell>
+        <TableCell className="text-sm text-muted-foreground">{ago(a.last_success_at)}</TableCell>
+        <TableCell className="text-sm tabular-nums">{Math.round(a.min_interval_seconds / 60 * 10) / 10}–{Math.round(a.max_interval_seconds / 60 * 10) / 10} min</TableCell>
+        <TableCell className="text-sm tabular-nums">
+          {view.campaigns.length > 0 ? (
+            <Tooltip>
+              <TooltipTrigger className="underline decoration-dotted underline-offset-4">{view.campaigns.length}</TooltipTrigger>
+              <TooltipContent className="max-w-64">{view.campaigns.map((c) => c.name).join(", ")}</TooltipContent>
+            </Tooltip>
+          ) : <span className="text-muted-foreground">0</span>}
+        </TableCell>
+        <TableCell className="w-10 text-right">
+          {canManage && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Email account actions"><MoreHorizontal /></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => setSettingsOpen(true)}><Settings2 className="size-4" /> Limits & pacing</DropdownMenuItem>
+                <DropdownMenuItem onSelect={togglePause} disabled={pending}>{a.is_paused ? <><Play className="size-4" /> Resume sending</> : <><Pause className="size-4" /> Pause sending</>}</DropdownMenuItem>
+                {canAdmin && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" onSelect={() => setRemoveOpen(true)}><Trash2 className="size-4" /> Remove from workspace</DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
       <EmailSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} account={a} />
       <AlertDialog open={removeOpen} onOpenChange={setRemoveOpen}>
         <AlertDialogContent>
@@ -150,6 +141,69 @@ export function EmailAccountCard({ view, canManage, canAdmin }: { view: EmailAcc
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+        </TableCell>
+      </TableRow>
+
+      {alert && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={EMAIL_COLS} className="pt-0 pb-3 whitespace-normal">
+            <div className="flex items-center gap-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+              <CircleAlert className="size-4 shrink-0" />
+              <p className="min-w-0 flex-1">
+                <span className="font-medium">{needsReauth ? "Authentication required" : "Sending paused"}</span>
+                <span className="text-muted-foreground"> · {needsReauth ? "Campaign emails from this mailbox are on hold until it is reconnected." : "Campaign emails wait until you resume."}{a.status_reason ? ` (${a.status_reason})` : ""}</span>
+              </p>
+              {canManage && needsReauth && <ConnectEmailButton reconnectId={a.id} size="sm" />}
+              {canManage && !needsReauth && a.is_paused && <Button size="sm" variant="outline" onClick={togglePause} disabled={pending}><Play /> Resume</Button>}
+            </div>
+          </TableCell>
+        </TableRow>
+      )}
+
+      {open && hasDetails && (
+        <TableRow className="bg-muted/30 hover:bg-muted/30">
+          <TableCell />
+          <TableCell colSpan={EMAIL_COLS - 1} className="py-3 whitespace-normal">
+            <div className="max-w-2xl space-y-2">
+              {a.last_error && <p className="truncate text-xs text-destructive" title={a.last_error}>Last error {ago(a.last_error_at)} · {a.last_error}</p>}
+              {view.recent.length > 0 && (
+                <ul className="space-y-0.5">
+                  {view.recent.map((r) => (
+                    <li key={r.id} className="flex justify-between gap-3 text-xs text-muted-foreground">
+                      <span className="truncate">{r.subject ?? "Email"} · <span className={r.outcome === "failure" ? "text-destructive" : r.outcome === "simulated" ? "text-warning" : ""}>{r.outcome}</span></span>
+                      <span className="shrink-0">{ago(r.created_at)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  );
+}
+
+export function EmailAccountsTable({ views, canManage, canAdmin }: { views: EmailAccountView[]; canManage: boolean; canAdmin: boolean }) {
+  return (
+    <div className="overflow-x-auto rounded-xl border bg-card">
+      <Table>
+        <TableHeader>
+          <TableRow className="text-xs hover:bg-transparent [&>th]:font-normal [&>th]:text-muted-foreground">
+            <TableHead />
+            <TableHead>Mailbox</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Emails today</TableHead>
+            <TableHead>Last sent</TableHead>
+            <TableHead>Pacing</TableHead>
+            <TableHead>Campaigns</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {views.map((v) => <EmailAccountRow key={v.account.id} view={v} canManage={canManage} canAdmin={canAdmin} />)}
+        </TableBody>
+      </Table>
     </div>
   );
 }

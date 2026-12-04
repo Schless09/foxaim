@@ -5,9 +5,9 @@ import { hasRole, type AccountSettings, type DailyUsage, type EmailAccount, type
 import { daysAgoDate, localParts } from "@/lib/engine/window";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { ConnectAccountButton } from "./connect-button";
-import { AccountCard, type AccountView } from "./account-card";
+import { AccountsTable, type AccountView } from "./account-card";
 import { CallbackToast } from "./callback-toast";
-import { ConnectEmailButton, EmailAccountCard, type EmailAccountView } from "./email-accounts";
+import { ConnectEmailButton, EmailAccountsTable, type EmailAccountView } from "./email-accounts";
 import { ShareConnectLinkButton, ShareLinkList, type ShareLinkView } from "./share-links";
 import { connectLinkState, listConnectLinks } from "@/lib/accounts/connect-links";
 
@@ -88,9 +88,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
           action={canManage && <div className="flex flex-wrap justify-center gap-2"><ConnectAccountButton /><ShareConnectLinkButton /></div>}
         />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {views.map((v) => <AccountCard key={v.account.id} view={v} canManage={canManage} canAdmin={canAdmin} isPrimary={v.account.id === primaryId} />)}
-        </div>
+        <AccountsTable views={views} canManage={canManage} canAdmin={canAdmin} primaryId={primaryId} />
       )}
       <ShareLinkList links={shareLinks} />
       <div className="mt-10 mb-3 flex items-end justify-between gap-4">
@@ -107,9 +105,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
           action={canManage && <ConnectEmailButton variant="default" />}
         />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {emailViews.map((v) => <EmailAccountCard key={v.account.id} view={v} canManage={canManage} canAdmin={canAdmin} />)}
-        </div>
+        <EmailAccountsTable views={emailViews} canManage={canManage} canAdmin={canAdmin} />
       )}
       <p className="mt-8 max-w-3xl text-xs text-muted-foreground">
         Daily limits and pacing are safeguards enforced by Recruitcha GTM on every action, across all campaigns that share an account. They are not
