@@ -4,7 +4,9 @@ import { Button } from "@/components/ui/button";
 
 export default function AppError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   const [copied, setCopied] = useState(false);
-  useEffect(() => console.error(error), [error]);
+  useEffect(() => {
+    console.error(error);
+  }, [error]);
   // Errors thrown in the browser carry their message; server errors are reduced to a digest by Next.
   const details = [
     `${error.name}: ${error.message}`,

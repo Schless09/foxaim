@@ -299,7 +299,11 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
     };
   }, [supabase, c.id, c.unread_count, c.history_loaded_at, canReply, load, loadInfo, loadDraft]);
 
-  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [items]);
+  // Braces matter: newer Chrome returns a Promise from scrollIntoView(), and an effect that returns
+  // anything but a function crashes React when the conversation closes.
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [items]);
 
   const send = async () => {
     if (!text.trim() || sending) return;
