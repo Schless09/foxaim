@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 const getUserProfile = vi.fn();
 vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations, getUserProfile }) }));
 
-const { backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, keepForNetwork, resolvePlaceholder, reconcileRelations, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
+const { recordExistingConnection, backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, keepForNetwork, resolvePlaceholder, reconcileRelations, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
 const { findTeamConnections, pickConnectedSender, summarizeTeamConnections, describeTeammates } = await import("@/lib/campaigns/team-connections");
 const { warmSteps, warmCampaignName, DEFAULT_WARM_MESSAGE } = await import("@/lib/campaigns/warm-split");
 
@@ -276,5 +276,15 @@ describe("message campaign for warm leads", () => {
   it("names the campaign within the length limit", () => {
     expect(warmCampaignName("Founders")).toBe("Founders · 1st connections");
     expect(warmCampaignName("x".repeat(200))).toHaveLength(120);
+  });
+});
+
+describe("already connected when a campaign tries to invite", () => {
+  it("keeps the relation but records no new-connection event", async () => {
+    await recordExistingConnection(account(), { id: "ACoThomas", display_name: "Thomas Chester", public_identifier: "thomas" });
+    expect(db.tables.linkedin_relations).toEqual([expect.objectContaining({ account_id: "acc1", provider_id: "ACoThomas" })]);
+    expect(db.tables.connection_events ?? []).toHaveLength(0);
+    expect(db.tables.inbox_events ?? []).toHaveLength(0);
+    expect(db.tables.conversations ?? []).toHaveLength(0);
   });
 });
