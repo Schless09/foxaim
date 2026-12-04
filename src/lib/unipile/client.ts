@@ -38,7 +38,7 @@ export type UnipileClientOptions = {
 export interface UnipileApi {
   createHostedAuthLink(args: HostedAuthArgs): Promise<{ link: string }>;
   getAccount(accountId: string): Promise<UnipileAccount>;
-  /** Deletes the account (its LinkedIn session) from our Unipile application. */
+  /** Deletes the account from our Unipile application (ends its LinkedIn session there). */
   deleteAccount(accountId: string): Promise<void>;
   /** withExperience adds the experience section to the same call (no extra request). */
   getUserProfile(accountId: string, identifier: string, opts?: { withExperience?: boolean }): Promise<UnipileUserProfile>;

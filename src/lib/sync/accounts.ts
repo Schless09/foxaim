@@ -155,21 +155,21 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
     await admin.from("unipile_auth_sessions").update({ status: "failed", error: "account_in_other_workspace" }).eq("id", session.id);
     return { ok: false as const, error: "This LinkedIn account is already connected to another workspace" };
   }
-  // The same LinkedIn member signing in again through a fresh link (instead of
-  // Reconnect) gets a new Unipile account id. Move the existing account onto it
-  // rather than adding a second sender for the same person.
+  // Same LinkedIn person signing in again (often a share link opened twice). Unipile
+  // makes a new account on every "create" sign-in, so match on the LinkedIn member id.
+  // The account's user_id is the same member id, so a failed profile read doesn't skip the check.
   const providerId = profile.provider_id ?? remote.user_id ?? null;
   if (!existing && providerId) {
     const { data: twin } = await admin
       .from("linkedin_accounts")
-      .select("id, unipile_account_id, display_name")
+      .select("*")
       .eq("workspace_id", workspaceId)
       .eq("provider_id", providerId)
       .is("deleted_at", null)
-      .order("created_at", { ascending: true })
+      .neq("unipile_account_id", remote.id)
       .limit(1)
       .maybeSingle();
-    if (twin) return replaceDuplicateSession({ session, remote, status, profile, twin });
+    if (twin) return mergeDuplicateSignIn({ session, remote, status, profile, twin: twin as LinkedInAccount });
   }
   // Share link: count this connection against it (fails if it was revoked or used up meanwhile).
   if (session.connect_link_id) {
@@ -213,51 +213,56 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
   return { ok: true as const, workspaceId, accountId };
 }
 
-async function replaceDuplicateSession(args: {
-  session: { id: string; workspace_id: string; user_id: string; connect_link_id?: string | null };
+/**
+ * A new sign-in turned out to be a LinkedIn account the workspace already has.
+ * The existing account row (campaigns, settings, history) always stays. It keeps
+ * whichever Unipile login works: its own if that is still running, otherwise the
+ * new one. The other Unipile account is deleted so nothing runs on it.
+ */
+export function pickDuplicateSurvivor(existingStatus: AccountStatus): "existing" | "new" {
+  return existingStatus === "running" ? "existing" : "new";
+}
+
+async function mergeDuplicateSignIn(args: {
+  session: { id: string; workspace_id: string; user_id: string; connect_link_id: string | null };
   remote: UnipileAccount;
   status: AccountStatus;
   profile: OwnProfile;
-  twin: { id: string; unipile_account_id: string; display_name: string | null };
+  twin: LinkedInAccount;
 }) {
   const { session, remote, status, profile, twin } = args;
   const admin = createAdminClient();
   const workspaceId = session.workspace_id;
-  const { error } = await admin
-    .from("linkedin_accounts")
-    .update({
-      unipile_account_id: remote.id,
-      status,
-      is_locked: Boolean(remote.is_locked),
-      status_reason: null,
-      status_changed_at: new Date().toISOString(),
-      last_error: null,
-      products: remote.metadata?.products_connection_status ?? {},
-      ...profile,
-    })
-    .eq("id", twin.id);
-  if (error) throw new Error(error.message);
-  await finishSession(session.id, remote.id);
-  // The old session is now orphaned: remove it so Unipile doesn't keep two logins for one member.
-  if (twin.unipile_account_id !== remote.id) {
-    try {
-      await getUnipile().deleteAccount(twin.unipile_account_id);
-    } catch (e) {
-      logger.warn("account.duplicate_cleanup_failed", { account: twin.id, unipile_account_id: twin.unipile_account_id, error: (e as Error).message });
-    }
+  const survivor = pickDuplicateSurvivor(twin.status);
+  const dropped = survivor === "existing" ? remote.id : twin.unipile_account_id;
+
+  if (survivor === "new") {
+    const { error } = await admin
+      .from("linkedin_accounts")
+      .update({ unipile_account_id: remote.id, status, is_locked: Boolean(remote.is_locked), status_reason: null, status_changed_at: new Date().toISOString(), last_error: null, products: remote.metadata?.products_connection_status ?? {}, ...profile })
+      .eq("id", twin.id);
+    if (error) throw new Error(error.message);
   }
+  try {
+    await getUnipile().deleteAccount(dropped);
+  } catch (e) {
+    logger.error("hosted_auth.duplicate_delete_failed", { unipileAccountId: dropped, error: (e as Error).message });
+  }
+  // The callback and webhook for this attempt both carry remote.id, so record that.
+  await finishSession(session.id, remote.id);
   await audit({
     workspaceId,
     actorId: session.user_id,
-    action: "linkedin_account.reconnected",
+    action: survivor === "new" ? "linkedin_account.reconnected" : "linkedin_account.duplicate_sign_in",
     entityType: "linkedin_account",
     entityId: twin.id,
-    metadata: { replaced_unipile_account_id: twin.unipile_account_id, ...(session.connect_link_id ? { via: "connect_link", connect_link_id: session.connect_link_id } : {}) },
+    metadata: { kept_unipile_account_id: survivor === "new" ? remote.id : twin.unipile_account_id, deleted_unipile_account_id: dropped, ...(session.connect_link_id ? { via: "connect_link", connect_link_id: session.connect_link_id } : {}) },
   });
-  const name = profile.display_name ?? twin.display_name ?? "LinkedIn account";
-  await recordActivity({ workspaceId, kind: "account_reconnected", title: `${name} reconnected`, accountId: twin.id });
-  logger.info("account.duplicate_reconnected", { account: twin.id, from: twin.unipile_account_id, to: remote.id });
-  return { ok: true as const, workspaceId, accountId: twin.id, reconnected: true };
+  if (survivor === "new") {
+    await recordActivity({ workspaceId, kind: "account_reconnected", title: `${twin.display_name ?? "LinkedIn account"} reconnected`, accountId: twin.id });
+  }
+  logger.info("hosted_auth.duplicate_sign_in", { workspaceId, accountId: twin.id, survivor });
+  return { ok: true as const, workspaceId, accountId: twin.id, duplicate: true as const };
 }
 
 async function finishSession(id: string, unipileAccountId: string) {

@@ -44,21 +44,34 @@ beforeEach(() => {
 });
 
 describe("completeHostedAuth for a member who is already connected", () => {
-  it("moves the existing account onto the new Unipile session instead of adding a second one", async () => {
+  it("keeps the existing account and its login while that login is running, and deletes the new one", async () => {
+    seed([account({ id: "row-old", unipile_account_id: "acc_old", provider_id: MEMBER, status: "running" })]);
+
+    const r = await completeHostedAuth({ state: STATE, unipileAccountId: "acc_new" });
+
+    expect(r).toMatchObject({ ok: true, accountId: "row-old", duplicate: true });
+    expect(db.tables.linkedin_accounts).toHaveLength(1);
+    expect(db.tables.linkedin_accounts[0]).toMatchObject({ id: "row-old", unipile_account_id: "acc_old" });
+    expect(unipile.deleteAccount).toHaveBeenCalledWith("acc_new");
+    expect(db.tables.unipile_auth_sessions[0]).toMatchObject({ status: "completed", unipile_account_id: "acc_new" });
+  });
+
+  it("moves the existing account onto the new login when the old one stopped working", async () => {
     seed([account({ id: "row-old", unipile_account_id: "acc_old", provider_id: MEMBER, status: "disconnected" })]);
 
     const r = await completeHostedAuth({ state: STATE, unipileAccountId: "acc_new" });
 
-    expect(r).toMatchObject({ ok: true, accountId: "row-old", reconnected: true });
+    expect(r).toMatchObject({ ok: true, accountId: "row-old", duplicate: true });
     expect(db.tables.linkedin_accounts).toHaveLength(1);
     expect(db.tables.linkedin_accounts[0]).toMatchObject({ id: "row-old", unipile_account_id: "acc_new", status: "running", deleted_at: null });
     expect(unipile.deleteAccount).toHaveBeenCalledWith("acc_old");
-    expect(db.tables.unipile_auth_sessions[0]).toMatchObject({ status: "completed", unipile_account_id: "acc_new" });
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "linkedin_account.reconnected", entityId: "row-old", metadata: { replaced_unipile_account_id: "acc_old" } }));
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "linkedin_account.reconnected", entityId: "row-old", metadata: { kept_unipile_account_id: "acc_new", deleted_unipile_account_id: "acc_old" } }),
+    );
   });
 
-  it("still succeeds when the old Unipile session can't be deleted", async () => {
-    seed([account({ id: "row-old", unipile_account_id: "acc_old", provider_id: MEMBER })]);
+  it("still succeeds when the other Unipile account can't be deleted", async () => {
+    seed([account({ id: "row-old", unipile_account_id: "acc_old", provider_id: MEMBER, status: "disconnected" })]);
     unipile.deleteAccount.mockRejectedValue(new Error("404"));
 
     const r = await completeHostedAuth({ state: STATE, unipileAccountId: "acc_new" });
@@ -73,7 +86,7 @@ describe("completeHostedAuth for a member who is already connected", () => {
 
     const r = await completeHostedAuth({ state: STATE, unipileAccountId: "acc_new" });
 
-    expect(r).toMatchObject({ ok: true, accountId: "row-old" });
+    expect(r).toMatchObject({ ok: true, accountId: "row-old", duplicate: true });
     expect(db.tables.linkedin_accounts).toHaveLength(1);
   });
 
