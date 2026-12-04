@@ -263,6 +263,7 @@ export async function recordNewConnection(args: {
     campaignId: cp?.campaign_id ?? null,
     prospectId: conversation.prospect_id,
     conversationId: conversation.id,
+    occurredAt,
   });
   logger.info("connection.new", { account: account.id, source, campaign: cp?.campaign_id ?? null, trigger: triggered });
   return { created: true, conversationId: conversation.id };
@@ -303,9 +304,23 @@ export async function detectAcceptanceFromMessage(account: LinkedInAccount, args
 }
 
 /**
+ * A connection LinkedIn dates before the account was added here already
+ * existed: it is never a new acceptance. With a network list, the first sync
+ * keeps only listed people, so later syncs meet the rest of an account's old
+ * connections as unknown; without this check each one would be announced as
+ * a new connection, timed at the sync.
+ */
+export function connectedBeforeAdded(account: Pick<LinkedInAccount, "created_at">, connectedAt: string | null | undefined): boolean {
+  if (!connectedAt || !account.created_at) return false;
+  const at = Date.parse(connectedAt);
+  return Number.isFinite(at) && at < Date.parse(account.created_at);
+}
+
+/**
  * Fallback path (cron, a few times a day): diff the newest relations against
  * the set we already know. The first run only bootstraps the known set (no
- * events), so pre-existing connections are never announced as new.
+ * events), so pre-existing connections are never announced as new; later runs
+ * save connections dated before the account was added the same silent way.
  */
 export async function reconcileRelations(account: LinkedInAccount, opts: { maxPages?: number } = {}) {
   const admin = createAdminClient();
@@ -336,7 +351,7 @@ export async function reconcileRelations(account: LinkedInAccount, opts: { maxPa
         continue;
       }
       knownStreak = 0;
-      if (!account.relations_bootstrapped) {
+      if (!account.relations_bootstrapped || connectedBeforeAdded(account, rel.created_at)) {
         bootstrap.push(relationRow(account, rel.user, rel.created_at));
       } else {
         const r = await recordNewConnection({ account, user: rel.user, source: "reconcile_relations", occurredAt: rel.created_at });
