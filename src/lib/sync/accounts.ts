@@ -151,7 +151,7 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
   }
 
   // New account: one account belongs to exactly one workspace.
-  const { data: existing } = await admin.from("linkedin_accounts").select("id, workspace_id, deleted_at").eq("unipile_account_id", remote.id).maybeSingle();
+  let { data: existing } = await admin.from("linkedin_accounts").select("id, workspace_id, deleted_at").eq("unipile_account_id", remote.id).maybeSingle();
   if (existing && existing.workspace_id !== workspaceId && !existing.deleted_at) {
     await admin.from("unipile_auth_sessions").update({ status: "failed", error: "account_in_other_workspace" }).eq("id", session.id);
     return { ok: false as const, error: "This LinkedIn account is already connected to another workspace" };
@@ -171,6 +171,19 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
       .limit(1)
       .maybeSingle();
     if (twin) return mergeDuplicateSignIn({ session, remote, status, profile, twin: twin as LinkedInAccount });
+    // Removing an account deletes it in Unipile, so a returning member signs in to a
+    // new Unipile account. Bring back their removed account row (campaign and inbox
+    // history) instead of starting a new one.
+    const { data: removed } = await admin
+      .from("linkedin_accounts")
+      .select("id, workspace_id, deleted_at")
+      .eq("workspace_id", workspaceId)
+      .eq("provider_id", providerId)
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (removed) existing = removed;
   }
   // Share link: count this connection against it (fails if it was revoked or used up meanwhile).
   if (session.connect_link_id) {
@@ -264,6 +277,23 @@ async function mergeDuplicateSignIn(args: {
   }
   logger.info("hosted_auth.duplicate_sign_in", { workspaceId, accountId: twin.id, survivor });
   return { ok: true as const, workspaceId, accountId: twin.id, duplicate: true as const };
+}
+
+/**
+ * Deletes an account in our Unipile application, ending its session there and
+ * its billing. An account Unipile no longer has counts as deleted. Returns
+ * false (and logs) on any other failure, so callers can finish their own
+ * removal and tell the user to delete it in Unipile.
+ */
+export async function deleteUnipileAccount(unipileAccountId: string): Promise<boolean> {
+  try {
+    await getUnipile().deleteAccount(unipileAccountId);
+    return true;
+  } catch (e) {
+    if (e instanceof UnipileError && e.isNotFound) return true;
+    logger.error("unipile.account_delete_failed", { unipileAccountId, error: (e as Error).message });
+    return false;
+  }
 }
 
 async function finishSession(id: string, unipileAccountId: string) {

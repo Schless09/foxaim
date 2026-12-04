@@ -4,7 +4,7 @@ import { z } from "zod";
 import { action, check, UserFacingError } from "@/lib/actions";
 import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { startHostedAuth } from "@/lib/sync/accounts";
+import { deleteUnipileAccount, startHostedAuth } from "@/lib/sync/accounts";
 import { forgetAccountConnections } from "@/lib/sync/connections";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit, recordActivity } from "@/lib/audit";
@@ -117,17 +117,18 @@ export const updateAccountSettings = action(
   },
 );
 
-/** Removes the account from this workspace. Pending activity stops immediately. */
+/** Removes the account from this workspace and deletes it in Unipile. Pending activity stops immediately. */
 export const disconnectAccount = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {
   const { workspace, user, account } = await loadAccount(accountId, "admin");
   const admin = createAdminClient();
   await admin.from("linkedin_accounts").update({ deleted_at: new Date().toISOString(), status: "removed", is_paused: true }).eq("id", accountId).eq("workspace_id", workspace.id);
   await admin.rpc("engine_cancel_account_jobs", { p_account_id: accountId, p_reason: "account_removed" });
   await forgetAccountConnections(accountId, admin);
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.removed", entityType: "linkedin_account", entityId: accountId });
+  const unipileDeleted = await deleteUnipileAccount(account.unipile_account_id as string);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.removed", entityType: "linkedin_account", entityId: accountId, metadata: { unipile_account_id: account.unipile_account_id, unipile_deleted: unipileDeleted } });
   await recordActivity({ workspaceId: workspace.id, kind: "account_disconnected", title: `${account.display_name ?? "Account"} removed`, accountId });
   revalidatePath("/accounts");
-  return { ok: true };
+  return { ok: true, unipileDeleted };
 });
 
 // ----------------------------------------------------------------------------- email accounts
@@ -187,15 +188,16 @@ export const updateEmailAccountSettings = action(
   },
 );
 
-/** Detaches the mailbox: campaigns stop using it and their pending emails are put on hold. */
+/** Detaches the mailbox and deletes it in Unipile: campaigns stop using it and their pending emails are put on hold. */
 export const removeEmailAccount = action(z.object({ emailAccountId: z.string().uuid() }), async ({ emailAccountId }) => {
   const { workspace, user, emailAccount } = await loadEmailAccount(emailAccountId, "admin");
   const admin = createAdminClient();
   await admin.from("email_accounts").update({ deleted_at: new Date().toISOString(), status: "removed", is_paused: true }).eq("id", emailAccountId).eq("workspace_id", workspace.id);
   await admin.from("campaigns").update({ email_account_id: null }).eq("workspace_id", workspace.id).eq("email_account_id", emailAccountId);
   await holdEmailJobs(workspace.id, emailAccountId);
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "email_account.removed", entityType: "email_account", entityId: emailAccountId });
+  const unipileDeleted = await deleteUnipileAccount(emailAccount.unipile_account_id as string);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "email_account.removed", entityType: "email_account", entityId: emailAccountId, metadata: { unipile_account_id: emailAccount.unipile_account_id, unipile_deleted: unipileDeleted } });
   await recordActivity({ workspaceId: workspace.id, kind: "account_disconnected", title: `${emailAccount.email_address ?? "Email account"} removed` });
   revalidatePath("/accounts");
-  return { ok: true };
+  return { ok: true, unipileDeleted };
 });

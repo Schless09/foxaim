@@ -13,12 +13,18 @@ const { unipile, audit, recordActivity } = vi.hoisted(() => ({
   recordActivity: vi.fn(),
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
-vi.mock("@/lib/unipile", () => ({ getUnipile: () => unipile, UnipileError: class extends Error {} }));
+vi.mock("@/lib/unipile", () => ({
+  getUnipile: () => unipile,
+  UnipileError: class extends Error {
+    constructor(public status = 500) { super("unipile"); }
+    get isNotFound() { return this.status === 404; }
+  },
+}));
 vi.mock("@/lib/audit", () => ({ audit, recordActivity, notifyWorkspace: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock("@/lib/env", () => ({ appUrl: (p: string) => `https://app.test${p}` }));
 
-import { completeHostedAuth, sha256 } from "@/lib/sync/accounts";
+import { completeHostedAuth, deleteUnipileAccount, sha256 } from "@/lib/sync/accounts";
 
 const WS = "ws-1";
 const MEMBER = "ACoAAMember";
@@ -101,17 +107,42 @@ describe("completeHostedAuth for a member who is already connected", () => {
     expect(unipile.deleteAccount).not.toHaveBeenCalled();
   });
 
-  it("ignores removed accounts and accounts in other workspaces", async () => {
+  it("brings back a removed account for the same member instead of adding a new one", async () => {
     seed([
+      account({ id: "row-removed-old", unipile_account_id: "acc_removed_old", provider_id: MEMBER, deleted_at: "2026-11-01T00:00:00Z", status: "removed" }),
       account({ id: "row-removed", unipile_account_id: "acc_removed", provider_id: MEMBER, deleted_at: "2026-12-01T00:00:00Z", status: "removed" }),
-      account({ id: "row-elsewhere", workspace_id: "ws-2", unipile_account_id: "acc_elsewhere", provider_id: MEMBER }),
     ]);
 
     const r = await completeHostedAuth({ state: STATE, unipileAccountId: "acc_new" });
 
+    expect(r).toMatchObject({ ok: true, accountId: "row-removed" });
+    expect(db.tables.linkedin_accounts).toHaveLength(2);
+    expect(db.tables.linkedin_accounts.find((a) => a.id === "row-removed")).toMatchObject({ unipile_account_id: "acc_new", status: "running", deleted_at: null });
+    expect(unipile.deleteAccount).not.toHaveBeenCalled();
+  });
+
+  it("ignores accounts in other workspaces", async () => {
+    seed([account({ id: "row-elsewhere", workspace_id: "ws-2", unipile_account_id: "acc_elsewhere", provider_id: MEMBER })]);
+
+    const r = await completeHostedAuth({ state: STATE, unipileAccountId: "acc_new" });
+
     expect(r).toMatchObject({ ok: true });
-    expect(db.tables.linkedin_accounts).toHaveLength(3);
+    expect(db.tables.linkedin_accounts).toHaveLength(2);
     expect(db.tables.linkedin_accounts.find((a) => a.id === "row-elsewhere")?.unipile_account_id).toBe("acc_elsewhere");
     expect(unipile.deleteAccount).not.toHaveBeenCalled();
+  });
+});
+
+describe("deleteUnipileAccount", () => {
+  it("reports success, and treats an account Unipile no longer has as deleted", async () => {
+    const { UnipileError } = await import("@/lib/unipile");
+    expect(await deleteUnipileAccount("acc_1")).toBe(true);
+    unipile.deleteAccount.mockRejectedValueOnce(new (UnipileError as unknown as new (s: number) => Error)(404));
+    expect(await deleteUnipileAccount("acc_1")).toBe(true);
+  });
+
+  it("returns false on other failures instead of throwing", async () => {
+    unipile.deleteAccount.mockRejectedValueOnce(new Error("network"));
+    expect(await deleteUnipileAccount("acc_1")).toBe(false);
   });
 });

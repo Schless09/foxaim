@@ -69,8 +69,22 @@ export async function completeEmailHostedAuth(session: AuthSession, remote: Unip
     return { ok: true, workspaceId, accountId: target.id as string };
   }
 
-  const { data: existing } = await admin.from("email_accounts").select("id, workspace_id, deleted_at").eq("unipile_account_id", remote.id).maybeSingle();
+  let { data: existing } = await admin.from("email_accounts").select("id, workspace_id, deleted_at").eq("unipile_account_id", remote.id).maybeSingle();
   if (existing && existing.workspace_id !== workspaceId && !existing.deleted_at) return fail("This mailbox is already connected to another workspace", "account_in_other_workspace");
+  // Removing a mailbox deletes it in Unipile, so reconnecting it makes a new Unipile
+  // account. Bring back the removed row (and its history) for the same address.
+  if (!existing && identity.email_address) {
+    const { data: removed } = await admin
+      .from("email_accounts")
+      .select("id, workspace_id, deleted_at")
+      .eq("workspace_id", workspaceId)
+      .eq("email_address", identity.email_address)
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (removed) existing = removed;
+  }
 
   const { data: ws } = await admin.from("workspace_settings").select("default_timezone").eq("workspace_id", workspaceId).maybeSingle();
   const row = {
