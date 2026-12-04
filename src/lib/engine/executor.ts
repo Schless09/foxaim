@@ -25,7 +25,7 @@ import { emailHtmlFromText, prospectVariables, renderStep } from "./render";
 import { cleanProfileName } from "./profile-names";
 import { NO_EMAIL_ACCOUNT } from "./scheduler";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
-import { recordNewConnection } from "@/lib/sync/connections";
+import { recordExistingConnection } from "@/lib/sync/connections";
 import { saveProfilePosition } from "@/lib/companies/profile-positions";
 import type { UnipileUserProfile } from "@/lib/unipile/types";
 
@@ -460,11 +460,14 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
     return;
   }
   if (ctx.job.campaign_prospect_id) await advanceCampaignProspect(ctx, r);
+  // Already connected is not an acceptance: no "new connection" event, badge or
+  // notification (the campaign's own accept trigger is handled above).
   if (ctx.job.action === "connection_request" && r.alreadyConnected && r.providerId) {
-    await recordNewConnection({
-      account: ctx.account,
-      user: { id: r.providerId, display_name: ctx.prospect ? [ctx.prospect.first_name, ctx.prospect.last_name].filter(Boolean).join(" ") : null, public_identifier: ctx.prospect?.public_identifier, profile_url: ctx.prospect?.linkedin_url },
-      source: "reconcile_profile",
+    await recordExistingConnection(ctx.account, {
+      id: r.providerId,
+      display_name: ctx.prospect ? [ctx.prospect.first_name, ctx.prospect.last_name].filter(Boolean).join(" ") : null,
+      public_identifier: ctx.prospect?.public_identifier,
+      profile_url: ctx.prospect?.linkedin_url,
     }).catch((e) => logger.warn("executor.already_connected_record_failed", { error: (e as Error).message }));
   }
 }

@@ -134,6 +134,19 @@ export function relationRow(account: Pick<LinkedInAccount, "id" | "workspace_id"
   return row;
 }
 
+/**
+ * The sender turned out to be connected already (a campaign tried to invite
+ * someone in their network). That is not an acceptance: keep the relation for
+ * the team network, but record no "new connection" event or notification.
+ */
+export async function recordExistingConnection(account: LinkedInAccount, user: UnipileUser) {
+  if (!user.id) return;
+  const relation = relationRow(account, user) as { provider_id: string; public_identifier?: string | null };
+  if ((await keepForNetwork(account.workspace_id, [relation])).length) {
+    await createAdminClient().from("linkedin_relations").upsert(relation, { onConflict: "account_id,provider_id" });
+  }
+}
+
 export type ConnectionSource = "webhook_relation" | "webhook_message" | "reconcile_relations" | "reconcile_profile";
 
 /**
