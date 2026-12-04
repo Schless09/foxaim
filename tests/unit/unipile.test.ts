@@ -55,6 +55,15 @@ describe("Unipile client", () => {
     expect(b2).toEqual({ account_id: "acc_9", expires_on: "2027-01-01T00:00:00.000Z", redirect_uri: "https://app/cb", state: "s" });
   });
 
+  it("deletes an account with DELETE /accounts/{id} and does not retry it", async () => {
+    const f = vi.fn(async () => json(502, { type: "provider/server_error" }));
+    await expect(make(f).deleteAccount("acc_9")).rejects.toBeInstanceOf(UnipileError);
+    expect(f).toHaveBeenCalledTimes(1);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://api.unipile.com/v2/accounts/acc_9");
+    expect(init.method).toBe("DELETE");
+  });
+
   it("retries reads on transient errors", async () => {
     let n = 0;
     const f = vi.fn(async () => (++n < 3 ? json(502, { type: "provider/server_error" }) : json(200, { id: "acc_1", status: "running", provider: "linkedin" })));
