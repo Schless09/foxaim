@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDb, type FakeDb } from "../stubs/fake-supabase";
 import { decideAccept, decideReply, decideTimeout, DEFAULT_TRIGGERS, describeTriggers, orderByTrack, stepsForTrack, triggersOf, waitsForConnection } from "@/lib/campaigns/triggers";
-import { validateCampaign, type StepInput } from "@/lib/campaigns/sequence";
+import { isAppendOnly, validateCampaign, type StepInput } from "@/lib/campaigns/sequence";
 
 let db: FakeDb;
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
@@ -170,5 +170,21 @@ describe("withdrawing invitations on timeout", () => {
   it("says so in the summary", () => {
     expect(describeTriggers(DEFAULT_TRIGGERS)).toContain("Not accepted in 10 days: withdraw the invitation and end");
     expect(describeTriggers({ ...DEFAULT_TRIGGERS, withdraw_on_timeout: false })).toContain("Not accepted in 10 days: end");
+  });
+});
+
+describe("editing a live track", () => {
+  const saved = [{ id: "a", action: "connection_request" }, { id: "b", action: "handoff" }];
+  it("allows adding steps at the end", () => {
+    expect(isAppendOnly(saved, [...saved, { action: "message" }])).toBe(true);
+    expect(isAppendOnly(saved, [...saved, { action: "message" }, { action: "email" }])).toBe(true);
+    expect(isAppendOnly(saved, saved)).toBe(true);
+  });
+  it("refuses inserting, removing, reordering or swapping steps", () => {
+    expect(isAppendOnly(saved, [saved[0], { action: "message" }, saved[1]])).toBe(false);
+    expect(isAppendOnly(saved, [saved[0]])).toBe(false);
+    expect(isAppendOnly(saved, [saved[1], saved[0]])).toBe(false);
+    expect(isAppendOnly(saved, [saved[0], { id: "b", action: "message" }])).toBe(false);
+    expect(isAppendOnly(saved, [...saved, { id: "x", action: "message" }])).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
-import { validateCampaign } from "@/lib/campaigns/sequence";
+import { isAppendOnly, validateCampaign } from "@/lib/campaigns/sequence";
 import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
 import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
 import { splitWarmLeads } from "@/lib/campaigns/warm-split";
@@ -182,17 +182,17 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
   const { data: existing } = await supabase.from("campaign_steps").select("id, action, position, track").eq("campaign_id", id).order("position");
 
-  // Structure (add / remove / reorder) is frozen per track once prospects are on it.
+  // Structure is frozen per track once prospects are on it: steps can only be added at the end
+  // (nobody skips or repeats a step), never removed or reordered.
   if (campaign.status !== "draft") {
     for (const track of STEP_TRACKS) {
       const before = (existing ?? []).filter((s) => (s.track ?? "main") === track);
       const after = steps.filter((s) => s.track === track);
-      const structural = before.length !== after.length || before.some((s, i) => s.action !== after[i]?.action || s.id !== after[i]?.id);
-      if (!structural) continue;
+      if (isAppendOnly(before, after)) continue;
       let q = supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("track", track);
       if (track === "main") q = q.gt("current_step", 0);
       const { count } = await q;
-      if ((count ?? 0) > 0) throw new UserFacingError(`Prospects are already on “${trackName(track)}”. You can edit its messages and delays, but not add, remove or reorder its steps.`);
+      if ((count ?? 0) > 0) throw new UserFacingError(`Prospects are already on “${trackName(track)}”. You can edit its messages and delays and add steps at the end, but not remove or reorder its steps.`);
     }
   }
 

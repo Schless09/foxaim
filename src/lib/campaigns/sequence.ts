@@ -117,3 +117,14 @@ export function validateCampaign(steps: StepInput[], triggers: CampaignTriggers,
 }
 
 export const issueLabel = (i: SequenceIssue) => `${i.track && i.track !== "main" && i.step ? `${TRACK_LABEL[i.track]}, step ${i.step}: ` : i.step ? `Step ${i.step}: ` : ""}${i.message}`;
+
+/**
+ * Whether a live track's edit only adds steps after the saved ones (same steps,
+ * same order, new unsaved steps at the end). That's the one structural change
+ * allowed once prospects are on a track: nobody skips or repeats a step.
+ */
+export function isAppendOnly(before: { id?: unknown; action?: unknown }[], after: { id?: string; action: string }[]) {
+  if (after.length < before.length) return false;
+  if (before.some((s, i) => s.id !== after[i].id || s.action !== after[i].action)) return false;
+  return after.slice(before.length).every((s) => !s.id);
+}
