@@ -15,17 +15,19 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getUnipile, UnipileError, describeUnipileError } from "@/lib/unipile";
 import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
-import type { CampaignProspect, CampaignStep, EmailAccount, LinkedInAccount, Prospect, SendingJob } from "@/lib/db/types";
+import type { Campaign, CampaignProspect, CampaignStep, EmailAccount, LinkedInAccount, Prospect, SendingJob } from "@/lib/db/types";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection } from "@/lib/campaigns/triggers";
 import { applyAccept } from "@/lib/campaigns/transitions";
 import { normalizeEmail } from "@/lib/email/address";
 import { claimJob } from "./safety";
 import { CONNECTION_SYNC_RETRY_NOTE, connectionSyncRetryDelay } from "./connection-retry";
-import { emailHtmlFromText } from "./render";
+import { emailHtmlFromText, prospectVariables, renderStep } from "./render";
+import { cleanProfileName } from "./profile-names";
 import { NO_EMAIL_ACCOUNT } from "./scheduler";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
 import { recordNewConnection } from "@/lib/sync/connections";
 import { saveProfilePosition } from "@/lib/companies/profile-positions";
+import type { UnipileUserProfile } from "@/lib/unipile/types";
 
 export type ExecResult = { jobId: string; outcome: "succeeded" | "simulated" | "failed" | "unknown" | "deferred" | "blocked"; detail?: string };
 
@@ -123,6 +125,46 @@ async function readTargetProfile(accountId: string, ident: string) {
   }
 }
 
+/**
+ * For prospects imported without names: fill them from the profile the action
+ * just read (no extra LinkedIn request), then render the step's message once and
+ * store it on the job, like the scheduler does for everyone else.
+ */
+async function renderWithProfileNames(ctx: Ctx, profile: UnipileUserProfile): Promise<string> {
+  const admin = createAdminClient();
+  if (ctx.prospect) {
+    const patch: Partial<Prospect> = {};
+    const first = cleanProfileName(profile.first_name);
+    const last = cleanProfileName(profile.last_name);
+    if (!ctx.prospect.first_name?.trim() && first) patch.first_name = first;
+    if (!ctx.prospect.last_name?.trim() && last) patch.last_name = last;
+    if (Object.keys(patch).length) {
+      await admin.from("prospects").update(patch).eq("id", ctx.prospect.id).eq("workspace_id", ctx.job.workspace_id);
+      Object.assign(ctx.prospect, patch);
+    }
+  }
+  const [{ data: step }, { data: campaign }, { data: customRows }] = await Promise.all([
+    admin.from("campaign_steps").select("id, action, body, subject").eq("id", ctx.job.step_id!).single(),
+    admin.from("campaigns").select("missing_variable_policy, variable_fallbacks").eq("id", ctx.job.campaign_id!).single(),
+    ctx.prospect ? admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", ctx.prospect.id) : Promise.resolve({ data: [] }),
+  ]);
+  if (!step || !campaign || !ctx.prospect) throw new SkipProspect("Campaign step no longer exists");
+  const custom = Object.fromEntries((customRows ?? []).map((r) => [r.key as string, (r.value as string) ?? ""]));
+  // The template stored on the job is what was scheduled; later edits to the step don't change it.
+  const r = renderStep({
+    step: { ...(step as Pick<CampaignStep, "id" | "action" | "body" | "subject">), body: ctx.job.template_body ?? (step.body as string) },
+    campaign: campaign as Pick<Campaign, "missing_variable_policy" | "variable_fallbacks">,
+    campaignProspectId: ctx.job.campaign_prospect_id!,
+    vars: prospectVariables(ctx.prospect, custom),
+  });
+  if (!r.ok) throw new SkipProspect(r.error);
+  ctx.job.rendered_message = r.message;
+  ctx.job.rendered_subject = r.subject;
+  ctx.job.render_pending = false;
+  await admin.from("sending_jobs").update({ rendered_message: r.message, rendered_subject: r.subject, render_pending: false }).eq("id", ctx.job.id);
+  return r.message ?? "";
+}
+
 async function resolveTarget(ctx: Ctx) {
   const ident = ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? ctx.prospect?.public_identifier;
   if (!ident) throw new SkipProspect("Prospect has no LinkedIn identifier");
@@ -149,11 +191,12 @@ async function resolveTarget(ctx: Ctx) {
 async function perform(ctx: Ctx): Promise<ActionResult> {
   const unipile = getUnipile();
   const acc = ctx.account.unipile_account_id;
-  const text = ctx.job.rendered_message ?? "";
+  let text = ctx.job.rendered_message ?? "";
 
   switch (ctx.job.action) {
     case "connection_request": {
       const profile = await resolveTarget(ctx);
+      if (ctx.job.render_pending) text = await renderWithProfileNames(ctx, profile);
       const distance = profile.specifics?.network_distance;
       if (distance === "FIRST_DEGREE") return { alreadyConnected: true, providerId: profile.id };
       if (profile.specifics?.relation_request_status === "PENDING") return { alreadyInvited: true, providerId: profile.id };
@@ -170,6 +213,7 @@ async function perform(ctx: Ctx): Promise<ActionResult> {
     case "message":
     case "inmail": {
       const profile = await resolveTarget(ctx);
+      if (ctx.job.render_pending) text = await renderWithProfileNames(ctx, profile);
       if (ctx.job.action === "message" && profile.specifics?.network_distance !== "FIRST_DEGREE") {
         const delay = connectionSyncRetryDelay({ attempt: ctx.job.attempts, knownConnected: await knownConnected(ctx) });
         if (delay !== null) {
