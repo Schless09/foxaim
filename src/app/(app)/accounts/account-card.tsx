@@ -55,6 +55,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
 
   const hasDetails = view.recent.length > 0 || view.errors.length > 0;
   const alert = needsReauth || a.is_locked || a.is_paused;
+  const linkedinUrl = a.profile_url ?? (a.public_identifier ? `https://www.linkedin.com/in/${a.public_identifier}` : null);
   const health = healthy ? "Good" : needsReauth ? "Needs reconnect" : a.is_paused ? "Paused" : "Attention";
 
   return (
@@ -69,10 +70,17 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
         </TableCell>
         <TableCell className="max-w-80">
           <div className="flex items-center gap-3">
-            <PersonAvatar name={a.display_name} src={a.avatar_url} className="size-8" />
+            {linkedinUrl ? (
+              <a href={linkedinUrl} target="_blank" rel="noreferrer" tabIndex={-1} aria-hidden className="shrink-0"><PersonAvatar name={a.display_name} src={a.avatar_url} className="size-8" /></a>
+            ) : <PersonAvatar name={a.display_name} src={a.avatar_url} className="size-8" />}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate font-medium">{a.display_name ?? "LinkedIn account"}</span>
+                {linkedinUrl ? (
+                  <a href={linkedinUrl} target="_blank" rel="noreferrer" title="Open LinkedIn profile" className="group/li flex min-w-0 items-center gap-1 font-medium hover:text-brand hover:underline underline-offset-4">
+                    <span className="truncate">{a.display_name ?? "LinkedIn account"}</span>
+                    <ExternalLink className="size-3.5 shrink-0 text-muted-foreground group-hover/li:text-brand" />
+                  </a>
+                ) : <span className="truncate font-medium">{a.display_name ?? "LinkedIn account"}</span>}
                 {isPrimary && (
                   <Tooltip>
                     <TooltipTrigger asChild><Star className="size-3.5 shrink-0 fill-current text-warning" aria-label="Primary sender" /></TooltipTrigger>
@@ -114,7 +122,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
                 <DropdownMenuItem onSelect={() => setSettingsOpen(true)}><Settings2 className="size-4" /> Limits & schedule</DropdownMenuItem>
                 <DropdownMenuItem onSelect={togglePrimary} disabled={pending}>{isPrimary ? <><StarOff className="size-4" /> Remove as primary sender</> : <><Star className="size-4" /> Make primary sender</>}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={togglePause} disabled={pending}>{a.is_paused ? <><Play className="size-4" /> Resume sending</> : <><Pause className="size-4" /> Pause sending</>}</DropdownMenuItem>
-                {a.profile_url && <DropdownMenuItem asChild><a href={a.profile_url} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> View on LinkedIn</a></DropdownMenuItem>}
+                {linkedinUrl && <DropdownMenuItem asChild><a href={linkedinUrl} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> View on LinkedIn</a></DropdownMenuItem>}
                 {canAdmin && (
                   <>
                     <DropdownMenuSeparator />
