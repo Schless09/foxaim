@@ -56,6 +56,7 @@ type Props = {
   setStepsFor: (t: StepTrack, s: StepInput[]) => void;
   issues: SequenceIssue[];
   lockedTracks: Record<StepTrack, boolean>;
+  lockedReach?: Record<StepTrack, { active: number; finished: number }>;
   hasInvite: boolean;
   hasMailbox: boolean;
   templates: Template[];
@@ -137,6 +138,7 @@ export function TriggersPanel(p: Props) {
                   customFields={p.customFields}
                   issues={trackIssues.filter((i) => i.step !== null)}
                   locked={p.lockedTracks[track]}
+                  lockedReach={p.lockedReach?.[track]}
                   sample={p.sample}
                   emailSender={p.emailSender}
                 />
@@ -198,6 +200,7 @@ function IntentRouting(p: Props) {
                     customFields={p.customFields}
                     issues={trackIssues.filter((i) => i.step !== null)}
                     locked={p.lockedTracks[track]}
+                    lockedReach={p.lockedReach?.[track]}
                     sample={p.sample}
                     emailSender={p.emailSender}
                   />

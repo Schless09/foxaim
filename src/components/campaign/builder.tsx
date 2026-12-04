@@ -88,6 +88,13 @@ export function CampaignBuilder(p: Props) {
   const lockedTracks = Object.fromEntries(
     STEP_TRACKS.map((t) => [t, live && p.prospects.some((x) => (x.track ?? "main") === t && (t !== "main" || !["pending", "unassigned"].includes(x.status)))]),
   ) as Record<StepTrack, boolean>;
+  // Who a step added at the end of a live track would still reach.
+  const lockedReach = Object.fromEntries(
+    STEP_TRACKS.map((t) => {
+      const on = p.prospects.filter((x) => (x.track ?? "main") === t);
+      return [t, { active: on.filter((x) => ["pending", "in_progress", "waiting_connection", "paused"].includes(x.status)).length, finished: on.filter((x) => x.status === "completed").length }];
+    }),
+  ) as Record<StepTrack, { active: number; finished: number }>;
   const firstSample: ProspectVariables = p.sample[0] ? { ...p.sample[0], custom: p.sample[0].custom } : SAMPLE_PROSPECT;
 
   const save = async (which: number): Promise<boolean> => {
@@ -357,6 +364,7 @@ export function CampaignBuilder(p: Props) {
               customFields={p.customFields}
               issues={issues.filter((i) => (i.track ?? "main") === "main")}
               locked={lockedTracks.main}
+              lockedReach={lockedReach.main}
               sample={firstSample}
               emailSender={mailbox?.email_address ?? null}
               acceptBranch={triggers.on_accept === "branch"}
@@ -368,6 +376,7 @@ export function CampaignBuilder(p: Props) {
               setStepsFor={setStepsFor}
               issues={issues}
               lockedTracks={lockedTracks}
+              lockedReach={lockedReach}
               hasInvite={mainSteps.some((s) => s.action === "connection_request")}
               hasMailbox={Boolean(emailAccountId)}
               templates={p.templates}

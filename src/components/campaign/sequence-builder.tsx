@@ -42,7 +42,7 @@ const FIRST_DELAY: Record<StepTrack, number> = {
 };
 
 export function SequenceBuilder({
-  steps, onChange, templates, customFields, issues, locked, sample, emailSender, track = "main", acceptBranch = false,
+  steps, onChange, templates, customFields, issues, locked, lockedReach, sample, emailSender, track = "main", acceptBranch = false,
 }: {
   steps: StepInput[];
   onChange: (s: StepInput[]) => void;
@@ -50,6 +50,8 @@ export function SequenceBuilder({
   customFields: string[];
   issues: SequenceIssue[];
   locked: boolean;
+  /** When locked: how many prospects on these steps would still reach a new last step. */
+  lockedReach?: { active: number; finished: number };
   sample?: ProspectVariables;
   emailSender?: string | null;
   /** Which part of the campaign these steps belong to (main sequence or a trigger). */
@@ -74,7 +76,12 @@ export function SequenceBuilder({
 
   return (
     <div className="space-y-0">
-      {locked && <p className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">Prospects are already on these steps: you can edit messages and delays, but not add, remove or reorder steps.</p>}
+      {locked && (
+        <p className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          Prospects are already on these steps: you can edit messages and delays and add steps at the end, but not remove or reorder saved steps.
+          {lockedReach && ` New steps reach the ${lockedReach.active.toLocaleString()} prospect${lockedReach.active === 1 ? "" : "s"} still on them${lockedReach.finished ? `; the ${lockedReach.finished.toLocaleString()} who already finished won't get them` : ""}.`}
+        </p>
+      )}
       {!isMain && steps.length === 0 && <p className="mb-2 pl-10 text-xs text-muted-foreground">No steps yet.</p>}
       {steps.map((s, i) => {
         const Icon = ICON[s.action];
@@ -122,9 +129,10 @@ export function SequenceBuilder({
                       </DropdownMenuContent>
                     </DropdownMenu>
                   )}
-                  {!locked && (
+                  {(!locked || !s.id) && (
                     <>
-                      <Button variant="ghost" size="icon-xs" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up"><ArrowUp /></Button>
+                      {/* On a live track only the new, unsaved steps at the end can move or be removed. */}
+                      <Button variant="ghost" size="icon-xs" disabled={i === 0 || (locked && Boolean(steps[i - 1]?.id))} onClick={() => move(i, -1)} aria-label="Move up"><ArrowUp /></Button>
                       <Button variant="ghost" size="icon-xs" disabled={i === steps.length - 1} onClick={() => move(i, 1)} aria-label="Move down"><ArrowDown /></Button>
                       <Button variant="ghost" size="icon-xs" className="hover:text-destructive" onClick={() => onChange(steps.filter((_, j) => j !== i))} aria-label="Remove step"><Trash2 /></Button>
                     </>
@@ -192,22 +200,20 @@ export function SequenceBuilder({
           </div>
         );
       })}
-      {!locked && (
-        <div className="relative pt-4 pl-10">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button variant="outline"><Plus /> Add step</Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuLabel className="text-xs text-muted-foreground">Actions</DropdownMenuLabel>
-              {(Object.keys(STEP_LABEL) as StepAction[]).map((a) => {
-                const I = ICON[a];
-                return <DropdownMenuItem key={a} disabled={a === "connection_request" && (hasInvite || !canInvite)} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
-              })}
-              <DropdownMenuSeparator />
-              <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them. Email steps need a connected mailbox.</p>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      )}
+      <div className="relative pt-4 pl-10">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="outline"><Plus /> Add step</Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuLabel className="text-xs text-muted-foreground">Actions</DropdownMenuLabel>
+            {(Object.keys(STEP_LABEL) as StepAction[]).map((a) => {
+              const I = ICON[a];
+              return <DropdownMenuItem key={a} disabled={a === "connection_request" && (hasInvite || !canInvite)} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
+            })}
+            <DropdownMenuSeparator />
+            <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them. Email steps need a connected mailbox.</p>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 }
