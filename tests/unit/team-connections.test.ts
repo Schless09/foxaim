@@ -147,8 +147,9 @@ describe("full connection import", () => {
       linkedin_relations: [{ account_id: "acc1", workspace_id: WS, provider_id: "pub:jane", public_identifier: "jane" }],
       profile_positions: [{ workspace_id: WS, provider_id: "pub:jane", title: "VP" }],
     });
-    getUserProfile.mockResolvedValue({ id: "ACoJane" });
+    getUserProfile.mockResolvedValue({ id: "ACoJane", public_picture_url: "https://img/jane", description: "VP Sales at Acme" });
     expect(await resolvePlaceholder(WS, "u1", "pub:jane")).toBe("ACoJane");
+    expect(db.tables.linkedin_relations[0]).toMatchObject({ avatar_url: "https://img/jane", headline: "VP Sales at Acme" });
     expect(getUserProfile).toHaveBeenCalledWith("u1", "jane");
     expect(db.tables.linkedin_relations[0].provider_id).toBe("ACoJane");
     expect(db.tables.profile_positions[0].provider_id).toBe("ACoJane");

@@ -158,7 +158,7 @@ export function Unibox(p: Props) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className={cn("truncate text-sm", unread ? "font-semibold" : "font-medium")}>{c.attendee_name ?? "LinkedIn member"}</span>
-                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{formatDistanceToNowStrict(new Date(c.last_activity_at), { addSuffix: false })}</span>
+                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{formatDistanceToNowStrict(new Date(c.last_message_at ?? c.last_activity_at), { addSuffix: false })}</span>
                     </div>
                     {c.is_new_connection && !c.last_message_at ? (
                       <p className="mt-0.5 text-xs font-medium text-brand">NEW CONNECTION · accepted your invitation</p>
@@ -189,6 +189,7 @@ export function Unibox(p: Props) {
           key={selected.id}
           conversation={selected}
           account={accountById.get(selected.account_id)}
+          accounts={accountById}
           canReply={p.canReplyIn[selected.workspace_id] ?? false}
           campaigns={p.campaigns}
           onBack={() => nav({ c: null })}
@@ -208,10 +209,12 @@ type ContactInfo = {
   prospect: { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; email: string | null; linkedin_url_normalized: string } | null;
   enrollment: { status: CpStatus; connection_status: string; campaign: { id: string; name: string } | null } | null;
   notes: { id: string; body: string; created_at: string }[];
+  /** Teammates' LinkedIn accounts this person is a 1st-degree connection of. */
+  network: { account_id: string; connected_at: string | null }[];
   tags: string[];
 };
 
-function Thread({ conversation: c, account, canReply, campaigns, onBack }: { conversation: Conversation; account?: Account; canReply: boolean; campaigns: { id: string; name: string }[]; onBack: () => void }) {
+function Thread({ conversation: c, account, accounts, canReply, campaigns, onBack }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; canReply: boolean; campaigns: { id: string; name: string }[]; onBack: () => void }) {
   const supabase = useMemo(() => createClient(), []);
   const router = useRouter();
   const [items, setItems] = useState<TimelineItem[] | null>(null);
@@ -261,9 +264,12 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     }
     let nq = supabase.from("internal_notes").select("id, body, created_at").order("created_at", { ascending: false }).limit(50);
     nq = c.prospect_id ? nq.or(`conversation_id.eq.${c.id},prospect_id.eq.${c.prospect_id}`) : nq.eq("conversation_id", c.id);
-    const { data: notes } = await nq;
-    setInfo({ prospect, enrollment, notes: (notes ?? []) as ContactInfo["notes"], tags });
-  }, [supabase, c.id, c.prospect_id, c.account_id]);
+    const [{ data: notes }, { data: rels }] = await Promise.all([
+      nq,
+      supabase.from("linkedin_relations").select("account_id, connected_at").eq("workspace_id", c.workspace_id).eq("provider_id", c.attendee_provider_id),
+    ]);
+    setInfo({ prospect, enrollment, notes: (notes ?? []) as ContactInfo["notes"], tags, network: (rels ?? []) as ContactInfo["network"] });
+  }, [supabase, c.id, c.prospect_id, c.account_id, c.workspace_id, c.attendee_provider_id]);
 
   useEffect(() => {
     // Fetch on open + subscribe to new messages; state is set after the awaits.
@@ -424,7 +430,7 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
         </footer>
       </section>
 
-      <ContactPanel conversation={c} account={account} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
+      <ContactPanel conversation={c} account={account} accounts={accounts} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
     </>
   );
 }
@@ -444,7 +450,24 @@ function MessageBubble({ m }: { m: Message }) {
   );
 }
 
-function ContactPanel({ conversation: c, account, info, canEdit, onNoteAdded }: { conversation: Conversation; account?: Account; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
+/** Connected through this conversation's account, through other teammates, invited, or not connected. */
+function ConnectionStatus({ conversation: c, info, accounts }: { conversation: Conversation; info: ContactInfo | null; accounts: Map<string, Account> }) {
+  const mine = info?.network.find((r) => r.account_id === c.account_id);
+  if (c.is_new_connection || info?.enrollment?.connection_status === "connected" || mine) {
+    const since = c.new_connection_at
+      ? ` ${formatDistanceToNowStrict(new Date(c.new_connection_at), { addSuffix: true })}`
+      : mine?.connected_at
+        ? ` since ${format(new Date(mine.connected_at), "MMM yyyy")}`
+        : "";
+    return <Pill tone="green">Connected{since}</Pill>;
+  }
+  if (info?.enrollment?.connection_status === "pending") return <Pill tone="violet">Invitation pending</Pill>;
+  const others = (info?.network ?? []).map((r) => accounts.get(r.account_id)?.display_name).filter(Boolean) as string[];
+  if (others.length) return <span className="text-right text-xs text-muted-foreground">Not on this account · connected to {others.join(", ")}</span>;
+  return <span className="text-muted-foreground">—</span>;
+}
+
+function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNoteAdded }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
   const [note, setNote] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [tags, setTags] = useState<string[] | null>(null);
@@ -470,7 +493,7 @@ function ContactPanel({ conversation: c, account, info, canEdit, onNoteAdded }: 
       <dl className="space-y-3 border-b px-5 py-4 text-sm">
         <Row label="LinkedIn sender"><span className="flex items-center gap-1.5"><PersonAvatar name={account?.display_name} src={account?.avatar_url} className="size-4" />{account?.display_name ?? "—"}</span></Row>
         <Row label="Connection">
-          {c.is_new_connection || info?.enrollment?.connection_status === "connected" ? <Pill tone="green">Connected{c.new_connection_at ? ` ${formatDistanceToNowStrict(new Date(c.new_connection_at), { addSuffix: true })}` : ""}</Pill> : info?.enrollment?.connection_status === "pending" ? <Pill tone="violet">Invitation pending</Pill> : <span className="text-muted-foreground">—</span>}
+          <ConnectionStatus conversation={c} info={info} accounts={accounts} />
         </Row>
         <Row label="Campaign">
           {info?.enrollment?.campaign ? <Link href={`/campaigns/${info.enrollment.campaign.id}`} className="hover:underline">{info.enrollment.campaign.name}</Link> : <span className="text-muted-foreground">Not in a campaign</span>}

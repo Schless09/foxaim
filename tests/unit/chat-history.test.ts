@@ -15,7 +15,7 @@ const { loadChatHistory } = await import("@/lib/sync/inbox");
 const WS = "ws-1";
 const conv = (over: Record<string, unknown> = {}) => ({
   id: "c1", workspace_id: WS, account_id: "acc1", unipile_chat_id: null, history_loaded_at: null, attendee_provider_id: "ACoMay",
-  last_message_at: null, unread_count: 0, status: "open", ...over,
+  last_message_at: null, last_activity_at: "2026-12-03T23:00:00Z", new_connection_at: null, unread_count: 0, status: "open", ...over,
 });
 
 beforeEach(() => {
@@ -46,6 +46,8 @@ describe("earlier LinkedIn messages", () => {
     expect(db.tables.messages.map((m) => [m.unipile_message_id, m.direction])).toEqual([["m2", "outbound"], ["m1", "inbound"]]);
     const c = db.tables.conversations[0];
     expect(c).toMatchObject({ unipile_chat_id: "chat1", last_message_at: "2018-01-17T18:24:00Z", last_message_direction: "outbound", unread_count: 0, status: "open" });
+    // Opened today, but its real latest activity is the 2018 message: it sorts there.
+    expect(c.last_activity_at).toBe("2018-01-17T18:24:00.000Z");
     expect(c.history_loaded_at).toBeTruthy();
 
     expect(await loadChatHistory("c1")).toMatchObject({ skipped: "already loaded" });
@@ -72,7 +74,7 @@ describe("earlier LinkedIn messages", () => {
 
 describe("placeholder people from the network list", () => {
   it("swaps the placeholder for the real LinkedIn id before looking up the chat", async () => {
-    const getUserProfile = vi.fn().mockResolvedValue({ id: "ACoMayReal" });
+    const getUserProfile = vi.fn().mockResolvedValue({ id: "ACoMayReal", public_picture_url: "https://img/may" });
     vi.doMock("@/lib/unipile", () => ({ getUnipile: () => ({ getUserChat, listMessages, getUserProfile }) }));
     vi.resetModules();
     const { loadChatHistory: load } = await import("@/lib/sync/inbox");
@@ -83,7 +85,7 @@ describe("placeholder people from the network list", () => {
     await load("c1");
     expect(getUserProfile).toHaveBeenCalledWith("u1", "--maychan");
     expect(getUserChat).toHaveBeenCalledWith("u1", "ACoMayReal");
-    expect(db.tables.conversations[0].attendee_provider_id).toBe("ACoMayReal");
+    expect(db.tables.conversations[0]).toMatchObject({ attendee_provider_id: "ACoMayReal", attendee_avatar_url: "https://img/may" });
     expect(db.tables.linkedin_relations[0].provider_id).toBe("ACoMayReal");
   });
 });

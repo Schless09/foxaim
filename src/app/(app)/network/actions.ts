@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit } from "@/lib/audit";
 import { upsertConversation } from "@/lib/sync/inbox";
-import { isPlaceholderProviderId, resolvePlaceholder } from "@/lib/sync/connections";
+import { isPlaceholderProviderId, resolvePlaceholderPerson } from "@/lib/sync/connections";
 import { ingestProspects } from "@/lib/prospects/ingest";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import type { ImportCandidate } from "@/lib/prospects/csv-import";
@@ -73,10 +73,12 @@ export const openNetworkConversation = action(z.object({ providerId: z.string().
   }
 
   // People from the network list have no LinkedIn id yet: look it up once, through the chosen account.
+  let fresh: { avatarUrl: string | null; headline: string | null } | null = null;
   if (isPlaceholderProviderId(providerId)) {
-    const real = await resolvePlaceholder(workspace.id, chosen!.unipile_account_id, providerId);
-    if (!real) throw new UserFacingError("LinkedIn couldn't find this person's profile");
-    providerId = real;
+    const person = await resolvePlaceholderPerson(workspace.id, chosen!.unipile_account_id, providerId);
+    if (!person) throw new UserFacingError("LinkedIn couldn't find this person's profile");
+    providerId = person.id;
+    fresh = person;
   }
 
   const r = rels.find((x) => x.account_id === chosen!.id) ?? rels[0];
@@ -84,9 +86,9 @@ export const openNetworkConversation = action(z.object({ providerId: z.string().
   const conv = await upsertConversation(chosen, {
     providerId,
     name,
-    avatarUrl: r.avatar_url,
+    avatarUrl: fresh?.avatarUrl ?? r.avatar_url,
     profileUrl: r.profile_url ?? (r.public_identifier ? `https://www.linkedin.com/in/${r.public_identifier}` : null),
-    headline: r.headline,
+    headline: fresh?.headline ?? r.headline,
     publicIdentifier: r.public_identifier,
   });
   revalidatePath("/unibox");

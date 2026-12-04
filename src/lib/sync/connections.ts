@@ -42,20 +42,33 @@ export async function hasNetworkList(workspaceId: string): Promise<boolean> {
  */
 export async function resolvePlaceholder(workspaceId: string, unipileAccountId: string, placeholder: string): Promise<string | null> {
   if (!isPlaceholderProviderId(placeholder)) return placeholder;
+  return (await resolvePlaceholderPerson(workspaceId, unipileAccountId, placeholder))?.id ?? null;
+}
+
+/**
+ * resolvePlaceholder, also returning the photo and headline the same profile
+ * read gives (list people have no photo). Both are saved on the team network.
+ */
+export async function resolvePlaceholderPerson(workspaceId: string, unipileAccountId: string, placeholder: string): Promise<{ id: string; avatarUrl: string | null; headline: string | null } | null> {
   const admin = createAdminClient();
   const publicIdentifier = placeholder.slice(PLACEHOLDER_PREFIX.length);
   const profile = await getUnipile().getUserProfile(unipileAccountId, publicIdentifier);
   const real = profile?.id;
   if (!real) return null;
+  const a = attendeeFromUser(profile as UnipileUser);
+  const details: Record<string, unknown> = {};
+  if (a?.avatarUrl) details.avatar_url = a.avatarUrl;
+  if (a?.headline) details.headline = a.headline;
   const { data: rels } = await admin.from("linkedin_relations").select("account_id").eq("workspace_id", workspaceId).eq("provider_id", placeholder);
   for (const r of (rels ?? []) as { account_id: string }[]) {
     // An account may already hold the real id (e.g. from a webhook): then the placeholder just goes.
-    const { error } = await admin.from("linkedin_relations").update({ provider_id: real, updated_at: new Date().toISOString() }).eq("account_id", r.account_id).eq("provider_id", placeholder);
+    const { error } = await admin.from("linkedin_relations").update({ provider_id: real, ...details, updated_at: new Date().toISOString() }).eq("account_id", r.account_id).eq("provider_id", placeholder);
     if (error) await admin.from("linkedin_relations").delete().eq("account_id", r.account_id).eq("provider_id", placeholder);
   }
+  if (Object.keys(details).length) await admin.from("linkedin_relations").update(details).eq("workspace_id", workspaceId).eq("provider_id", real);
   const { error: posError } = await admin.from("profile_positions").update({ provider_id: real }).eq("workspace_id", workspaceId).eq("provider_id", placeholder);
   if (posError) await admin.from("profile_positions").delete().eq("workspace_id", workspaceId).eq("provider_id", placeholder);
-  return real;
+  return { id: real, avatarUrl: a?.avatarUrl ?? null, headline: a?.headline ?? null };
 }
 
 /**

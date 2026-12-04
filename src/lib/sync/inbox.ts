@@ -329,10 +329,11 @@ export async function loadChatHistory(conversationId: string, opts: { maxPages?:
       if (!cursor || res.data.length === 0) break;
     }
     if (newest && (!c.last_message_at || Date.parse(newest.at) > Date.parse(c.last_message_at))) {
-      await admin
-        .from("conversations")
-        .update({ last_message_at: newest.at, last_message_preview: newest.body.slice(0, 160), last_message_direction: newest.direction })
-        .eq("id", c.id);
+      const patch: Record<string, unknown> = { last_message_at: newest.at, last_message_preview: newest.body.slice(0, 160), last_message_direction: newest.direction };
+      // A conversation with no messages yet was only "active" because someone opened it: sort it
+      // by its real latest activity (this history, or an accepted invitation) instead.
+      if (!c.last_message_at) patch.last_activity_at = new Date(Math.max(Date.parse(newest.at), c.new_connection_at ? Date.parse(c.new_connection_at) : 0)).toISOString();
+      await admin.from("conversations").update(patch).eq("id", c.id);
     }
     return { loaded, found: true };
   } catch (e) {
@@ -351,10 +352,13 @@ export async function loadChatHistory(conversationId: string, opts: { maxPages?:
 export async function resolveConversationPerson(c: Pick<Conversation, "id" | "workspace_id" | "attendee_provider_id">, acc: Pick<LinkedInAccount, "id" | "unipile_account_id">): Promise<string> {
   if (!c.attendee_provider_id.startsWith("pub:")) return c.attendee_provider_id;
   // Imported lazily: connections.ts imports this module.
-  const { resolvePlaceholder } = await import("./connections");
-  const real = await resolvePlaceholder(c.workspace_id, acc.unipile_account_id, c.attendee_provider_id);
-  if (!real) throw new Error("LinkedIn couldn't find this person's profile");
-  const { error } = await createAdminClient().from("conversations").update({ attendee_provider_id: real }).eq("id", c.id);
+  const { resolvePlaceholderPerson } = await import("./connections");
+  const person = await resolvePlaceholderPerson(c.workspace_id, acc.unipile_account_id, c.attendee_provider_id);
+  if (!person) throw new Error("LinkedIn couldn't find this person's profile");
+  const patch: Record<string, unknown> = { attendee_provider_id: person.id };
+  if (person.avatarUrl) patch.attendee_avatar_url = person.avatarUrl;
+  if (person.headline) patch.attendee_headline = person.headline;
+  const { error } = await createAdminClient().from("conversations").update(patch).eq("id", c.id);
   if (error) throw new Error(`There is already a conversation with this person on this account (${error.message})`);
-  return real;
+  return person.id;
 }
