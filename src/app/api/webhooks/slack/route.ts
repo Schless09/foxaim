@@ -88,6 +88,7 @@ async function handle(payload: BlockActions, handoffId: string, decision: "appro
     metadata: { via: "slack", ...(r.ok ? { note: r.note } : { error: r.error }) },
   });
   revalidatePath("/handoffs");
+  revalidatePath("/", "layout"); // the sidebar's hand-off count and the notification bell
 
   if (!r.ok) return tell(`Hand-off failed: ${r.error}. You can try again.`);
   const note =

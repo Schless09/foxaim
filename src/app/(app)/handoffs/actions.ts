@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
-import { repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
+import { clearHandoffNotifications, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
 
 const ids = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) });
 
@@ -38,16 +38,20 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
   let sent = 0;
   let replied = 0;
   const errors: string[] = [];
+  const decided: string[] = [];
   for (const h of rows) {
     if (h.campaign_prospects?.replied_at) {
       replied++;
       continue;
     }
     const r = await sendHandoff(h, user.id);
-    if (r.ok) sent++;
-    else errors.push(r.error);
+    if (r.ok) {
+      sent++;
+      decided.push(h.id);
+    } else errors.push(r.error);
     await audit({ workspaceId: workspace.id, actorId: user.id, action: r.ok ? "handoff.sent" : "handoff.failed", entityType: "handoff", entityId: h.id, metadata: { target: h.target_campaign_id, ...(r.ok ? {} : { error: r.error }) } });
   }
+  await clearHandoffNotifications(workspace.id, decided);
   refresh();
   return { sent, replied, errors: [...new Set(errors)] };
 });
@@ -61,6 +65,7 @@ export const dismissHandoffs = action(ids, async ({ ids: handoffIds }) => {
     .in("id", rows.map((r) => r.id))
     .in("status", ["pending", "failed"]);
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "handoff.dismissed", entityType: "handoff", metadata: { ids: rows.map((r) => r.id) } });
+  await clearHandoffNotifications(workspace.id, rows.map((r) => r.id));
   refresh();
   return { dismissed: rows.length };
 });

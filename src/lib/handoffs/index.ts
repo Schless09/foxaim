@@ -26,6 +26,32 @@ export type HandoffRow = {
   created_at: string;
 };
 
+/** Each hand-off's notification links to it, so deciding it can clear the notification for everyone. */
+const handoffLink = (id: string | null) => (id ? `/handoffs?h=${id}` : "/handoffs");
+
+/**
+ * Once a hand-off is decided (in the app or from Slack) it's no longer a task
+ * for anyone: mark its "ready to hand off" notifications read. Older
+ * notifications, created before they linked to the hand-off, match by title.
+ */
+export async function clearHandoffNotifications(workspaceId: string, handoffIds: string[]) {
+  if (!handoffIds.length) return;
+  const admin = createAdminClient();
+  const now = new Date().toISOString();
+  await admin
+    .from("notifications")
+    .update({ read_at: now })
+    .eq("workspace_id", workspaceId)
+    .eq("kind", "handoff_pending")
+    .is("read_at", null)
+    .in("link", handoffIds.map((id) => handoffLink(id)));
+  const { data: rows } = await admin.from("handoffs").select("prospects(first_name, last_name)").eq("workspace_id", workspaceId).in("id", handoffIds);
+  const titles = (rows ?? []).map((r) => `${fullName((r.prospects as unknown as Pick<Prospect, "first_name" | "last_name">) ?? { first_name: null, last_name: null })} is ready to hand off to Aimfox`);
+  if (titles.length) {
+    await admin.from("notifications").update({ read_at: now }).eq("workspace_id", workspaceId).eq("kind", "handoff_pending").is("read_at", null).eq("link", "/handoffs").in("title", titles);
+  }
+}
+
 const fullName = (p: Pick<Prospect, "first_name" | "last_name">) => [p.first_name, p.last_name].filter(Boolean).join(" ") || "A lead";
 
 /**
@@ -96,7 +122,7 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffI
       : Promise.resolve({ data: null }),
   ]);
   const senderName = (sender as { display_name: string | null } | null)?.display_name ?? null;
-  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off to Aimfox`, body: `Accepted in ${c.name} and hasn't replied.`, link: "/handoffs" }, "member");
+  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off to Aimfox`, body: `Accepted in ${c.name} and hasn't replied.`, link: handoffLink(handoffId) }, "member");
   await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
 
   if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, handoffId);
@@ -208,9 +234,11 @@ export async function decideHandoff(handoffId: string, workspaceId: string, user
   if (h.status === "dismissed") return { ok: true, status: "skipped", note: "Already dismissed" };
   if (decision === "dismiss") {
     await admin.from("handoffs").update({ status: "dismissed", decided_by: userId, decided_at: new Date().toISOString() }).eq("id", h.id).in("status", ["pending", "failed"]);
+    await clearHandoffNotifications(workspaceId, [h.id]);
     return { ok: true, status: "dismissed", note: "Dismissed" };
   }
   if (h.campaign_prospects?.replied_at) return { ok: true, status: "skipped", note: "They replied in the meantime, so they weren't handed off. Answer them in the Unibox." };
   const r = await sendHandoff(h, userId);
+  if (r.ok) await clearHandoffNotifications(workspaceId, [h.id]);
   return r.ok ? { ok: true, status: "sent", note: r.note } : { ok: false, error: r.error };
 }
