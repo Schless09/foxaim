@@ -157,12 +157,14 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
   }
   // Same LinkedIn person signing in again (often a share link opened twice). Unipile
   // makes a new account on every "create" sign-in, so match on the LinkedIn member id.
-  if (!existing && profile.provider_id) {
+  // The account's user_id is the same member id, so a failed profile read doesn't skip the check.
+  const providerId = profile.provider_id ?? remote.user_id ?? null;
+  if (!existing && providerId) {
     const { data: twin } = await admin
       .from("linkedin_accounts")
       .select("*")
       .eq("workspace_id", workspaceId)
-      .eq("provider_id", profile.provider_id)
+      .eq("provider_id", providerId)
       .is("deleted_at", null)
       .neq("unipile_account_id", remote.id)
       .limit(1)

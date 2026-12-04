@@ -12,6 +12,8 @@ export type UnipileAccount = {
   name?: string | null;
   status: UnipileAccountStatus;
   is_locked?: boolean;
+  /** The connected member's LinkedIn id (ACo...), same as provider_id. */
+  user_id?: string | null;
   provider: string; // "linkedin" | "google" | "outlook" | "imap" ...
   created_at?: string;
   metadata?: {
