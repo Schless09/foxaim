@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
-import { sendHandoff, type HandoffRow } from "@/lib/handoffs";
+import { repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
 
 const ids = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) });
 
@@ -63,4 +63,20 @@ export const dismissHandoffs = action(ids, async ({ ids: handoffIds }) => {
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "handoff.dismissed", entityType: "handoff", metadata: { ids: rows.map((r) => r.id) } });
   refresh();
   return { dismissed: rows.length };
+});
+
+/**
+ * Posts the waiting hand-offs to the Slack channel (again): for ones queued
+ * before Slack was set up, and to check Slack works. Says why when Slack refuses.
+ */
+export const postHandoffsToSlack = action(z.object({}), async () => {
+  const { user, workspace } = await requireWorkspace("member");
+  await enforceRateLimit(`handoff-slack:${user.id}`, 5, 60);
+  const r = await repostPendingHandoffs(workspace.id);
+  if (r.error) {
+    const hint = r.error === "not_in_channel" ? " Invite the bot to the channel (/invite @your-bot)." : r.error === "channel_not_found" ? " Set SLACK_UNIBOX_CHANNEL to the channel's ID." : r.error === "invalid_auth" ? " Check SLACK_BOT_TOKEN." : "";
+    throw new UserFacingError(`Slack refused the post: ${r.error}.${hint}`);
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "handoff.slack_reposted", entityType: "workspace", entityId: workspace.id, metadata: { posted: r.posted } });
+  return { posted: r.posted };
 });

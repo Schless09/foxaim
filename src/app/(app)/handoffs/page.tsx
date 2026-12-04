@@ -4,6 +4,7 @@ import { requirePageContext } from "@/lib/auth/context";
 import { hasRole } from "@/lib/db/types";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { HandoffList, type HandoffView } from "./handoff-list";
+import { SlackRepostButton } from "./slack-button";
 
 export const metadata: Metadata = { title: "Hand-offs" };
 
@@ -51,6 +52,7 @@ export default async function HandoffsPage() {
       <PageHeader
         title="Hand-offs"
         description="Leads who accepted an invitation and stayed quiet. Approve to add them to the Aimfox campaign set on the hand-off step; dismiss to keep them here. Nothing is handed off without your approval."
+        actions={hasRole(workspace.role, "member") ? <SlackRepostButton count={items.filter((i) => i.status === "pending").length} /> : undefined}
       />
       {items.length === 0 ? (
         <EmptyState icon={Forward} title="No hand-offs waiting" description="Add a “Hand off to Aimfox” step to a campaign's “When they accept” steps. Leads who don't reply in time show up here." />
