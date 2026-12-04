@@ -27,14 +27,16 @@ export type CampaignTriggers = {
   on_accept: "continue" | "branch";
   on_not_accepted: "stop" | "branch";
   invite_timeout_days: number;
+  /** Withdraw the LinkedIn invitation when it times out (keeps pending invitations low). */
+  withdraw_on_timeout: boolean;
   on_linkedin_reply: ReplyRule;
   on_email_reply: ReplyRule;
   /** Intent → route (see ./intents). Missing intents use their default route. */
   reply_routes: Record<string, string>;
 };
 
-export const DEFAULT_TRIGGERS: CampaignTriggers = { on_accept: "continue", on_not_accepted: "stop", invite_timeout_days: 30, on_linkedin_reply: "stop", on_email_reply: "stop", reply_routes: {} };
-export const TRIGGER_KEY: Record<TriggerTrack, Exclude<keyof CampaignTriggers, "invite_timeout_days" | "reply_routes">> = {
+export const DEFAULT_TRIGGERS: CampaignTriggers = { on_accept: "continue", on_not_accepted: "stop", invite_timeout_days: 10, withdraw_on_timeout: true, on_linkedin_reply: "stop", on_email_reply: "stop", reply_routes: {} };
+export const TRIGGER_KEY: Record<TriggerTrack, Exclude<keyof CampaignTriggers, "invite_timeout_days" | "withdraw_on_timeout" | "reply_routes">> = {
   accepted: "on_accept",
   not_accepted: "on_not_accepted",
   linkedin_reply: "on_linkedin_reply",
@@ -146,7 +148,8 @@ export function decideTimeout(args: { rule: CampaignTriggers["on_not_accepted"];
 export function describeTriggers(t: CampaignTriggers): string[] {
   const out: string[] = [];
   out.push(t.on_accept === "branch" ? "On acceptance: run the “When they accept” steps" : "On acceptance: continue the sequence");
-  out.push(t.on_not_accepted === "branch" ? `Not accepted in ${t.invite_timeout_days} days: run the “If not accepted” steps` : `Not accepted in ${t.invite_timeout_days} days: end`);
+  const withdraw = t.withdraw_on_timeout ? "withdraw the invitation and " : "";
+  out.push(t.on_not_accepted === "branch" ? `Not accepted in ${t.invite_timeout_days} days: ${withdraw}run the “If not accepted” steps` : `Not accepted in ${t.invite_timeout_days} days: ${withdraw}end`);
   const r = (x: ReplyRule, what: string) => `${what}: ${x === "stop" ? "stop" : x === "continue" ? "keep going" : "run follow-up steps"}`;
   out.push(r(t.on_linkedin_reply, "LinkedIn reply"), r(t.on_email_reply, "Email reply"));
   return out;

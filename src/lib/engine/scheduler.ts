@@ -11,7 +11,7 @@ import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
-import { applyInviteTimeouts } from "@/lib/campaigns/transitions";
+import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
 import { normalizeEmail } from "@/lib/email/address";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
@@ -127,6 +127,8 @@ async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Pro
   await assignUnassigned(c);
   // Invitations not accepted in time: end the sequence or start the "not accepted" steps.
   await applyInviteTimeouts(c, now);
+  // ...and withdraw those invitations from LinkedIn (a job, so it goes through the safety gate).
+  await queueInviteWithdrawals(c, now);
 
   const { data: stepRows } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
   const steps = (stepRows ?? []) as CampaignStep[];

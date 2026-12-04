@@ -3,6 +3,7 @@ import { AtSign, Hourglass, MessageSquareReply, Sparkles, UserCheck } from "luci
 import { Pill } from "@/components/status";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SequenceBuilder } from "./sequence-builder";
 import { TRIGGER_KEY, TRIGGER_OPTIONS, TRIGGER_TRACKS, type CampaignTriggers, type StepTrack, type TriggerTrack } from "@/lib/campaigns/triggers";
@@ -103,6 +104,19 @@ export function TriggersPanel(p: Props) {
                   )}
                 </p>
                 <p className="text-xs text-muted-foreground">{needsInvite ? "Add a connection request to the sequence to use this trigger." : m.help[value]}</p>
+                {track === "not_accepted" && !needsInvite && (
+                  <label className="flex items-center gap-2 pt-1 text-xs">
+                    <Checkbox
+                      checked={p.triggers.withdraw_on_timeout}
+                      onCheckedChange={(v) => p.onTriggersChange({ ...p.triggers, withdraw_on_timeout: v === true })}
+                      aria-label="Withdraw the invitation"
+                    />
+                    <span>
+                      Withdraw the invitation on LinkedIn
+                      <span className="text-muted-foreground"> (keeps pending invitations low; LinkedIn won&apos;t let you invite them again for about 3 weeks)</span>
+                    </span>
+                  </label>
+                )}
                 {track === "email_reply" && !p.hasMailbox && <p className="text-xs text-muted-foreground">Email replies are detected in the campaign&apos;s mailbox: choose one in the Senders step.</p>}
               </div>
               <Select value={value} disabled={needsInvite} onValueChange={(v) => p.onTriggersChange({ ...p.triggers, [key]: v } as CampaignTriggers)}>

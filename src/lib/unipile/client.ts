@@ -43,6 +43,8 @@ export interface UnipileApi {
   /** withExperience adds the experience section to the same call (no extra request). */
   getUserProfile(accountId: string, identifier: string, opts?: { withExperience?: boolean }): Promise<UnipileUserProfile>;
   sendInvitation(accountId: string, args: { userId: string; message?: string }): Promise<UnipileRelationRequest>;
+  /** Withdraws an invitation this account sent (the id from sendInvitation / listSentInvitations). */
+  cancelInvitation(accountId: string, invitationId: string): Promise<void>;
   visitProfile(accountId: string, notifyVisitToken: string): Promise<void>;
   startChat(accountId: string, args: { userId: string; text: string; inmail?: boolean }): Promise<{ chat_id: string; message_id: string | null }>;
   sendMessage(accountId: string, chatId: string, text: string): Promise<{ message_id: string | null }>;
@@ -185,6 +187,11 @@ export class UnipileHttpClient implements UnipileApi {
       user_id: args.userId,
       ...(args.message ? { message: args.message } : {}),
     });
+  }
+
+  /** POST /v2/{acc}/users/me/relation-requests/{id}/cancel. Only ever pass ids of SENT requests: on a received one it refuses it. */
+  async cancelInvitation(accountId: string, invitationId: string) {
+    await this.request<unknown>("POST", `/${enc(accountId)}/users/me/relation-requests/${enc(invitationId)}/cancel`);
   }
 
   async visitProfile(accountId: string, notifyVisitToken: string) {

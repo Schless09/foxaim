@@ -35,7 +35,9 @@ async function cancelScheduled(cpId: string, reason: string) {
     .from("sending_jobs")
     .update({ status: "cancelled", last_error: reason, completed_at: new Date().toISOString() })
     .eq("campaign_prospect_id", cpId)
-    .eq("status", "scheduled");
+    .eq("status", "scheduled")
+    // A queued withdrawal outlives the steps: the executor itself skips it if they accepted or replied.
+    .neq("action", "withdraw_invite");
 }
 
 /** Moves an enrollment onto a trigger's steps, starting `at` + the first step's delay. */
@@ -169,5 +171,79 @@ export async function applyInviteTimeouts(c: Campaign, now: Date) {
     if (d !== "none") n++;
   }
   logger.info("triggers.invite_timeouts", { campaign: c.id, count: n, branch: t.on_not_accepted === "branch" });
+  return n;
+}
+
+/** Reasons a withdrawal job was cancelled for good (anything else, e.g. a pause, is retried). */
+const WITHDRAW_FINAL = ["account_removed", "tenant_mismatch"];
+
+/**
+ * Invitations still pending after the campaign's timeout are withdrawn from
+ * LinkedIn (when the campaign says so). This only queues a 'withdraw_invite'
+ * job for the sender who invited them; the executor claims it through the
+ * safety gate (working hours, pacing, daily action ceiling) like any action.
+ * Independent of the timeout's stop/branch outcome, and queued once per
+ * enrollment (invite_withdrawn_at).
+ */
+export async function queueInviteWithdrawals(c: Campaign, now: Date) {
+  const t = triggersOf(c);
+  if (!t.withdraw_on_timeout) return 0;
+  const admin = createAdminClient();
+  const at = now.toISOString();
+
+  // Withdrawals cancelled by a pause or an account outage go back in the queue.
+  await admin
+    .from("sending_jobs")
+    .update({ status: "scheduled", scheduled_at: at, last_error: null, completed_at: null })
+    .eq("campaign_id", c.id)
+    .eq("action", "withdraw_invite")
+    .eq("status", "cancelled")
+    .not("last_error", "in", `(${WITHDRAW_FINAL.join(",")})`);
+
+  const cutoff = new Date(now.getTime() - t.invite_timeout_days * 86400_000).toISOString();
+  const { data } = await admin
+    .from("campaign_prospects")
+    .select("id, workspace_id, prospect_id, assigned_account_id, replied_at, status")
+    .eq("campaign_id", c.id)
+    .eq("connection_status", "pending")
+    .is("invite_withdrawn_at", null)
+    .is("replied_at", null)
+    .not("assigned_account_id", "is", null)
+    .lt("invited_at", cutoff)
+    .limit(200);
+  if (!data?.length) return 0;
+
+  let n = 0;
+  for (const cp of data) {
+    if (cp.status === "replied") continue;
+    // The invitation's id comes from the job that sent it.
+    const { data: inviteJob } = await admin
+      .from("sending_jobs")
+      .select("target_provider_id")
+      .eq("campaign_prospect_id", cp.id)
+      .eq("action", "connection_request")
+      .eq("status", "succeeded")
+      .order("completed_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const { error } = await admin.from("sending_jobs").insert({
+      workspace_id: cp.workspace_id,
+      account_id: cp.assigned_account_id,
+      action: "withdraw_invite",
+      idempotency_key: `cp:${cp.id}:withdraw_invite`,
+      campaign_id: c.id,
+      campaign_prospect_id: cp.id,
+      prospect_id: cp.prospect_id,
+      target_provider_id: inviteJob?.target_provider_id ?? null,
+      scheduled_at: at,
+    });
+    if (error && error.code !== "23505") {
+      logger.warn("triggers.withdraw_queue_failed", { cp: cp.id, error: error.message });
+      continue;
+    }
+    await admin.from("campaign_prospects").update({ invite_withdrawn_at: at }).eq("id", cp.id);
+    n++;
+  }
+  logger.info("triggers.withdrawals_queued", { campaign: c.id, count: n });
   return n;
 }
