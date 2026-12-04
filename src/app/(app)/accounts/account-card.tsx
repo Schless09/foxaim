@@ -138,14 +138,14 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {a.display_name ?? "this account"}?</AlertDialogTitle>
             <AlertDialogDescription>
-              All pending campaign actions for this account stop immediately. Its conversations stay in the Unibox history. Prospects assigned to it are not moved to other accounts automatically.
+              All pending campaign actions for this account stop immediately and it&apos;s signed out and deleted in Unipile. Its conversations stay in the Unibox history. Prospects assigned to it are not moved to other accounts automatically. To use it again, connect it again.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-white hover:bg-destructive/90"
-              onClick={() => start(async () => { const r = await disconnectAccount({ accountId: a.id }); if (r.ok) toast.success("Account removed"); else toast.error(r.error); })}
+              onClick={() => start(async () => { const r = await disconnectAccount({ accountId: a.id }); if (!r.ok) toast.error(r.error); else if (r.data.unipileDeleted) toast.success("Account removed"); else toast.warning("Account removed here, but it couldn't be deleted in Unipile. Delete it in the Unipile dashboard."); })}
             >
               Remove
             </AlertDialogAction>
