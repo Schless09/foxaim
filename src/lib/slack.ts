@@ -48,3 +48,36 @@ export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ 
 export async function postToUniboxChannel(msg: SlackMessage): Promise<boolean> {
   return (await postToUniboxChannelDetailed(msg)).ok;
 }
+
+/** Approve / Dismiss buttons in Slack need the bot token (to look up who clicked) and the signing secret. */
+export function slackInteractive(): boolean {
+  const e = env();
+  return Boolean(e.SLACK_BOT_TOKEN && e.SLACK_SIGNING_SECRET);
+}
+
+/** The email of a Slack user (needs the users:read.email scope), to match them to an app user. */
+export async function slackUserEmail(userId: string): Promise<{ email: string | null; error?: string }> {
+  const e = env();
+  if (!e.SLACK_BOT_TOKEN) return { email: null, error: "no_token" };
+  try {
+    const res = await fetch(`https://slack.com/api/users.info?user=${encodeURIComponent(userId)}`, {
+      headers: { Authorization: `Bearer ${e.SLACK_BOT_TOKEN}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; user?: { profile?: { email?: string } } } | null;
+    if (!json?.ok) return { email: null, error: json?.error ?? `HTTP ${res.status}` };
+    return { email: json.user?.profile?.email?.toLowerCase() ?? null, error: json.user?.profile?.email ? undefined : "no_email (add the users:read.email scope)" };
+  } catch (err) {
+    return { email: null, error: (err as Error).message };
+  }
+}
+
+/** Replaces or answers a message through an interaction's response_url (only Slack's own hooks). */
+export async function respondToSlack(responseUrl: string, body: Record<string, unknown>): Promise<void> {
+  if (!/^https:\/\/hooks\.slack\.com\//.test(responseUrl)) return;
+  try {
+    await fetch(responseUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  } catch (err) {
+    logger.warn("slack.respond_failed", { error: (err as Error).message });
+  }
+}

@@ -16,6 +16,9 @@ export const AIMFOX_KEY_ENV_RE = /^[A-Z0-9_]*AIMFOX_API_KEY$/;
 export const AIMFOX_CAMPAIGN_ID_RE = /^[A-Za-z0-9-]{8,100}$/;
 export const AIMFOX_API = "https://api.aimfox.com/api/v3";
 
+export const HANDOFF_APPROVE = "handoff_approve";
+export const HANDOFF_DISMISS = "handoff_dismiss";
+
 export type HandoffStatus = "pending" | "sent" | "dismissed" | "failed";
 
 export function handoffConfig(step: { body: string; subject?: string | null }) {
@@ -64,12 +67,32 @@ export function handoffSlackMessage(h: {
   waitedMinutes: number;
   reviewUrl: string;
   conversationUrl?: string | null;
+  /** With Slack interactivity set up: Approve / Dismiss right in Slack. */
+  handoffId?: string | null;
 }) {
   const waited = h.waitedMinutes >= 120 ? `${Math.round(h.waitedMinutes / 60)} hours` : `${h.waitedMinutes} minutes`;
   const who = `<${h.profileUrl}|${esc(h.prospectName)}>`;
   const text = `${h.prospectName} accepted${h.senderName ? ` ${h.senderName}'s` : " the"} invitation (${h.campaignName}) and hasn't replied in ${waited}. Approve the hand-off to Aimfox?`;
-  const buttons: unknown[] = [{ type: "button", text: { type: "plain_text", text: "Review hand-off" }, url: h.reviewUrl, style: "primary" }];
-  if (h.conversationUrl) buttons.push({ type: "button", text: { type: "plain_text", text: "Open in Unibox" }, url: h.conversationUrl });
+  const buttons: unknown[] = h.handoffId
+    ? [
+        {
+          type: "button",
+          action_id: HANDOFF_APPROVE,
+          value: h.handoffId,
+          style: "primary",
+          text: { type: "plain_text", text: "Approve hand-off" },
+          confirm: {
+            title: { type: "plain_text", text: "Hand off to Aimfox?" },
+            text: { type: "mrkdwn", text: `${esc(h.prospectName)} will be added to the Aimfox campaign.` },
+            confirm: { type: "plain_text", text: "Approve" },
+            deny: { type: "plain_text", text: "Cancel" },
+          },
+        },
+        { type: "button", action_id: HANDOFF_DISMISS, value: h.handoffId, text: { type: "plain_text", text: "Dismiss" } },
+        { type: "button", action_id: "handoff_review", text: { type: "plain_text", text: "Review in app" }, url: h.reviewUrl },
+      ]
+    : [{ type: "button", action_id: "handoff_review", text: { type: "plain_text", text: "Review hand-off" }, url: h.reviewUrl, style: "primary" }];
+  if (h.conversationUrl) buttons.push({ type: "button", action_id: "handoff_unibox", text: { type: "plain_text", text: "Open in Unibox" }, url: h.conversationUrl });
   return {
     text,
     blocks: [
@@ -83,6 +106,15 @@ export function handoffSlackMessage(h: {
       { type: "actions", elements: buttons },
     ],
   };
+}
+
+/**
+ * The original Slack message with its buttons replaced by what happened, so
+ * nobody approves the same lead twice.
+ */
+export function decidedSlackBlocks(original: unknown[] | undefined, note: string) {
+  const kept = (original ?? []).filter((b) => (b as { type?: string }).type !== "actions");
+  return [...kept, { type: "context", elements: [{ type: "mrkdwn", text: note }] }];
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

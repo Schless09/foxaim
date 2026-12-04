@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { aimfoxTargetsBody, handoffConfig, handoffIssues, handoffSlackMessage, readAimfoxResponse } from "@/lib/handoffs/shared";
+import { createHmac } from "node:crypto";
+import { aimfoxTargetsBody, decidedSlackBlocks, handoffConfig, handoffIssues, handoffSlackMessage, readAimfoxResponse } from "@/lib/handoffs/shared";
+import { verifySlackSignature } from "@/lib/slack-signature";
 import { validateSequence, validateCampaign } from "@/lib/campaigns/sequence";
 import { DEFAULT_TRIGGERS } from "@/lib/campaigns/triggers";
 
@@ -63,5 +65,42 @@ describe("Slack message", () => {
     expect(json).toContain("Jane &lt;Doe&gt;");
     expect(json).toContain("https://app/handoffs");
     expect(json).toContain("Open in Unibox");
+  });
+});
+
+describe("Slack buttons", () => {
+  const base = { prospectName: "Jane", profileUrl: "https://www.linkedin.com/in/jane", senderName: "Gargi Das", campaignName: "Procense", waitedMinutes: 31, reviewUrl: "https://app/handoffs" };
+  it("offers Approve and Dismiss when interactivity is set up", () => {
+    const json = JSON.stringify(handoffSlackMessage({ ...base, handoffId: "h1" }).blocks);
+    expect(json).toContain('"action_id":"handoff_approve","value":"h1"');
+    expect(json).toContain('"action_id":"handoff_dismiss","value":"h1"');
+    expect(json).toContain("Hand off to Aimfox?"); // confirmation dialog
+  });
+  it("only links to the app otherwise", () => {
+    const json = JSON.stringify(handoffSlackMessage(base).blocks);
+    expect(json).not.toContain("handoff_approve");
+    expect(json).toContain("Review hand-off");
+  });
+  it("replaces the buttons with the outcome", () => {
+    const blocks = handoffSlackMessage({ ...base, handoffId: "h1" }).blocks;
+    const after = decidedSlackBlocks(blocks, "Handed off by Andy");
+    expect(after.some((b) => (b as { type: string }).type === "actions")).toBe(false);
+    expect(JSON.stringify(after)).toContain("Handed off by Andy");
+  });
+});
+
+describe("Slack request signatures", () => {
+  const secret = "8f742231b10e8888abcd99yyyzzz85a5";
+  const body = "payload=%7B%7D";
+  const ts = "1531420618";
+  const sign = (b: string) => "v0=" + createHmac("sha256", secret).update(`v0:${ts}:${b}`).digest("hex");
+  const now = 1531420618 * 1000;
+  it("accepts Slack's signature", () => {
+    expect(verifySlackSignature({ rawBody: body, timestamp: ts, signature: sign(body), secret, now })).toEqual({ ok: true });
+  });
+  it("rejects tampering, replays and missing headers", () => {
+    expect(verifySlackSignature({ rawBody: body + "x", timestamp: ts, signature: sign(body), secret, now })).toMatchObject({ ok: false });
+    expect(verifySlackSignature({ rawBody: body, timestamp: ts, signature: sign(body), secret, now: now + 10 * 60_000 })).toMatchObject({ ok: false, reason: "stale_timestamp" });
+    expect(verifySlackSignature({ rawBody: body, timestamp: null, signature: null, secret, now })).toMatchObject({ ok: false });
   });
 });
