@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { startOfDay, subDays } from "date-fns";
 import { requirePageContext, getWorkspaces } from "@/lib/auth/context";
 import { hasRole, type Conversation } from "@/lib/db/types";
 import { Unibox } from "./unibox";
@@ -21,6 +22,16 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
   else if (filter === "needs_reply") q = q.eq("status", "needs_reply");
   else if (filter === "archived") q = q.eq("status", "archived");
   else q = q.neq("status", "archived");
+  // From the dashboard's "Messages sent · today" and "Replies · last 7 days" cards (same windows).
+  if (filter === "sent_today" || filter === "replied") {
+    const outbound = filter === "sent_today";
+    const since = (outbound ? startOfDay(new Date()) : subDays(new Date(), 7)).toISOString();
+    let mq = supabase.from("messages").select("conversation_id").eq("direction", outbound ? "outbound" : "inbound").gte("sent_at", since).order("sent_at", { ascending: false }).limit(2000);
+    mq = allWorkspaces ? mq.in("workspace_id", workspaces.map((w) => w.id)) : mq.eq("workspace_id", workspace.id);
+    const { data: msgs } = await mq;
+    // The list shows 200 at most; keeping the id list short keeps the request URL short.
+    q = q.in("id", [...new Set((msgs ?? []).map((m) => m.conversation_id as string))].slice(0, 200));
+  }
   if (account) q = q.eq("account_id", account);
   if (campaign) q = q.eq("campaign_id", campaign);
   const { data: listed } = await q;
