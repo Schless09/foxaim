@@ -70,3 +70,31 @@ export function estimateWorkload(args: {
   }
   return { actions, days };
 }
+
+/**
+ * Even out the never-contacted leads across a campaign's eligible senders.
+ * `holdings` maps each eligible sender to the movable leads it holds, oldest
+ * first. Returns the leads to release (taken from the end of each over-target
+ * sender's list) and how many each sender keeps, so the caller can hand the
+ * released leads to whoever is under target. Senders with more leads keep the
+ * extra one when the total doesn't divide evenly, so as few leads move as possible.
+ */
+export function planRebalance(holdings: Map<string, string[]>): { release: string[]; kept: Map<string, number> } {
+  const senders = [...holdings.keys()];
+  const kept = new Map<string, number>();
+  if (senders.length === 0) return { release: [], kept };
+  const total = senders.reduce((n, s) => n + holdings.get(s)!.length, 0);
+  const base = Math.floor(total / senders.length);
+  let extra = total % senders.length;
+  const release: string[] = [];
+  const order = [...senders].sort((a, b) => holdings.get(b)!.length - holdings.get(a)!.length || a.localeCompare(b));
+  for (const s of order) {
+    const target = base + (extra > 0 ? 1 : 0);
+    if (extra > 0) extra--;
+    const leads = holdings.get(s)!;
+    const keep = Math.min(leads.length, target);
+    kept.set(s, keep);
+    release.push(...leads.slice(keep));
+  }
+  return { release, kept };
+}
