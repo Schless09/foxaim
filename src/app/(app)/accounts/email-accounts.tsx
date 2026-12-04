@@ -127,14 +127,14 @@ function EmailAccountRow({ view, canManage, canAdmin }: { view: EmailAccountView
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {a.email_address ?? "this mailbox"}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Campaigns using it stop sending email steps. Prospects waiting for an email are put on hold until you pick another mailbox in the campaign. LinkedIn steps are not affected.
+              Campaigns using it stop sending email steps, and it&apos;s disconnected and deleted in Unipile. Prospects waiting for an email are put on hold until you pick another mailbox in the campaign. LinkedIn steps are not affected.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-white hover:bg-destructive/90"
-              onClick={() => start(async () => { const r = await removeEmailAccount({ emailAccountId: a.id }); if (r.ok) toast.success("Mailbox removed"); else toast.error(r.error); })}
+              onClick={() => start(async () => { const r = await removeEmailAccount({ emailAccountId: a.id }); if (!r.ok) toast.error(r.error); else if (r.data.unipileDeleted) toast.success("Mailbox removed"); else toast.warning("Mailbox removed here, but it couldn't be deleted in Unipile. Delete it in the Unipile dashboard."); })}
             >
               Remove
             </AlertDialogAction>
