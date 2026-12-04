@@ -47,6 +47,14 @@ class RetryLater extends Error {
 export async function executeJob(jobId: string): Promise<ExecResult> {
   const admin = createAdminClient();
   const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id").eq("id", jobId).maybeSingle();
+  if (pre?.action === "withdraw_invite") {
+    // Don't spend a LinkedIn action on a withdrawal that no longer applies.
+    const moot = await withdrawalMoot(pre.campaign_prospect_id as string | null);
+    if (moot) {
+      await admin.from("sending_jobs").update({ status: "cancelled", last_error: moot, completed_at: new Date().toISOString() }).eq("id", jobId).eq("status", "scheduled");
+      return { jobId, outcome: "blocked", detail: moot };
+    }
+  }
   const claim = await claimJob(jobId, pre?.action as string | undefined);
   if (!claim.ok) {
     if (claim.final && pre?.action === "email" && pre.campaign_prospect_id) {
@@ -77,9 +85,11 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
 
   try {
     // Never contact someone who asked to stop (manual Unibox replies are the user's own choice).
-    if (ctx.prospect?.do_not_contact && ctx.job.action !== "manual_message") throw new SkipProspect("Do not contact");
+    // Withdrawing an invitation contacts no one, so it goes ahead for them too.
+    const contacts = ctx.job.action !== "manual_message" && ctx.job.action !== "withdraw_invite";
+    if (ctx.prospect?.do_not_contact && contacts) throw new SkipProspect("Do not contact");
     // A deleted prospect is never contacted by a campaign (the DB trigger also cancels their jobs on delete).
-    if (ctx.prospect?.deleted_at && ctx.job.action !== "manual_message") throw new SkipProspect("Prospect deleted");
+    if (ctx.prospect?.deleted_at && contacts) throw new SkipProspect("Prospect deleted");
     const result = ctx.testMode ? await simulate(ctx) : await perform(ctx);
     await markSucceeded(ctx, result);
     return { jobId, outcome: ctx.testMode ? "simulated" : "succeeded" };
@@ -94,6 +104,8 @@ type ActionResult = {
   chatId?: string | null;
   messageId?: string | null;
   invitationId?: string | null;
+  /** withdraw_invite: the invitation is no longer pending on LinkedIn. */
+  withdrawn?: boolean;
   alreadyConnected?: boolean;
   alreadyInvited?: boolean;
   providerId?: string | null;
@@ -194,6 +206,8 @@ async function perform(ctx: Ctx): Promise<ActionResult> {
   let text = ctx.job.rendered_message ?? "";
 
   switch (ctx.job.action) {
+    case "withdraw_invite":
+      return withdrawInvitation(ctx);
     case "connection_request": {
       const profile = await resolveTarget(ctx);
       if (ctx.job.render_pending) text = await renderWithProfileNames(ctx, profile);
@@ -320,7 +334,58 @@ async function findChat(ctx: Ctx, providerId: string): Promise<string | null> {
 }
 
 /** Test mode: no Unipile calls at all; state transitions mirror real sends. */
+// ----------------------------------------------------------------------------- withdrawals
+
+/** Why a queued withdrawal no longer applies (they accepted or replied), or null. */
+async function withdrawalMoot(cpId: string | null): Promise<string | null> {
+  if (!cpId) return "No campaign enrollment";
+  const { data: cp } = await createAdminClient().from("campaign_prospects").select("connection_status, replied_at, status").eq("id", cpId).maybeSingle();
+  if (!cp) return "Enrollment removed";
+  if (cp.connection_status === "connected") return "Invitation accepted";
+  if (cp.connection_status !== "pending") return "No pending invitation";
+  if (cp.replied_at || cp.status === "replied") return "Prospect replied";
+  return null;
+}
+
+/**
+ * Withdraws the pending invitation. Its id is the one Unipile returned when
+ * it was sent; if that wasn't recorded (e.g. it was sent outside a campaign),
+ * the account's sent invitations are searched for this person.
+ */
+async function withdrawInvitation(ctx: Ctx): Promise<ActionResult> {
+  const admin = createAdminClient();
+  const acc = ctx.account.unipile_account_id;
+  const providerId = ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? null;
+  const { data: sent } = await admin
+    .from("sending_jobs")
+    .select("result")
+    .eq("campaign_prospect_id", ctx.job.campaign_prospect_id!)
+    .eq("account_id", ctx.job.account_id)
+    .eq("action", "connection_request")
+    .eq("status", "succeeded")
+    .order("completed_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  let invitationId = ((sent?.result ?? null) as { invitationId?: string | null } | null)?.invitationId ?? null;
+
+  if (!invitationId) {
+    const ident = ctx.prospect?.public_identifier?.toLowerCase() ?? null;
+    const unipile = getUnipile();
+    for (let page = 0; page < 5 && !invitationId; page++) {
+      const r = await unipile.listSentInvitations(acc, { offset: page * 100, limit: 100 });
+      const hit = (r.data ?? []).find((i) => i.type === "sent" && ((providerId && i.user?.id === providerId) || (ident && i.user?.public_identifier?.toLowerCase() === ident)));
+      if (hit) invitationId = hit.id;
+      if ((r.data ?? []).length < 100) break;
+    }
+    if (!invitationId) return { withdrawn: false, providerId, note: "No pending invitation found on LinkedIn (already answered or withdrawn)" };
+  }
+
+  await getUnipile().cancelInvitation(acc, invitationId);
+  return { withdrawn: true, invitationId, providerId };
+}
+
 async function simulate(ctx: Ctx): Promise<ActionResult> {
+  if (ctx.job.action === "withdraw_invite") return { withdrawn: true, providerId: ctx.job.target_provider_id, note: "simulated (test mode)" };
   if (ctx.job.action === "email") {
     // Mirrors the real send: without an address the step is skipped. Test mode never reads LinkedIn.
     const to = await resolveRecipientEmail(ctx, { allowLinkedInLookup: false });
@@ -387,6 +452,13 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
     });
   }
 
+  if (ctx.job.action === "withdraw_invite") {
+    // Not a sequence step: the prospect's steps are where the timeout left them.
+    if (r.withdrawn && ctx.job.campaign_prospect_id) {
+      await admin.from("campaign_prospects").update({ connection_status: "not_connected" }).eq("id", ctx.job.campaign_prospect_id).eq("connection_status", "pending");
+    }
+    return;
+  }
   if (ctx.job.campaign_prospect_id) await advanceCampaignProspect(ctx, r);
   if (ctx.job.action === "connection_request" && r.alreadyConnected && r.providerId) {
     await recordNewConnection({
@@ -538,6 +610,12 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
     return { jobId, outcome: "deferred", detail: message };
   }
 
+  if (ctx.job.action === "withdraw_invite" && !e.isTransient) {
+    // Nothing to retry (e.g. the invitation was already answered): the prospect's steps are unaffected.
+    await admin.from("sending_jobs").update({ status: "failed", last_error: message, completed_at: now.toISOString() }).eq("id", jobId);
+    return { jobId, outcome: "failed", detail: message };
+  }
+
   if (e.isNotFound && ctx.job.campaign_prospect_id) {
     await admin.from("sending_jobs").update({ status: "failed", last_error: message, completed_at: now.toISOString() }).eq("id", jobId);
     await admin.from("campaign_prospects").update({ status: "failed", last_error: "LinkedIn profile not found", next_action_at: null }).eq("id", ctx.job.campaign_prospect_id);
@@ -551,6 +629,7 @@ async function handleFailure(ctx: Ctx, e: unknown): Promise<ExecResult> {
     return { jobId, outcome: "deferred", detail: message };
   }
   await admin.from("sending_jobs").update({ status: attempts >= ctx.job.max_attempts ? "dead" : "failed", last_error: message, completed_at: now.toISOString() }).eq("id", jobId);
+  if (ctx.job.action === "withdraw_invite") return { jobId, outcome: "failed", detail: message };
   if (ctx.job.campaign_prospect_id) {
     await admin.from("campaign_prospects").update({ status: "failed", last_error: message.slice(0, 300), next_action_at: null }).eq("id", ctx.job.campaign_prospect_id);
   }

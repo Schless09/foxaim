@@ -7,7 +7,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SRC = path.resolve(import.meta.dirname, "../../src");
-const MUTATING = /\.(sendInvitation|startChat|sendMessage|visitProfile|sendEmail)\s*\(/;
+const MUTATING = /\.(sendInvitation|cancelInvitation|startChat|sendMessage|visitProfile|sendEmail)\s*\(/;
 const ALLOWED = new Set(["lib/engine/executor.ts", "lib/unipile/client.ts", "lib/unipile/mock.ts"]);
 
 function walk(dir: string): string[] {

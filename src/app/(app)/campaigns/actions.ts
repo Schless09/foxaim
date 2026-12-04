@@ -165,6 +165,7 @@ const triggersSchema = z.object({
   on_accept: z.enum(["continue", "branch"]),
   on_not_accepted: z.enum(["stop", "branch"]),
   invite_timeout_days: z.number().int().min(1, "At least 1 day").max(90, "At most 90 days"),
+  withdraw_on_timeout: z.boolean().optional(),
   on_linkedin_reply: z.enum(["stop", "continue", "branch"]),
   on_email_reply: z.enum(["stop", "continue", "branch"]),
   reply_routes: z.partialRecord(z.enum(REPLY_INTENTS), z.enum(["channel", "stop", "continue", "branch", "snooze"])).default({}),
@@ -173,7 +174,9 @@ const triggersSchema = z.object({
 /** Saves the main sequence, every trigger's steps and the trigger settings together. */
 export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(60), triggers: triggersSchema.optional() }), async ({ id, steps: input, triggers: triggerInput }) => {
   const { supabase, campaign, workspace } = await loadCampaign(id);
-  const triggers = triggerInput ? { ...triggerInput, reply_routes: sanitizeRoutes(triggerInput.reply_routes) } : triggersOf(campaign);
+  const triggers = triggerInput
+    ? { ...triggerInput, withdraw_on_timeout: triggerInput.withdraw_on_timeout ?? triggersOf(campaign).withdraw_on_timeout, reply_routes: sanitizeRoutes(triggerInput.reply_routes) }
+    : triggersOf(campaign);
   const steps = orderByTrack(input);
   const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));

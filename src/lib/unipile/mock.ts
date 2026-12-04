@@ -161,6 +161,11 @@ export class MockUnipile implements UnipileApi {
     return { data: [...this.relations].reverse(), next_cursor: null };
   }
 
+  async cancelInvitation(accountId: string, invitationId: string) {
+    this.record("cancelInvitation", accountId, { invitationId });
+    this.invitations = this.invitations.filter((i) => i.id !== invitationId);
+  }
+
   async listSentInvitations(accountId: string) {
     this.record("listSentInvitations", accountId);
     return { data: this.invitations, next_cursor: null };

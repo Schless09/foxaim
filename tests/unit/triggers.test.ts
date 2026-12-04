@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDb, type FakeDb } from "../stubs/fake-supabase";
-import { decideAccept, decideReply, decideTimeout, DEFAULT_TRIGGERS, orderByTrack, stepsForTrack, waitsForConnection } from "@/lib/campaigns/triggers";
+import { decideAccept, decideReply, decideTimeout, DEFAULT_TRIGGERS, describeTriggers, orderByTrack, stepsForTrack, triggersOf, waitsForConnection } from "@/lib/campaigns/triggers";
 import { validateCampaign, type StepInput } from "@/lib/campaigns/sequence";
 
 let db: FakeDb;
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/audit", () => ({ recordActivity: async () => {}, notifyWorkspace: async () => {}, audit: async () => {} }));
-const { applyAccept, applyReply, applyInviteTimeouts } = await import("@/lib/campaigns/transitions");
+const { applyAccept, applyReply, applyInviteTimeouts, queueInviteWithdrawals } = await import("@/lib/campaigns/transitions");
 
 describe("trigger decisions", () => {
   it("acceptance resumes by default and branches when configured", () => {
@@ -129,5 +129,46 @@ describe("transitions", () => {
     Object.assign(db.tables.campaign_prospects[0], { connection_status: "pending", status: "waiting_connection", invited_at: "2026-10-01T00:00:00.000Z" });
     await applyInviteTimeouts(campaign() as never, new Date(AT));
     expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "completed", last_error: "Invitation not accepted" });
+  });
+
+  it("queues one withdrawal per timed-out invitation, through the sending queue", async () => {
+    Object.assign(db.tables.campaign_prospects[0], { workspace_id: "w1", assigned_account_id: "acc1", connection_status: "pending", status: "waiting_connection", invited_at: "2026-11-20T00:00:00.000Z", invite_withdrawn_at: null });
+    db.tables.sending_jobs.push({ id: "inv", campaign_prospect_id: "cp1", action: "connection_request", status: "succeeded", target_provider_id: "ACo1", completed_at: "2026-11-20T00:00:00.000Z" });
+    await applyInviteTimeouts(campaign() as never, new Date(AT));
+    expect(await queueInviteWithdrawals(campaign() as never, new Date(AT))).toBe(1);
+    const w = db.tables.sending_jobs.filter((j) => j.action === "withdraw_invite");
+    expect(w).toEqual([expect.objectContaining({ account_id: "acc1", campaign_prospect_id: "cp1", target_provider_id: "ACo1", idempotency_key: "cp:cp1:withdraw_invite" })]);
+    expect(db.tables.campaign_prospects[0].invite_withdrawn_at).toBe(AT);
+    // once only
+    expect(await queueInviteWithdrawals(campaign() as never, new Date(AT))).toBe(0);
+  });
+
+  it("waits for the timeout, and respects campaigns that keep invitations", async () => {
+    Object.assign(db.tables.campaign_prospects[0], { assigned_account_id: "acc1", connection_status: "pending", invited_at: "2026-11-28T00:00:00.000Z", invite_withdrawn_at: null });
+    expect(await queueInviteWithdrawals(campaign() as never, new Date(AT))).toBe(0);
+    db.tables.campaign_prospects[0].invited_at = "2026-11-01T00:00:00.000Z";
+    expect(await queueInviteWithdrawals(campaign({ withdraw_on_timeout: false }) as never, new Date(AT))).toBe(0);
+  });
+
+  it("a queued withdrawal survives the steps changing", async () => {
+    db.tables.sending_jobs.push({ id: "w1", campaign_prospect_id: "cp1", action: "withdraw_invite", status: "scheduled" });
+    db.tables.campaigns[0].on_accept = "branch";
+    await applyAccept("cp1", AT);
+    expect(db.tables.sending_jobs.find((j) => j.id === "w1")?.status).toBe("scheduled");
+  });
+});
+
+describe("withdrawing invitations on timeout", () => {
+  it("is on by default with a 10 day timeout", () => {
+    expect(DEFAULT_TRIGGERS.withdraw_on_timeout).toBe(true);
+    expect(DEFAULT_TRIGGERS.invite_timeout_days).toBe(10);
+    expect(triggersOf({}).withdraw_on_timeout).toBe(true);
+  });
+  it("keeps a campaign's own choice", () => {
+    expect(triggersOf({ withdraw_on_timeout: false, invite_timeout_days: 30 })).toMatchObject({ withdraw_on_timeout: false, invite_timeout_days: 30 });
+  });
+  it("says so in the summary", () => {
+    expect(describeTriggers(DEFAULT_TRIGGERS)).toContain("Not accepted in 10 days: withdraw the invitation and end");
+    expect(describeTriggers({ ...DEFAULT_TRIGGERS, withdraw_on_timeout: false })).toContain("Not accepted in 10 days: end");
   });
 });

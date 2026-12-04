@@ -127,6 +127,7 @@ export type Campaign = {
   on_accept: "continue" | "branch";
   on_not_accepted: "stop" | "branch";
   invite_timeout_days: number;
+  withdraw_on_timeout: boolean;
   on_linkedin_reply: "stop" | "continue" | "branch";
   on_email_reply: "stop" | "continue" | "branch";
   launched_at: string | null;
@@ -170,6 +171,7 @@ export type CampaignProspect = {
   next_action_at: string | null;
   connection_status: ConnectionState;
   invited_at: string | null;
+  invite_withdrawn_at?: string | null;
   connected_at: string | null;
   replied_at: string | null;
   last_error: string | null;
@@ -194,7 +196,7 @@ export type Prospect = {
   deleted_at?: string | null;
 };
 
-export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message" | "email";
+export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message" | "email" | "withdraw_invite";
 export type JobStatus = "scheduled" | "executing" | "succeeded" | "failed" | "unknown" | "cancelled" | "dead";
 
 export type SendingJob = {

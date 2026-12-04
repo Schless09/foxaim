@@ -25,7 +25,7 @@ export type AccountView = {
   errors: { id: number; created_at: string; error: string }[];
 };
 
-const ACTION_LABEL: Record<string, string> = { connection_request: "Invitation", message: "Message", inmail: "InMail", profile_visit: "Profile visit", manual_message: "Reply" };
+const ACTION_LABEL: Record<string, string> = { connection_request: "Invitation", message: "Message", inmail: "InMail", profile_visit: "Profile visit", manual_message: "Reply", withdraw_invite: "Withdrawal" };
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const COLS = 11;
 const ago = (d?: string | null) => (d ? formatDistanceToNowStrict(new Date(d), { addSuffix: true }) : "Never");

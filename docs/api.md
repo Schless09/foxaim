@@ -81,7 +81,7 @@ The campaign, its sequence, and which personalization variables prospects need.
   "campaign": { "id": "…", "name": "Founders", "status": "active", "accepts_prospects": true,
                 "sending": "Active: new prospects are assigned to a sender and start …",
                 "prospect_count": 120, "sender_count": 2, "schedule": { … },
-                "triggers": { "on_accept": "branch", "on_not_accepted": "stop", "invite_timeout_days": 30,
+                "triggers": { "on_accept": "branch", "on_not_accepted": "stop", "invite_timeout_days": 10, "withdraw_on_timeout": true,
                               "on_linkedin_reply": "stop", "on_email_reply": "branch",
                               "reply_routes": { "interested": "branch", "out_of_office": "snooze" } } },
   "variables": {
@@ -103,6 +103,8 @@ The campaign, its sequence, and which personalization variables prospects need.
 on), or the steps a trigger starts: `accepted` (invitation accepted), `not_accepted` (no acceptance
 after `invite_timeout_days`), `linkedin_reply` or `email_reply`. A trigger set to `branch` runs its
 track; `stop` ends the prospect's sequence; `continue` (acceptance and replies) keeps the main sequence going.
+With `withdraw_on_timeout` (the default for new campaigns), an invitation still pending after
+`invite_timeout_days` is also withdrawn on LinkedIn, within the sender's working hours and daily limits.
 
 `reply_routes` maps a reply's AI-detected intent (`interested`, `question`, `not_now`, `referral`,
 `not_interested`, `out_of_office`, `unsubscribe`, `other`) to `channel` (use the LinkedIn / email reply
