@@ -1,0 +1,96 @@
+import { NextResponse, after } from "next/server";
+import { revalidatePath } from "next/cache";
+import { env } from "@/lib/env";
+import { logger } from "@/lib/logger";
+import { audit } from "@/lib/audit";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { hasRole, type WorkspaceRole } from "@/lib/db/types";
+import { verifySlackSignature } from "@/lib/slack-signature";
+import { respondToSlack, slackUserEmail } from "@/lib/slack";
+import { decideHandoff } from "@/lib/handoffs";
+import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS } from "@/lib/handoffs/shared";
+
+type SlackAction = { action_id?: string; value?: string };
+type BlockActions = {
+  type: string;
+  user?: { id?: string };
+  actions?: SlackAction[];
+  response_url?: string;
+  message?: { text?: string; blocks?: unknown[] };
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Slack interactivity: the Approve / Dismiss buttons on hand-off messages.
+ * Slack needs an answer within 3 seconds, so the request is verified and
+ * acknowledged, and the decision (which may call Aimfox) runs after the
+ * response; the outcome replaces the message's buttons.
+ *
+ * Only a person whose Slack email belongs to a member of the hand-off's
+ * workspace can decide, and it's recorded as their decision.
+ */
+export async function POST(request: Request) {
+  const raw = await request.text();
+  if (raw.length > 256_000) return NextResponse.json({ error: "payload too large" }, { status: 413 });
+  const secret = env().SLACK_SIGNING_SECRET;
+  if (!secret) {
+    logger.error("slack.interactions.no_signing_secret");
+    return NextResponse.json({ error: "not configured" }, { status: 503 });
+  }
+  const v = verifySlackSignature({ rawBody: raw, timestamp: request.headers.get("x-slack-request-timestamp"), signature: request.headers.get("x-slack-signature"), secret });
+  if (!v.ok) {
+    logger.warn("slack.interactions.rejected", { reason: v.reason });
+    return NextResponse.json({ error: "invalid signature" }, { status: 401 });
+  }
+
+  let payload: BlockActions;
+  try {
+    payload = JSON.parse(new URLSearchParams(raw).get("payload") ?? "");
+  } catch {
+    return NextResponse.json({ error: "invalid payload" }, { status: 400 });
+  }
+  const act = payload.type === "block_actions" ? payload.actions?.[0] : undefined;
+  const decision = act?.action_id === HANDOFF_APPROVE ? "approve" : act?.action_id === HANDOFF_DISMISS ? "dismiss" : null;
+  // Link buttons ("Review in app", "Open in Unibox") also report clicks: nothing to do.
+  if (!decision || !act?.value || !UUID.test(act.value) || !payload.user?.id || !payload.response_url) return new Response(null, { status: 200 });
+
+  after(() => handle(payload, act.value!, decision).catch((e) => logger.error("slack.interactions.failed", { error: (e as Error).message })));
+  return new Response(null, { status: 200 });
+}
+
+async function handle(payload: BlockActions, handoffId: string, decision: "approve" | "dismiss") {
+  const responseUrl = payload.response_url!;
+  const tell = (text: string) => respondToSlack(responseUrl, { response_type: "ephemeral", replace_original: false, text });
+  const admin = createAdminClient();
+
+  const { data: h } = await admin.from("handoffs").select("id, workspace_id").eq("id", handoffId).maybeSingle();
+  if (!h) return tell("This hand-off no longer exists.");
+
+  const who = await slackUserEmail(payload.user!.id!);
+  if (!who.email) return tell(`Couldn't confirm who you are in Recruitcha GTM (${who.error ?? "no email"}). Use “Review in app” instead.`);
+  const { data: profile } = await admin.from("profiles").select("id, full_name, email").ilike("email", who.email).maybeSingle();
+  const { data: member } = profile
+    ? await admin.from("workspace_members").select("role").eq("workspace_id", h.workspace_id).eq("user_id", profile.id).maybeSingle()
+    : { data: null };
+  if (!profile || !hasRole(member?.role as WorkspaceRole | undefined, "member")) {
+    return tell(`Only members of this Recruitcha GTM workspace can decide hand-offs, and ${who.email} isn't one.`);
+  }
+
+  const r = await decideHandoff(handoffId, h.workspace_id as string, profile.id as string, decision);
+  const name = (profile.full_name as string | null) || (profile.email as string);
+  await audit({
+    workspaceId: h.workspace_id as string,
+    actorId: profile.id as string,
+    action: !r.ok ? "handoff.failed" : r.status === "sent" ? "handoff.sent" : r.status === "dismissed" ? "handoff.dismissed" : "handoff.skipped",
+    entityType: "handoff",
+    entityId: handoffId,
+    metadata: { via: "slack", ...(r.ok ? { note: r.note } : { error: r.error }) },
+  });
+  revalidatePath("/handoffs");
+
+  if (!r.ok) return tell(`Hand-off failed: ${r.error}. You can try again.`);
+  const note =
+    r.status === "sent" ? `:white_check_mark: Handed off to Aimfox by *${name}* (${r.note})` : r.status === "dismissed" ? `:no_entry_sign: Dismissed by *${name}*` : `:information_source: ${r.note}`;
+  await respondToSlack(responseUrl, { replace_original: true, text: payload.message?.text ?? "Hand-off", blocks: decidedSlackBlocks(payload.message?.blocks, note) });
+}

@@ -54,6 +54,7 @@ const schema = z.object({
   SLACK_BOT_TOKEN: z.string().optional(), // checked when posting, so a bad value never breaks the app
   SLACK_UNIBOX_CHANNEL: z.string().min(1).default("#unibox"),
   SLACK_UNIBOX_WEBHOOK_URL: z.string().url().optional(),
+  SLACK_SIGNING_SECRET: z.string().optional(), // Slack app → Basic Information; enables Approve/Dismiss buttons in Slack
   // Aimfox API keys are read by name from the hand-off step (any *AIMFOX_API_KEY variable), see lib/handoffs.
 });
 
