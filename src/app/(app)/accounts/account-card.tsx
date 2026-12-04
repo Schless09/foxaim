@@ -1,7 +1,7 @@
 "use client";
 import { useState, useTransition } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
-import { ChevronRight, CircleAlert, ExternalLink, MoreHorizontal, Pause, Play, Settings2, Star, StarOff, Trash2 } from "lucide-react";
+import { ChevronRight, CircleAlert, ExternalLink, Filter, FilterX, MoreHorizontal, Pause, Play, Settings2, Star, StarOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import type { AccountSettings, DailyUsage, LinkedInAccount } from "@/lib/db/types";
 import { ConnectAccountButton } from "./connect-button";
 import { AccountSettingsDialog } from "./settings-dialog";
-import { disconnectAccount, setAccountPaused, setPrimarySender } from "./actions";
+import { disconnectAccount, setAccountContactScope, setAccountPaused, setPrimarySender } from "./actions";
 
 export type AccountView = {
   account: LinkedInAccount;
@@ -50,6 +50,14 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
     start(async () => {
       const r = await setPrimarySender({ accountId: isPrimary ? null : a.id });
       if (r.ok) toast.success(isPrimary ? "Primary sender removed" : `${a.display_name ?? "This account"} is now the primary sender`);
+      else toast.error(r.error);
+    });
+
+  const restricted = a.contact_scope === "campaign_and_list";
+  const toggleScope = () =>
+    start(async () => {
+      const r = await setAccountContactScope({ accountId: a.id, scope: restricted ? "all" : "campaign_and_list" });
+      if (r.ok) toast.success(restricted ? "Now tracking all of this account's contacts" : "Now tracking only campaign and list contacts");
       else toast.error(r.error);
     });
 
@@ -89,6 +97,12 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
                 )}
               </div>
               <p className="truncate text-xs text-muted-foreground" title={a.headline ?? undefined}>{a.headline ?? a.public_identifier ?? a.unipile_account_id}</p>
+              {restricted && (
+                <Tooltip>
+                  <TooltipTrigger asChild><p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Filter className="size-3" /> Campaign & list contacts only</p></TooltipTrigger>
+                  <TooltipContent className="max-w-64">Only people this account reaches through a campaign, or who are on its part of the imported network list, are saved. Its personal connections and chats stay out of the app.</TooltipContent>
+                </Tooltip>
+              )}
             </div>
           </div>
         </TableCell>
@@ -121,6 +135,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onSelect={() => setSettingsOpen(true)}><Settings2 className="size-4" /> Limits & schedule</DropdownMenuItem>
                 <DropdownMenuItem onSelect={togglePrimary} disabled={pending}>{isPrimary ? <><StarOff className="size-4" /> Remove as primary sender</> : <><Star className="size-4" /> Make primary sender</>}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={toggleScope} disabled={pending}>{restricted ? <><FilterX className="size-4" /> Track all contacts</> : <><Filter className="size-4" /> Track campaign & list contacts only</>}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={togglePause} disabled={pending}>{a.is_paused ? <><Play className="size-4" /> Resume sending</> : <><Pause className="size-4" /> Pause sending</>}</DropdownMenuItem>
                 {linkedinUrl && <DropdownMenuItem asChild><a href={linkedinUrl} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> View on LinkedIn</a></DropdownMenuItem>}
                 {canAdmin && (

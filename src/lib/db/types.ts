@@ -8,6 +8,9 @@ export const hasRole = (role: WorkspaceRole | null | undefined, min: WorkspaceRo
 
 export type AccountStatus = "pending" | "running" | "errored" | "disconnected" | "degraded" | "partial" | "removed";
 
+/** What an account records: everyone, or only campaign prospects and its network-list people. */
+export type ContactScope = "all" | "campaign_and_list";
+
 export type LinkedInAccount = {
   id: string;
   workspace_id: string;
@@ -40,6 +43,7 @@ export type LinkedInAccount = {
   relations_backfilled_at: string | null;
   /** When the next run of the connection import is due (a random minute, set after each run). */
   relations_backfill_next_at: string | null;
+  contact_scope: ContactScope;
   created_at: string;
   deleted_at: string | null;
 };

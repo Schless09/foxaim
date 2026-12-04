@@ -48,7 +48,7 @@ export function EmergencyStop({ active, since, canEngage, canRelease }: { active
   );
 }
 
-export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial: { test_mode: boolean; default_timezone: string; webhook_retention_days: number }; canEdit: boolean; liveMode: boolean }) {
+export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial: { test_mode: boolean; default_timezone: string; webhook_retention_days: number; default_contact_scope: "all" | "campaign_and_list" }; canEdit: boolean; liveMode: boolean }) {
   const [v, setV] = useState(initial);
   const [pending, start] = useTransition();
   const router = useRouter();
@@ -74,6 +74,15 @@ export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial:
         </Field>
         <Field label="Webhook log retention (days)" hint="Processed webhook payloads are deleted after this period">
           <Input type="number" min={1} max={90} value={v.webhook_retention_days} onChange={(e) => setV({ ...v, webhook_retention_days: Number(e.target.value) })} />
+        </Field>
+        <Field label="New LinkedIn accounts track" hint="Campaign & list only: a newly connected account saves only people it reaches through a campaign or on its part of the network list. Change any account from its menu on Accounts.">
+          <Select value={v.default_contact_scope} onValueChange={(s) => setV({ ...v, default_contact_scope: s as typeof v.default_contact_scope })}>
+            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All contacts</SelectItem>
+              <SelectItem value="campaign_and_list">Campaign & list contacts only</SelectItem>
+            </SelectContent>
+          </Select>
         </Field>
       </div>
       {canEdit && <Button disabled={pending} onClick={() => save()}>Save changes</Button>}
