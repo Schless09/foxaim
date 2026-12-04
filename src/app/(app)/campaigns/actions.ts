@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
-import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
+import { assignUnassigned, eligibleSenders, rebalanceUncontacted } from "@/lib/engine/scheduler";
 import { isAppendOnly, validateCampaign } from "@/lib/campaigns/sequence";
 import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
 import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
@@ -83,8 +83,12 @@ export const setCampaignSenders = action(z.object({ id: z.string().uuid(), accou
   const toAdd = accountIds.filter((a) => !currentIds.has(a));
   const toRemove = [...currentIds].filter((a) => !accountIds.includes(a));
   if (toAdd.length) check(await supabase.from("campaign_senders").insert(toAdd.map((account_id) => ({ workspace_id: workspace.id, campaign_id: id, account_id }))));
-  for (const accountId of toRemove) await removeSenderInternal(campaign, accountId, false);
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.senders_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove } });
+  // Round robin: a removed sender's untouched leads go back into the pool, and the
+  // remaining leads are re-split evenly across whoever is sending now.
+  const roundRobin = campaign.assignment_mode === "round_robin";
+  for (const accountId of toRemove) await removeSenderInternal(campaign, accountId, roundRobin);
+  const rebalanced = toAdd.length || toRemove.length ? await rebalanceUncontacted(campaign) : 0;
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.senders_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove, rebalanced } });
   refresh(id);
   return { ok: true };
 });
@@ -114,7 +118,8 @@ async function removeSenderInternal(campaign: Campaign, accountId: string, reass
 export const removeSender = action(z.object({ id: z.string().uuid(), accountId: z.string().uuid(), reassign: z.boolean() }), async ({ id, accountId, reassign }) => {
   const { campaign, workspace, user } = await loadCampaign(id);
   await removeSenderInternal(campaign, accountId, reassign);
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.sender_removed", entityType: "campaign", entityId: id, metadata: { accountId, reassign } });
+  const rebalanced = reassign ? await rebalanceUncontacted(campaign) : 0;
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.sender_removed", entityType: "campaign", entityId: id, metadata: { accountId, reassign, rebalanced } });
   refresh(id);
   return { ok: true };
 });
