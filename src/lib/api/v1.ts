@@ -309,7 +309,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
 
   // Preview the first personalized message for the first valid prospect.
   let preview: { action: StepAction; message: string | null; error?: string } | null = null;
-  const firstMessageStep = steps.find((s) => s.action !== "profile_visit" && s.body.trim());
+  const firstMessageStep = steps.find((s) => s.action !== "profile_visit" && s.action !== "handoff" && s.body.trim());
   if (dryRun && firstMessageStep && plan.valid[0]) {
     const c = plan.valid[0];
     const r = renderStep({

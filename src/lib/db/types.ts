@@ -98,7 +98,8 @@ export type EmailAccount = {
 };
 
 export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
-export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email";
+/** "handoff" contacts no one: it queues the lead for approval to move it to Aimfox (see lib/handoffs). */
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email" | "handoff";
 
 export type Campaign = {
   id: string;
@@ -214,6 +215,8 @@ export type SendingJob = {
   template_body: string | null;
   rendered_subject: string | null;
   rendered_message: string | null;
+  /** The message still needs the prospect's name: rendered after the executor's profile read. */
+  render_pending?: boolean;
   scheduled_at: string;
   claimed_at: string | null;
   attempts: number;

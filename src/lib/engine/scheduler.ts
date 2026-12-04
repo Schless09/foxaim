@@ -19,6 +19,8 @@ import { findTeamConnections } from "@/lib/campaigns/team-connections";
 const AI_ACTIONS: readonly string[] = ["message", "inmail", "email"];
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
+import { needsProfileNames } from "./profile-names";
+import { queueHandoff } from "@/lib/handoffs";
 
 const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
 export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
@@ -125,11 +127,13 @@ async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Pro
   await assignUnassigned(c);
   // Invitations not accepted in time: end the sequence or start the "not accepted" steps.
   await applyInviteTimeouts(c, now);
-  if (!isWithinWindow(now, c)) return 0;
 
   const { data: stepRows } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
   const steps = (stepRows ?? []) as CampaignStep[];
   if (steps.length === 0) return 0;
+  // Hand-offs don't touch LinkedIn, so they're queued outside working hours too.
+  await queueDueHandoffs(c, steps, now);
+  if (!isWithinWindow(now, c)) return 0;
 
   const senders = (await eligibleSenders(c)).filter((s) => s.eligible).map((s) => s.accountId);
   if (senders.length === 0) return 0;
@@ -158,6 +162,10 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   const step = stepsForTrack(steps, track)[cp.current_step];
   if (!step) {
     await admin.from("campaign_prospects").update({ status: "completed", completed_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
+    return false;
+  }
+  if (step.action === "handoff") {
+    await queueHandoff(c, steps, step, cp);
     return false;
   }
   if (cp.connection_status === "pending" && waitsForConnection(step.action, track, triggersOf(c))) {
@@ -208,7 +216,12 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
 
   const { data: customRows } = await admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", cp.prospect_id);
   const custom = Object.fromEntries((customRows ?? []).map((r) => [r.key as string, (r.value as string) ?? ""]));
-  const rendered = renderStep({ step, campaign: c, campaignProspectId: cp.id, vars: prospectVariables(prospect as Prospect, custom) });
+  // Imported without names (a list of profile URLs): the executor renders the message
+  // after its own profile read, so filling the names costs no extra LinkedIn profile view.
+  const renderPending = needsProfileNames(step, prospect as Prospect);
+  const rendered = renderPending
+    ? ({ ok: true, message: null, subject: null } as const)
+    : renderStep({ step, campaign: c, campaignProspectId: cp.id, vars: prospectVariables(prospect as Prospect, custom) });
 
   if (!rendered.ok) {
     await admin.from("campaign_prospects").update({ status: "skipped", last_error: rendered.error, next_action_at: null }).eq("id", cp.id);
@@ -230,6 +243,7 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     template_body: step.body,
     rendered_message: rendered.message,
     rendered_subject: rendered.subject,
+    ...(renderPending ? { render_pending: true } : {}),
     scheduled_at: new Date().toISOString(),
   });
   if (error) {
@@ -238,6 +252,30 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   }
   await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null }).eq("id", cp.id);
   return true;
+}
+
+/** Prospects due on a hand-off step, whoever their sender is and whatever the hour. */
+async function queueDueHandoffs(c: Campaign, steps: CampaignStep[], now: Date) {
+  const tracks = [...new Set(steps.filter((s) => s.action === "handoff").map((s) => trackOf(s)))];
+  if (tracks.length === 0) return;
+  const { data: due } = await createAdminClient()
+    .from("campaign_prospects")
+    .select("*")
+    .eq("campaign_id", c.id)
+    .in("track", tracks)
+    .in("status", ["pending", "in_progress"])
+    .lte("next_action_at", now.toISOString())
+    .order("next_action_at")
+    .limit(100);
+  for (const cp of (due ?? []) as CampaignProspect[]) {
+    const step = stepsForTrack(steps, trackOf(cp))[cp.current_step];
+    if (step?.action !== "handoff") continue;
+    try {
+      await queueHandoff(c, steps, step, cp);
+    } catch (e) {
+      logger.error("scheduler.handoff_failed", { campaign: c.id, cp: cp.id, error: (e as Error).message });
+    }
+  }
 }
 
 async function maybeComplete(c: Campaign) {

@@ -45,6 +45,12 @@ const schema = z.object({
    */
   WILBUR_SUPABASE_URL: z.string().url().optional(),
   WILBUR_SUPABASE_SECRET_KEY: z.string().min(10).optional(),
+  /**
+   * Slack incoming webhook (one channel, e.g. #unibox). Hand-offs waiting for
+   * approval are posted there. Optional: without it they only show in the app.
+   */
+  SLACK_UNIBOX_WEBHOOK_URL: z.string().url().optional(),
+  // Aimfox API keys are read by name from the hand-off step (any *AIMFOX_API_KEY variable), see lib/handoffs.
 });
 
 let cached: z.infer<typeof schema> | null = null;

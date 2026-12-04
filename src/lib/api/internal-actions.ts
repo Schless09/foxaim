@@ -110,6 +110,9 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   approveDraft: { reason: "Sends an AI-written message: always a person's decision in the app." },
   discardDraft: { reason: "Part of the human review of AI drafts (skips a campaign step)." },
   regenerateDraft: { reason: "Part of the human review of AI drafts." },
+  // Hand-offs to Aimfox: a person approves each one by design
+  approveHandoffs: { reason: "Adds leads to another tool's outreach campaign (Aimfox); approval must stay a human action." },
+  dismissHandoffs: { reason: "Part of the human review of hand-offs." },
   draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
   dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },
   updateAiKnowledge: { reason: "Changes what every AI-written message may say; needs a write scope and a review flow first.", later: true },

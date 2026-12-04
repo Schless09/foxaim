@@ -1,5 +1,6 @@
 /** Sequence validation (pure, shared by the builder UI and server actions). */
 import { validateSpintax } from "@/lib/spintax";
+import { handoffIssues } from "@/lib/handoffs/shared";
 import type { StepAction } from "@/lib/db/types";
 import { isTrackActive } from "./intents";
 import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
@@ -17,6 +18,7 @@ export const STEP_LABEL: Record<StepAction, string> = {
   profile_visit: "Profile visit",
   inmail: "InMail",
   email: "Email",
+  handoff: "Hand off to Aimfox",
 };
 
 export const EMAIL_SUBJECT_MAX = 200;
@@ -41,6 +43,12 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
       if (opts.aiDrafting === false) issues.push({ step: n, level: "warning", message: "AI drafting isn't configured on this deployment (OPENAI_API_KEY): prospects will pause at this step." });
       if (s.action === "email" && opts.hasEmailAccount === false) issues.push({ step: n, level: "error", message: "Choose an email account to send from (Senders step)." });
       if (s.action === "inmail" && !opts.anySenderCanInmail) issues.push({ step: n, level: "warning", message: "None of the selected senders reported InMail credits; this step will be skipped for prospects if InMail is unavailable." });
+      if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
+      return;
+    }
+    if (s.action === "handoff") {
+      for (const m of handoffIssues(s)) issues.push({ step: n, level: "error", message: m });
+      if (track === "main") issues.push({ step: n, level: "warning", message: "Hand-offs usually go in “When they accept”, so only people who accepted and stayed quiet are handed off." });
       if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
       return;
     }

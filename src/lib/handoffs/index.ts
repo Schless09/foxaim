@@ -1,0 +1,146 @@
+import "server-only";
+/**
+ * Hand-offs: queueing (engine) and sending (after a person approves).
+ * See ./shared for what a hand-off is.
+ */
+import { createAdminClient } from "@/lib/supabase/admin";
+import { logger } from "@/lib/logger";
+import { appUrl, env } from "@/lib/env";
+import { notifyWorkspace, recordActivity } from "@/lib/audit";
+import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
+import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
+import { AIMFOX_API, AIMFOX_KEY_ENV_RE, aimfoxTargetsBody, handoffConfig, handoffSlackMessage, readAimfoxResponse } from "./shared";
+
+export type HandoffRow = {
+  id: string;
+  workspace_id: string;
+  campaign_id: string;
+  campaign_prospect_id: string;
+  prospect_id: string;
+  account_id: string | null;
+  target_campaign_id: string;
+  key_env: string;
+  profile_url: string;
+  status: string;
+  created_at: string;
+};
+
+const fullName = (p: Pick<Prospect, "first_name" | "last_name">) => [p.first_name, p.last_name].filter(Boolean).join(" ") || "A lead";
+
+/**
+ * A prospect reached a hand-off step: queue the lead for approval, tell people
+ * (in the app and on Slack) and move the prospect past the step. Never contacts
+ * anyone and never calls Aimfox. Safe to call twice (unique per prospect and step).
+ */
+export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: CampaignStep, cp: CampaignProspect): Promise<"queued" | "skipped" | "exists"> {
+  const admin = createAdminClient();
+  const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
+  const p = prospect as Prospect | null;
+  const { targetCampaignId, keyEnv } = handoffConfig(step);
+
+  let outcome: "queued" | "skipped" | "exists" = "skipped";
+  if (!p || p.deleted_at || p.do_not_contact) {
+    outcome = "skipped";
+  } else if (cp.replied_at) {
+    // They answered (the reply trigger was set to keep going): this is a live conversation, not a hand-off.
+    outcome = "skipped";
+  } else {
+    const { data: inserted, error } = await admin
+      .from("handoffs")
+      .insert({
+        workspace_id: c.workspace_id,
+        campaign_id: c.id,
+        campaign_prospect_id: cp.id,
+        step_id: step.id,
+        prospect_id: p.id,
+        account_id: cp.assigned_account_id,
+        target_campaign_id: targetCampaignId,
+        key_env: AIMFOX_KEY_ENV_RE.test(keyEnv) ? keyEnv : "AIMFOX_API_KEY",
+        profile_url: p.linkedin_url,
+      })
+      .select("id")
+      .maybeSingle();
+    if (error && error.code !== "23505") throw new Error(`handoff insert failed: ${error.message}`);
+    outcome = inserted ? "queued" : "exists";
+  }
+
+  // Move past the step: the next step on this track, or done.
+  const track = trackOf(cp);
+  const list = stepsForTrack(steps, track);
+  const next = list[cp.current_step + 1];
+  const now = new Date();
+  await admin
+    .from("campaign_prospects")
+    .update(
+      next
+        ? { current_step: cp.current_step + 1, status: "in_progress", next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() }
+        : { current_step: cp.current_step + 1, status: "completed", completed_at: now.toISOString(), next_action_at: null },
+    )
+    .eq("id", cp.id);
+
+  if (outcome === "queued" && p) await announce(c, cp, p).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
+  logger.info("handoff.queued", { campaign: c.id, cp: cp.id, outcome });
+  return outcome;
+}
+
+async function announce(c: Campaign, cp: CampaignProspect, p: Prospect) {
+  const admin = createAdminClient();
+  const name = fullName(p);
+  const [{ data: sender }, { data: conv }] = await Promise.all([
+    cp.assigned_account_id ? admin.from("linkedin_accounts").select("display_name").eq("id", cp.assigned_account_id).maybeSingle() : Promise.resolve({ data: null }),
+    cp.assigned_account_id
+      ? admin.from("conversations").select("id").eq("account_id", cp.assigned_account_id).eq("prospect_id", p.id).limit(1).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  const senderName = (sender as { display_name: string | null } | null)?.display_name ?? null;
+  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off to Aimfox`, body: `Accepted in ${c.name} and hasn't replied.`, link: "/handoffs" }, "member");
+  await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
+
+  const webhook = env().SLACK_UNIBOX_WEBHOOK_URL;
+  if (!webhook) return;
+  const acceptedAt = cp.connected_at ?? cp.track_started_at;
+  const msg = handoffSlackMessage({
+    prospectName: name,
+    headline: p.headline,
+    profileUrl: p.linkedin_url,
+    senderName,
+    campaignName: c.name,
+    waitedMinutes: acceptedAt ? Math.max(1, Math.round((Date.now() - Date.parse(acceptedAt)) / 60_000)) : 30,
+    reviewUrl: appUrl("/handoffs"),
+    conversationUrl: conv ? appUrl(`/unibox?c=${(conv as { id: string }).id}`) : null,
+  });
+  const res = await fetch(webhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(msg), signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) logger.warn("handoff.slack_failed", { status: res.status });
+}
+
+/** Adds an approved lead to the Aimfox campaign. Updates the hand-off's status. */
+export async function sendHandoff(h: HandoffRow, userId: string): Promise<{ ok: true; note: string } | { ok: false; error: string }> {
+  const admin = createAdminClient();
+  const key = AIMFOX_KEY_ENV_RE.test(h.key_env) ? process.env[h.key_env] : undefined;
+  const decided = { decided_by: userId, decided_at: new Date().toISOString() };
+  if (!key) {
+    // Not a failure of the lead: leave it pending so it can be approved once the key is set.
+    return { ok: false, error: `${h.key_env} is not set on this deployment` };
+  }
+  let outcome;
+  let json: unknown = null;
+  try {
+    const res = await fetch(`${AIMFOX_API}/campaigns/${encodeURIComponent(h.target_campaign_id)}/targets`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify(aimfoxTargetsBody(h.profile_url)),
+      signal: AbortSignal.timeout(20_000),
+    });
+    json = await res.json().catch(() => null);
+    outcome = readAimfoxResponse(res.status, json);
+    if (!outcome.ok && (res.status === 429 || res.status >= 500)) return outcome; // transient: stays pending
+  } catch (e) {
+    return { ok: false, error: `Could not reach Aimfox: ${(e as Error).message}` };
+  }
+  await admin
+    .from("handoffs")
+    .update(outcome.ok ? { status: "sent", error: null, response: json, ...decided } : { status: "failed", error: outcome.error, response: json, ...decided })
+    .eq("id", h.id)
+    .eq("status", "pending");
+  return outcome;
+}

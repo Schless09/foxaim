@@ -1,5 +1,5 @@
 "use client";
-import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Mail, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Forward, Mail, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,14 +12,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { waitsForConnection, type StepTrack } from "@/lib/campaigns/triggers";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
+import { DEFAULT_AIMFOX_KEY_ENV } from "@/lib/handoffs/shared";
 
-const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign };
+const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward };
 const HELP: Record<StepAction, string> = {
   connection_request: "Sends an invitation. The note is optional (max 300 characters; 200 on free LinkedIn accounts).",
   message: "Sent once the prospect is a 1st-degree connection. The delay counts from when they accept.",
   profile_visit: "Views the prospect's profile so they get a visit notification.",
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
   email: "Sent from your connected mailbox. Prospects without an email address skip this step.",
+  handoff: "Contacts no one. Queues the lead on the Hand-offs page (and Slack, if set up) for you to approve; approved leads are added to an Aimfox campaign. Put it in “When they accept” with a short wait: anyone who replies first stops the steps and is never handed off.",
 };
 
 /** What the first step's wait counts from, on each trigger's steps. */
@@ -66,8 +68,8 @@ export function SequenceBuilder({
   const canInvite = isMain || track === "linkedin_reply" || track === "email_reply";
   // An email right after the invitation defaults to "as soon as they accept".
   const defaultDelay = (action: StepAction) =>
-    !steps.length ? FIRST_DELAY[track] : action === "email" && steps[steps.length - 1].action === "connection_request" && !acceptBranch ? 0 : 60 * 24 * 2;
-  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: null, template_id: null, track }]);
+    action === "handoff" ? 30 : !steps.length ? FIRST_DELAY[track] : action === "email" && steps[steps.length - 1].action === "connection_request" && !acceptBranch ? 0 : 60 * 24 * 2;
+  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: action === "handoff" ? DEFAULT_AIMFOX_KEY_ENV : null, template_id: null, track }]);
   const waitsHere = (a: StepAction) => isMain && hasInvite && waitsForConnection(a, "main", { on_accept: acceptBranch ? "branch" : "continue" });
 
   return (
@@ -79,6 +81,7 @@ export function SequenceBuilder({
         const stepIssues = issues.filter((x) => x.step === i + 1);
         const days = Math.floor(s.delay_minutes / 1440);
         const hours = Math.floor((s.delay_minutes % 1440) / 60);
+        const minutes = s.delay_minutes % 60;
         return (
           <div key={s.id ?? `new-${i}`} className="relative pl-10">
             <div className="absolute top-0 bottom-0 left-[15px] w-px bg-border" />
@@ -86,8 +89,11 @@ export function SequenceBuilder({
               <div className="relative flex flex-wrap items-center gap-2 py-3 text-xs text-muted-foreground">
                 <Clock className="absolute -left-[33px] size-4 rounded-full bg-background p-0.5" />
                 Wait
-                <Input type="number" min={0} max={365} value={days} onChange={(e) => update(i, { delay_minutes: Math.max(0, Number(e.target.value)) * 1440 + hours * 60 })} className="h-7 w-16" aria-label="Days" /> days
-                <Input type="number" min={0} max={23} value={hours} onChange={(e) => update(i, { delay_minutes: days * 1440 + Math.min(23, Math.max(0, Number(e.target.value))) * 60 })} className="h-7 w-16" aria-label="Hours" /> hours
+                <Input type="number" min={0} max={365} value={days} onChange={(e) => update(i, { delay_minutes: Math.max(0, Number(e.target.value)) * 1440 + hours * 60 + minutes })} className="h-7 w-16" aria-label="Days" /> days
+                <Input type="number" min={0} max={23} value={hours} onChange={(e) => update(i, { delay_minutes: days * 1440 + Math.min(23, Math.max(0, Number(e.target.value))) * 60 + minutes })} className="h-7 w-16" aria-label="Hours" /> hours
+                {(s.action === "handoff" || minutes > 0) && (
+                  <><Input type="number" min={0} max={59} value={minutes} onChange={(e) => update(i, { delay_minutes: days * 1440 + hours * 60 + Math.min(59, Math.max(0, Number(e.target.value))) })} className="h-7 w-16" aria-label="Minutes" /> minutes</>
+                )}
                 {!isMain && i === 0 && <span>{START_LABEL[track as Exclude<StepTrack, "main">]}{s.delay_minutes === 0 ? " (right away)" : ""}</span>}
                 {waitsHere(s.action) && <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span>}
               </div>
@@ -99,7 +105,7 @@ export function SequenceBuilder({
                 <span className="text-sm font-medium">{STEP_LABEL[s.action]}</span>
                 {s.ai_mode && <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand"><Sparkles className="size-3" /> AI</span>}
                 <div className="ml-auto flex items-center gap-0.5">
-                  {s.action !== "profile_visit" && !s.ai_mode && templates.length > 0 && (
+                  {s.action !== "profile_visit" && s.action !== "handoff" && !s.ai_mode && templates.length > 0 && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild><Button variant="ghost" size="xs"><FileText /> Insert template</Button></DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
@@ -159,7 +165,17 @@ export function SequenceBuilder({
                     <Input value={s.subject ?? ""} maxLength={s.action === "email" ? EMAIL_SUBJECT_MAX : undefined} onChange={(e) => update(i, { subject: e.target.value })} placeholder={s.action === "email" ? "Great to connect, {{first_name}}" : undefined} />
                   </Field>
                 )}
-                {s.action !== "profile_visit" && !s.ai_mode && (
+                {s.action === "handoff" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Aimfox campaign ID" hint="From the campaign's URL in Aimfox.">
+                      <Input value={s.body} onChange={(e) => update(i, { body: e.target.value.trim(), template_id: null })} placeholder="5c9098ed-d7df-402f-85e0-f7a635c35c86" />
+                    </Field>
+                    <Field label="API key variable" hint="Name of the server environment variable holding the Aimfox API key (never the key itself).">
+                      <Input value={s.subject ?? ""} onChange={(e) => update(i, { subject: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "") })} placeholder={DEFAULT_AIMFOX_KEY_ENV} />
+                    </Field>
+                  </div>
+                )}
+                {s.action !== "profile_visit" && s.action !== "handoff" && !s.ai_mode && (
                   <SpintaxEditor
                     value={s.body}
                     onChange={(body) => update(i, { body, template_id: null })}
