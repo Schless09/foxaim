@@ -17,11 +17,14 @@ import { CampaignProspects } from "./prospects";
 import { FirstDegreeBanner } from "./first-degree-banner";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { describeTeammates, findTeamConnections, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
+import { countVerdicts, findPriorOutreach } from "@/lib/campaigns/prior-outreach";
+import { prospectDisplayName } from "@/lib/prospects/display-name";
+import { FirstDegreeReview, type FirstDegreeRow } from "./first-degree-review";
 
 export default async function CampaignPage({ params, searchParams }: PageProps<"/campaigns/[id]">) {
   const { id } = await params;
   const sp = await searchParams;
-  const tab = sp.tab === "prospects" ? "prospects" : "overview";
+  const tab = sp.tab === "prospects" ? "prospects" : sp.tab === "first-degree" ? "first-degree" : "overview";
   const { supabase, workspace } = await requirePageContext();
   const { data: c } = await supabase.from("campaigns").select("*").eq("id", id).eq("workspace_id", workspace.id).is("deleted_at", null).maybeSingle();
   if (!c) notFound();
@@ -30,13 +33,13 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }] = await Promise.all([
     supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position"),
     supabase.from("campaign_senders").select("account_id, is_paused, linkedin_accounts(*)").eq("campaign_id", id),
-    supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, track, reply_intent, last_error, replied_at, connected_at, prospects(id, first_name, last_name, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
+    supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, track, reply_intent, last_error, replied_at, connected_at, prospects(id, first_name, last_name, public_identifier, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
     supabase.from("sending_logs").select("id, account_id, action, outcome, message, created_at, detail, prospects(first_name, last_name)").eq("campaign_id", id).order("created_at", { ascending: false }).limit(40),
   ]);
 
   const rows = (cps ?? []) as unknown as {
     id: string; status: string; connection_status: string; assigned_account_id: string | null; current_step: number; track: string; reply_intent: string | null; replied_at: string | null; last_error: string | null;
-    prospects: { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; avatar_url: string | null; linkedin_url_normalized: string };
+    prospects: { id: string; first_name: string | null; last_name: string | null; public_identifier: string | null; company: string | null; job_title: string | null; avatar_url: string | null; linkedin_url_normalized: string };
   }[];
   const allSteps = (steps ?? []) as CampaignStep[];
   const triggers = triggersOf(campaign);
@@ -71,31 +74,70 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   const canManage = hasRole(workspace.role, "manager");
 
   // Never-contacted prospects a teammate is already connected to (only matters
-  // when this campaign would send them a connection request).
-  let firstDegree: { count: number; teammates: string; stillSyncing: string[] } | null = null;
+  // when this campaign would send them a connection request), with whatever
+  // outreach the team has already sent them, here or in other campaigns.
+  let firstDegree: { count: number; teammates: string; stillSyncing: string[]; contactedThisRole: number; movableIds: string[] } | null = null;
+  let review: FirstDegreeRow[] = [];
+  const teamNames: Record<string, string> = {};
   const sendsInvites = ((steps ?? []) as CampaignStep[]).some((s) => s.action === "connection_request");
   if (sendsInvites && !["completed", "archived"].includes(campaign.status)) {
     const { data: fresh } = await supabase
       .from("campaign_prospects")
-      .select("prospect_id, prospects(provider_id, public_identifier)")
+      .select("id, prospect_id, prospects(provider_id, public_identifier)")
       .eq("campaign_id", id)
       .eq("current_step", 0)
       .is("invited_at", null)
       .in("status", ["unassigned", "pending"])
       .limit(2000);
     if (fresh?.length) {
+      const refs = fresh.map((r) => ({ cpId: r.id as string, prospectId: r.prospect_id as string, p: r.prospects as unknown as { provider_id: string | null; public_identifier: string | null } | null }));
       const tc = await findTeamConnections(
         createAdminClient(),
         workspace.id,
-        fresh.map((r) => {
-          const p = r.prospects as unknown as { provider_id: string | null; public_identifier: string | null } | null;
-          return { key: r.prospect_id as string, providerId: p?.provider_id, publicIdentifier: p?.public_identifier };
-        }),
+        refs.map((r) => ({ key: r.prospectId, providerId: r.p?.provider_id, publicIdentifier: r.p?.public_identifier })),
       );
-      const s = summarizeTeamConnections(tc);
-      if (s.count > 0) firstDegree = { count: s.count, teammates: describeTeammates(s), stillSyncing: s.still_syncing.map((a) => a.name) };
+      const s = summarizeTeamConnections(tc, senderViews.map((v) => v.account.id));
+      for (const a of tc.accounts.values()) teamNames[a.accountId] = a.name;
+      if (s.count > 0) {
+        const matched = refs.filter((r) => tc.matches.has(r.prospectId));
+        const outreach = await findPriorOutreach(supabase, {
+          workspaceId: workspace.id,
+          campaign: { id, name: campaign.name },
+          stepBodies: allSteps.filter((st) => ["connection_request", "message", "inmail", "email"].includes(st.action)).map((st) => st.body),
+          prospects: matched.map((r) => ({ id: r.prospectId, providerIds: [r.p?.provider_id, tc.people.get(r.prospectId)?.providerId] })),
+        });
+        const byProspect = new Map(rows.map((r) => [r.prospects.id, r.prospects]));
+        review = matched.map((r) => {
+          const p = byProspect.get(r.prospectId);
+          const person = tc.people.get(r.prospectId);
+          const teammates = tc.matches.get(r.prospectId)!
+            .map((aid) => ({ id: aid, usable: !!tc.accounts.get(aid)?.usable, primary: aid === tc.primaryAccountId }))
+            .sort((a, b) => Number(b.primary) - Number(a.primary) || Number(b.usable) - Number(a.usable));
+          return {
+            cpId: r.cpId,
+            prospectId: r.prospectId,
+            name: prospectDisplayName(p ?? { public_identifier: r.p?.public_identifier }, person?.name),
+            headline: [p?.job_title, p?.company].filter(Boolean).join(" · ") || person?.headline || null,
+            avatarUrl: p?.avatar_url || person?.avatarUrl || null,
+            linkedinUrl: p?.linkedin_url_normalized ?? (r.p?.public_identifier ? `https://www.linkedin.com/in/${r.p.public_identifier}` : "#"),
+            providerId: person?.providerId ?? r.p?.provider_id ?? null,
+            teammates,
+            outreach: outreach.get(r.prospectId)!,
+          };
+        });
+        const v = countVerdicts(review.map((x) => x.outreach));
+        firstDegree = {
+          count: s.count,
+          teammates: describeTeammates(s),
+          stillSyncing: s.still_syncing.map((a) => a.name),
+          contactedThisRole: v.this_role,
+          movableIds: review.filter((x) => x.outreach.verdict !== "this_role").map((x) => x.prospectId),
+        };
+      }
     }
   }
+  const tabs = firstDegree ? (["overview", "prospects", "first-degree"] as const) : (["overview", "prospects"] as const);
+  const TAB_LABEL = { overview: "Overview", prospects: "Prospects", "first-degree": `1st connections${firstDegree ? ` · ${firstDegree.count}` : ""}` } as const;
 
   return (
     <PageBody className="max-w-7xl">
@@ -114,7 +156,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
         )}
       </div>
 
-      {firstDegree && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
+      {firstDegree && tab !== "first-degree" && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
         {[["Prospects", total.toLocaleString(), ""], ["Invited", invited.toLocaleString(), pct(invited, total)], ["Connected", connected.toLocaleString(), pct(connected, invited)], ["Replied", replied.toLocaleString(), pct(replied, total)], ["Awaiting acceptance", count((r) => r.status === "waiting_connection").toLocaleString(), ""]].map(([l, v, sub]) => (
@@ -132,8 +174,8 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
       )}
 
       <div className="mb-4 flex gap-1 border-b">
-        {(["overview", "prospects"] as const).map((t) => (
-          <Link key={t} href={`/campaigns/${id}${t === "overview" ? "" : "?tab=prospects"}`} className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium capitalize ${tab === t ? "border-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{t}</Link>
+        {tabs.map((t) => (
+          <Link key={t} href={`/campaigns/${id}${t === "overview" ? "" : `?tab=${t}`}`} className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === t ? "border-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{TAB_LABEL[t]}</Link>
         ))}
       </div>
 
@@ -182,6 +224,15 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
             ))}
           </div>
         </div>
+      ) : tab === "first-degree" ? (
+        <FirstDegreeReview
+          campaignId={id}
+          rows={review}
+          accounts={teamNames}
+          canManage={canManage}
+          canMessage={hasRole(workspace.role, "member")}
+          stillSyncing={firstDegree?.stillSyncing ?? []}
+        />
       ) : (
         <CampaignProspects
           campaignId={id}

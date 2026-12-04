@@ -9,9 +9,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ProspectStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import type { CpStatus } from "@/lib/db/types";
+import { prospectDisplayName } from "@/lib/prospects/display-name";
 import { assignProspects, removeCampaignProspects } from "../actions";
 
-type Row = { id: string; status: string; connection: string; assigned: string | null; step: number; error: string | null; prospect: { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; avatar_url: string | null } };
+type Row = { id: string; status: string; connection: string; assigned: string | null; step: number; error: string | null; prospect: { first_name: string | null; last_name: string | null; public_identifier: string | null; company: string | null; job_title: string | null; avatar_url: string | null } };
 
 export function CampaignProspects({ campaignId, rows, senders, canManage }: { campaignId: string; rows: Row[]; senders: { id: string; name: string }[]; canManage: boolean }) {
   const router = useRouter();
@@ -76,7 +77,7 @@ export function CampaignProspects({ campaignId, rows, senders, canManage }: { ca
           </TableHeader>
           <TableBody>
             {shown.map((r) => {
-              const name = [r.prospect.first_name, r.prospect.last_name].filter(Boolean).join(" ") || "Unknown";
+              const name = prospectDisplayName(r.prospect);
               return (
                 <TableRow key={r.id}>
                   {canManage && <TableCell><Checkbox checked={selected.has(r.id)} onCheckedChange={() => setSelected((s) => { const n = new Set(s); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })} /></TableCell>}

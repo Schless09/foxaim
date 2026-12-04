@@ -38,7 +38,14 @@ export type TeamConnections = {
   primaryAccountId: string | null;
   /** lead key -> ids of team accounts connected to that lead */
   matches: Map<string, string[]>;
+  /**
+   * lead key -> the person as a teammate's imported connection list has them
+   * (LinkedIn id, name, headline, picture). Fills in leads imported as bare URLs.
+   */
+  people: Map<string, ConnectedPerson>;
 };
+
+export type ConnectedPerson = { providerId: string; name: string | null; headline: string | null; avatarUrl: string | null };
 
 function chunks<T>(items: T[], size = IN_CHUNK): T[][] {
   const out: T[][] = [];
@@ -70,7 +77,8 @@ export async function findTeamConnections(relationsDb: SupabaseClient, workspace
   const primary = (ws?.primary_sender_account_id as string | null | undefined) ?? null;
   const primaryAccountId = primary && accounts.has(primary) ? primary : null;
   const matches = new Map<string, string[]>();
-  if (leads.length === 0 || accounts.size === 0) return { accounts, primaryAccountId, matches };
+  const people = new Map<string, ConnectedPerson>();
+  if (leads.length === 0 || accounts.size === 0) return { accounts, primaryAccountId, matches, people };
 
   // Index the leads by every identifier we can match on. Sales Navigator ids
   // are LinkedIn member ids, so public identifiers are also tried as provider ids.
@@ -88,26 +96,36 @@ export async function findTeamConnections(relationsDb: SupabaseClient, workspace
     add(byPublic, lower(l.publicIdentifier), l.key);
   }
 
-  const hit = (keys: Set<string> | undefined, accountId: string) => {
-    if (!keys || !accounts.has(accountId)) return;
+  type Rel = {
+    account_id: string; provider_id: string; public_identifier: string | null;
+    first_name: string | null; last_name: string | null; display_name: string | null; headline: string | null; avatar_url: string | null;
+  };
+  const hit = (keys: Set<string> | undefined, r: Rel) => {
+    if (!keys || !accounts.has(r.account_id)) return;
     for (const k of keys) {
       const list = matches.get(k) ?? [];
-      if (!list.includes(accountId)) list.push(accountId);
+      if (!list.includes(r.account_id)) list.push(r.account_id);
       matches.set(k, list);
+      const name = r.display_name?.trim() || [r.first_name, r.last_name].filter((x) => x?.trim()).join(" ").trim() || null;
+      const prev = people.get(k);
+      // Prefer a real LinkedIn id and the most complete details any teammate has.
+      if (!prev || (!prev.name && name) || (prev.providerId.startsWith("pub:") && !r.provider_id.startsWith("pub:"))) {
+        people.set(k, { providerId: r.provider_id, name: name ?? prev?.name ?? null, headline: r.headline ?? prev?.headline ?? null, avatarUrl: r.avatar_url ?? prev?.avatarUrl ?? null });
+      }
     }
   };
-  type Rel = { account_id: string; provider_id: string; public_identifier: string | null };
+  const REL_COLS = "account_id, provider_id, public_identifier, first_name, last_name, display_name, headline, avatar_url";
   for (const part of chunks([...byProvider.keys()])) {
-    const { data, error: e } = await relationsDb.from("linkedin_relations").select("account_id, provider_id, public_identifier").eq("workspace_id", workspaceId).in("provider_id", part);
+    const { data, error: e } = await relationsDb.from("linkedin_relations").select(REL_COLS).eq("workspace_id", workspaceId).in("provider_id", part);
     if (e) throw new Error(e.message);
-    for (const r of (data ?? []) as Rel[]) hit(byProvider.get(r.provider_id), r.account_id);
+    for (const r of (data ?? []) as Rel[]) hit(byProvider.get(r.provider_id), r);
   }
   for (const part of chunks([...byPublic.keys()])) {
-    const { data, error: e } = await relationsDb.from("linkedin_relations").select("account_id, provider_id, public_identifier").eq("workspace_id", workspaceId).in("public_identifier", part);
+    const { data, error: e } = await relationsDb.from("linkedin_relations").select(REL_COLS).eq("workspace_id", workspaceId).in("public_identifier", part);
     if (e) throw new Error(e.message);
-    for (const r of (data ?? []) as Rel[]) hit(byPublic.get(lower(r.public_identifier) ?? ""), r.account_id);
+    for (const r of (data ?? []) as Rel[]) hit(byPublic.get(lower(r.public_identifier) ?? ""), r);
   }
-  return { accounts, primaryAccountId, matches };
+  return { accounts, primaryAccountId, matches, people };
 }
 
 /** Lead refs for existing prospects, by id. Unknown / other-workspace ids are dropped. */
