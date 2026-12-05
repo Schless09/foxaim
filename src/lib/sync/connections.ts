@@ -491,12 +491,14 @@ export async function backfillRelations(account: LinkedInAccount, opts: { maxPag
 
 /**
  * Fallback path: for invitations pending > 12h, check the profile's
- * network_distance directly. Capped per run because profile reads are limited.
+ * network_distance directly. Capped per run because profile reads are limited,
+ * and every read counts toward the account's daily action limit: when the
+ * account has used its day, nothing is read.
  */
 export async function checkPendingInvitations(account: LinkedInAccount, limit = 8) {
   const admin = createAdminClient();
   const cutoff = new Date(Date.now() - 12 * 3600_000).toISOString();
-  const { data: cps } = await admin
+  const { data: pending } = await admin
     .from("campaign_prospects")
     .select("id, prospect_id, prospects(provider_id, public_identifier, first_name, last_name, avatar_url, linkedin_url)")
     .eq("assigned_account_id", account.id)
@@ -504,11 +506,20 @@ export async function checkPendingInvitations(account: LinkedInAccount, limit = 
     .lt("invited_at", cutoff)
     .order("invited_at", { ascending: true })
     .limit(limit);
+  type PendingProspect = { provider_id: string | null; public_identifier: string | null; first_name: string | null; last_name: string | null; avatar_url: string | null; linkedin_url: string };
+  const readable = (pending ?? []).filter((cp) => {
+    const p = cp.prospects as unknown as PendingProspect | null;
+    return Boolean(p?.provider_id ?? p?.public_identifier);
+  });
   let found = 0;
-  for (const cp of cps ?? []) {
-    const p = cp.prospects as unknown as { provider_id: string | null; public_identifier: string | null; first_name: string | null; last_name: string | null; avatar_url: string | null; linkedin_url: string } | null;
-    const ident = p?.provider_id ?? p?.public_identifier;
-    if (!p || !ident) continue;
+  if (readable.length === 0) return { found, reads: 0 };
+  const { data: granted, error: budgetError } = await admin.rpc("engine_consume_profile_reads", { p_account_id: account.id, p_wanted: readable.length });
+  if (budgetError) throw new Error(`profile read budget failed: ${budgetError.message}`);
+  const reads = Math.max(0, Number(granted ?? 0));
+  const cps = readable.slice(0, reads);
+  for (const cp of cps) {
+    const p = cp.prospects as unknown as PendingProspect;
+    const ident = (p.provider_id ?? p.public_identifier)!;
     try {
       const profile = await getUnipile().getUserProfile(account.unipile_account_id, ident);
       const distance = profile.specifics?.network_distance;
@@ -527,5 +538,5 @@ export async function checkPendingInvitations(account: LinkedInAccount, limit = 
       break; // stop early on errors (likely rate limits)
     }
   }
-  return { found };
+  return { found, reads: cps.length };
 }
