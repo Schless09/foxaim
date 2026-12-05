@@ -73,6 +73,8 @@ export type DailyUsage = {
   messages: number;
   inmails: number;
   profile_visits: number;
+  /** Background profile reads (acceptance checks). Included in total_actions. */
+  profile_reads: number;
   total_actions: number;
 };
 

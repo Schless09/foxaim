@@ -1,7 +1,8 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
-import type { EmailAccount, LinkedInAccount } from "@/lib/db/types";
+import type { AccountSettings, EmailAccount, LinkedInAccount } from "@/lib/db/types";
+import { isWithinWindow } from "@/lib/engine/window";
 import { refreshEmailAccountStatus } from "./email-accounts";
 import { refreshAccountStatus } from "./accounts";
 import { checkPendingInvitations, reconcileRelations } from "./connections";
@@ -9,12 +10,14 @@ import { checkPendingInvitations, reconcileRelations } from "./connections";
 /**
  * Low-frequency reconciliation (cron, hourly). Unipile v2 does not cache
  * LinkedIn data, so every read hits LinkedIn through Unipile's rate limiter:
- * relation checks are spaced out to every ~3-5h per account, with jitter.
+ * relation checks are spaced out to every ~3-5h per account, with jitter, run
+ * only inside the account's sending hours, and the profile reads they make
+ * count toward its daily action limit.
  */
 export async function runPeriodicSync() {
   const admin = createAdminClient();
   const { data: accounts } = await admin.from("linkedin_accounts").select("*").is("deleted_at", null).neq("status", "removed");
-  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0 };
+  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0, profileReads: 0 };
   for (const a of (accounts ?? []) as LinkedInAccount[]) {
     summary.accounts++;
     await refreshAccountStatus(a);
@@ -23,6 +26,10 @@ export async function runPeriodicSync() {
     if (acc.status !== "running" || acc.is_locked) continue;
     const { data: ws } = await admin.from("workspace_settings").select("test_mode").eq("workspace_id", acc.workspace_id).single();
     if (ws?.test_mode) continue; // test mode never reads from LinkedIn
+    // LinkedIn reads keep the account's sending hours: no lookups at night or
+    // on days off, so background traffic looks like the person at work.
+    const { data: settings } = await admin.from("account_settings").select("timezone, working_days, window_start, window_end").eq("account_id", acc.id).maybeSingle();
+    if (!settings || !isWithinWindow(new Date(), settings as Pick<AccountSettings, "timezone" | "working_days" | "window_start" | "window_end">)) continue;
     const last = acc.last_relations_sync_at ? Date.parse(acc.last_relations_sync_at) : 0;
     const spacing = (3 + Math.random() * 2) * 3600_000;
     if (Date.now() - last >= spacing) {
@@ -31,6 +38,7 @@ export async function runPeriodicSync() {
         summary.newConnections += r.newCount;
         const p = await checkPendingInvitations(acc);
         summary.profileChecks += p.found;
+        summary.profileReads += p.reads;
       } catch (e) {
         logger.warn("sync.account_failed", { account: acc.id, error: (e as Error).message });
         continue;
