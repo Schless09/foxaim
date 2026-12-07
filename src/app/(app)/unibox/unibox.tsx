@@ -59,8 +59,6 @@ export function Unibox(p: Props) {
   const activeId = clicked && clicked.from === p.selectedId ? clicked.id : p.selectedId;
   const accountById = useMemo(() => new Map(p.accounts.map((a) => [a.id, a])), [p.accounts]);
   const hasDraft = useMemo(() => new Set(p.draftConversationIds), [p.draftConversationIds]);
-  // The sender line only helps when more than one account's conversations can show up.
-  const showSender = p.accounts.length > 1 && !p.filters.account;
 
   const nav = (patch: Record<string, string | null>) => {
     const sp = new URLSearchParams(params.toString());
@@ -195,17 +193,14 @@ export function Unibox(p: Props) {
                         ? "Accepted your invitation"
                         : <>{c.last_message_direction === "outbound" && "You: "}{c.last_message_preview ?? ""}</>}
                     </p>
-                    {(showSender || p.filters.ws === "all" || status) && (
-                      <div className="mt-1 flex min-w-0 items-center gap-1.5">
-                        {(showSender || p.filters.ws === "all") && (
-                          <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
-                            <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
-                            <span className="truncate">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
-                          </span>
-                        )}
-                        {status && <span className="ml-auto shrink-0">{status}</span>}
-                      </div>
-                    )}
+                    {/* Sender: who the prospect is talking to (often a junior recruiter's account). */}
+                    <div className="mt-1 flex min-w-0 items-center gap-1.5">
+                      <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+                        <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
+                        <span className="truncate">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
+                      </span>
+                      {status && <span className="ml-auto shrink-0">{status}</span>}
+                    </div>
                   </div>
                 </button>
               );
