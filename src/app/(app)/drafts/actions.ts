@@ -8,7 +8,7 @@ import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { executeJob, advanceCampaignProspect } from "@/lib/engine/executor";
 import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
-import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, supersede } from "@/lib/campaigns/drafts";
+import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
 import type { SendingJob } from "@/lib/db/types";
 
 /** Loads a draft and checks the caller's role in ITS workspace (members can review drafts, like Unibox replies). */
@@ -85,10 +85,12 @@ export const regenerateDraft = action(z.object({ draftId: z.string().uuid(), gui
 /** "Draft with AI" in the Unibox: a suggested answer to the conversation, on demand. */
 export const draftReplyNow = action(z.object({ conversationId: z.string().uuid(), guidance: z.string().trim().max(500).nullable().optional() }), async ({ conversationId, guidance }) => {
   const admin = createAdminClient();
-  const { data: conv } = await admin.from("conversations").select("id, workspace_id, prospect_id").eq("id", conversationId).maybeSingle();
+  const { data: conv } = await admin.from("conversations").select("id, workspace_id, prospect_id, campaign_id").eq("id", conversationId).maybeSingle();
   if (!conv) throw new UserFacingError("Conversation not found");
   const { user } = await requireWorkspace("member", conv.workspace_id as string);
   if (!conv.prospect_id) throw new UserFacingError("AI drafts need a prospect linked to this conversation");
+  const blocked = await replyContextMissing(conv.workspace_id as string, (conv.campaign_id as string | null) ?? null);
+  if (blocked) throw new UserFacingError(blocked);
   await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
   const { data: rc } = await admin.from("reply_classifications").select("id, intent, summary").eq("conversation_id", conv.id).order("created_at", { ascending: false }).limit(1);
   const id = await draftForReply({ workspaceId: conv.workspace_id as string, conversationId: conv.id as string, prospectId: conv.prospect_id as string, classificationId: (rc?.[0]?.id as string) ?? null, intent: (rc?.[0]?.intent as string) ?? null, summary: (rc?.[0]?.summary as string) ?? null, extra: guidance ?? null });

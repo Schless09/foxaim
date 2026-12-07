@@ -210,8 +210,8 @@ export function CampaignBuilder(p: Props) {
             <Field label="Who is this campaign for?"><AudiencePicker value={details.audience} onChange={(audience) => setDetails({ ...details, audience })} /></Field>
             <Field label="Description"><Textarea rows={2} value={details.description} onChange={(e) => setDetails({ ...details, description: e.target.value })} placeholder="Who you're targeting and why" /></Field>
             <Field
-              label="Campaign context for AI (optional)"
-              hint={`Used by AI-written messages in this campaign, on top of your workspace AI knowledge (Settings). Where they disagree, this wins. ${details.ai_brief.length.toLocaleString()} / 20,000`}
+              label="Campaign context for AI"
+              hint={`Needed for AI-suggested replies: without it, replies in this campaign get no AI draft. Used by every AI-written message here, on top of your workspace AI knowledge (Settings); where they disagree, this wins. ${details.ai_brief.length.toLocaleString()} / 20,000`}
             >
               <Textarea
                 rows={8}

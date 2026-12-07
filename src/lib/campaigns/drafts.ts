@@ -146,12 +146,36 @@ async function insertStepJob(c: Pick<Campaign, "id" | "workspace_id" | "email_ac
   return data.id as string;
 }
 
+/**
+ * Suggested replies need something to answer from. A chat in a campaign needs the campaign's
+ * AI context (the role, the pitch, the FAQs); a chat outside any campaign needs the workspace's
+ * AI knowledge. Without it the model can only produce filler, so no reply is drafted.
+ * Returns why drafting is blocked, or null when it may go ahead.
+ */
+export async function replyContextMissing(workspaceId: string, campaignId: string | null): Promise<string | null> {
+  const admin = createAdminClient();
+  if (campaignId) {
+    const { data: camp } = await admin.from("campaigns").select("name, ai_brief").eq("id", campaignId).maybeSingle();
+    if (camp && !(camp.ai_brief as string | null)?.trim())
+      return `AI replies are off for "${camp.name}" until it has AI context. Add it on the campaign (Edit, "Campaign context for AI").`;
+    if (camp) return null;
+  }
+  if (!(await knowledgeOf(workspaceId))?.trim())
+    return "AI replies need context to answer from. This chat isn't in a campaign, so add AI knowledge in Settings first.";
+  return null;
+}
+
 /** A suggested answer to a hot reply, for review in the Unibox / Drafts page. */
 export async function draftForReply(args: { workspaceId: string; conversationId: string; prospectId: string; classificationId: string | null; intent: string | null; summary: string | null; extra?: string | null }) {
   const admin = createAdminClient();
   const { data: conv } = await admin.from("conversations").select("id, account_id, campaign_id").eq("id", args.conversationId).single();
   const { data: p } = await admin.from("prospects").select("*").eq("id", args.prospectId).single();
   if (!conv || !p || (p as Prospect).do_not_contact) return null;
+  const blocked = await replyContextMissing(args.workspaceId, (conv.campaign_id as string | null) ?? null);
+  if (blocked) {
+    logger.info("drafts.reply_blocked_no_context", { conversationId: conv.id, campaignId: conv.campaign_id });
+    return null;
+  }
   const { data: camp } = conv.campaign_id ? await admin.from("campaigns").select("name, description, ai_brief").eq("id", conv.campaign_id).maybeSingle() : { data: null };
   const draft = await draftMessage({
     kind: "reply",
@@ -272,6 +296,8 @@ export async function regenerate(d: DraftRow, extra: string | null): Promise<voi
     const { data: conv } = await admin.from("conversations").select("account_id, campaign_id").eq("id", d.conversation_id).single();
     const { data: p } = await admin.from("prospects").select("*").eq("id", d.prospect_id).single();
     if (!conv || !p) throw new Error("The conversation no longer exists");
+    const blocked = await replyContextMissing(d.workspace_id, (conv.campaign_id as string | null) ?? null);
+    if (blocked) throw new Error(blocked);
     const { data: camp } = conv.campaign_id ? await admin.from("campaigns").select("name, description, ai_brief").eq("id", conv.campaign_id).maybeSingle() : { data: null };
     draft = await draftMessage({
       kind: "reply", channel: "linkedin", instructions: REPLY_DRAFT_GUIDANCE, extra,
