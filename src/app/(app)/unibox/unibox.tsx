@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type CSSProperties } from "react";
 import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
 import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PersonAvatar } from "@/components/person-avatar";
+import { ResizeHandle, useResizableWidth } from "@/components/resize-handle";
 import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
@@ -59,6 +60,8 @@ export function Unibox(p: Props) {
   const activeId = clicked && clicked.from === p.selectedId ? clicked.id : p.selectedId;
   const accountById = useMemo(() => new Map(p.accounts.map((a) => [a.id, a])), [p.accounts]);
   const hasDraft = useMemo(() => new Set(p.draftConversationIds), [p.draftConversationIds]);
+  const listResize = useResizableWidth("unibox_list", { initial: 320, min: 260, max: 560 });
+  const infoResize = useResizableWidth("unibox_info", { initial: 300, min: 240, max: 520 });
 
   const nav = (patch: Record<string, string | null>) => {
     const sp = new URLSearchParams(params.toString());
@@ -89,9 +92,13 @@ export function Unibox(p: Props) {
   }, [supabase, p.userId, p.workspaceId, p.workspaceNames, p.filters.ws, router]);
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 md:grid-cols-[320px_minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,1fr)_300px]">
+    <div
+      className="grid h-full min-h-0 grid-cols-1 md:grid-cols-[var(--list-w)_minmax(0,1fr)] xl:grid-cols-[var(--list-w)_minmax(0,1fr)_var(--info-w)]"
+      style={{ "--list-w": `${listResize.width}px`, "--info-w": `${infoResize.width}px` } as CSSProperties}
+    >
       {/* ---------------- left: conversation list */}
-      <aside className={cn("flex min-h-0 flex-col border-r", selected && "hidden md:flex")}>
+      <aside className={cn("relative flex min-h-0 flex-col border-r", selected && "hidden md:flex")}>
+        <ResizeHandle side="right" resize={listResize} label="Resize conversation list" className="hidden md:block" />
         <div className="space-y-2.5 border-b p-3">
           <div className="flex items-center justify-between">
             <h1 className="text-base font-semibold">Unibox</h1>
@@ -219,6 +226,7 @@ export function Unibox(p: Props) {
           canReply={p.canReplyIn[selected.workspace_id] ?? false}
           campaigns={p.campaigns}
           onBack={() => nav({ c: null })}
+          infoResize={infoResize}
         />
       ) : (
         <div className="hidden items-center justify-center text-sm text-muted-foreground md:flex xl:col-span-2">Select a conversation</div>
@@ -240,7 +248,7 @@ type ContactInfo = {
   tags: string[];
 };
 
-function Thread({ conversation: c, account, accounts, canReply, campaigns, onBack }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; canReply: boolean; campaigns: { id: string; name: string }[]; onBack: () => void }) {
+function Thread({ conversation: c, account, accounts, canReply, campaigns, onBack, infoResize }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; canReply: boolean; campaigns: { id: string; name: string }[]; onBack: () => void; infoResize: ReturnType<typeof useResizableWidth> }) {
   const supabase = useMemo(() => createClient(), []);
   const router = useRouter();
   const [items, setItems] = useState<TimelineItem[] | null>(null);
@@ -460,7 +468,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
         </footer>
       </section>
 
-      <ContactPanel conversation={c} account={account} accounts={accounts} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
+      <ContactPanel resize={infoResize} conversation={c} account={account} accounts={accounts} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
     </>
   );
 }
@@ -497,7 +505,7 @@ function ConnectionStatus({ conversation: c, info, accounts }: { conversation: C
   return <span className="text-muted-foreground">—</span>;
 }
 
-function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNoteAdded }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
+function ContactPanel({ resize, conversation: c, account, accounts, info, canEdit, onNoteAdded }: { resize: ReturnType<typeof useResizableWidth>; conversation: Conversation; account?: Account; accounts: Map<string, Account>; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
   const [note, setNote] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [tags, setTags] = useState<string[] | null>(null);
@@ -511,7 +519,9 @@ function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNot
   };
 
   return (
-    <aside className="hidden min-h-0 overflow-y-auto border-l xl:block">
+    <aside className="relative hidden min-h-0 border-l xl:block">
+      <ResizeHandle side="left" resize={resize} label="Resize contact panel" />
+      <div className="h-full overflow-y-auto">
       <div className="flex flex-col items-center border-b px-5 py-6 text-center">
         <PersonAvatar name={name} src={c.attendee_avatar_url} className="size-16" />
         <p className="mt-3 font-medium">{name}</p>
@@ -574,6 +584,7 @@ function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNot
             <p className="mt-1 text-[11px] text-muted-foreground">{formatDistanceToNowStrict(new Date(n.created_at), { addSuffix: true })}</p>
           </div>
         ))}
+      </div>
       </div>
     </aside>
   );

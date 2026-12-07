@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { ResizeHandle, useResizableWidth } from "@/components/resize-handle";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
@@ -46,6 +47,7 @@ type Props = {
 export function AppShell(p: Props) {
   const [collapsed, setCollapsed] = useState(p.defaultCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const sidebarResize = useResizableWidth("sidebar", { initial: 240, min: 200, max: 360 });
   const toggle = () => {
     const next = !collapsed;
     setCollapsed(next);
@@ -54,8 +56,12 @@ export function AppShell(p: Props) {
 
   return (
     <div className="flex h-svh overflow-hidden">
-      <aside className={cn("hidden shrink-0 flex-col border-r bg-sidebar transition-[width] duration-200 md:flex", collapsed ? "w-[60px]" : "w-60")}>
+      <aside
+        className={cn("relative hidden shrink-0 flex-col border-r bg-sidebar md:flex", !sidebarResize.dragging && "transition-[width] duration-200")}
+        style={{ width: collapsed ? 60 : sidebarResize.width }}
+      >
         <SidebarContent {...p} collapsed={collapsed} onToggle={toggle} />
+        {!collapsed && <ResizeHandle side="right" resize={sidebarResize} label="Resize sidebar" />}
       </aside>
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent side="left" className="w-64 bg-sidebar p-0">
