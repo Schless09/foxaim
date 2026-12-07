@@ -43,7 +43,7 @@ export default async function ProspectsPage({ searchParams }: PageProps<"/prospe
   }));
 
   return (
-    <PageBody className="max-w-7xl">
+    <PageBody className="max-w-none">
       <PageHeader
         title="Prospects"
         description={`${(count ?? 0).toLocaleString()} people in this workspace. Deduplicated by LinkedIn profile URL.`}
