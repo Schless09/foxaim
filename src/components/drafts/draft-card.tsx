@@ -2,7 +2,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
-import { AlertTriangle, Check, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ExternalLink, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,10 @@ export type DraftView = {
   campaign?: { id: string; name: string } | null;
   stepLabel?: string | null;
   conversationId?: string | null;
+  /** The sending LinkedIn account (often a teammate's). */
+  senderName?: string | null;
+  /** Latest messages of the conversation, oldest first. */
+  context?: { direction: "inbound" | "outbound"; body: string; sent_at: string }[];
 };
 
 const ACTION_LABEL: Record<string, string> = { message: "LinkedIn message", inmail: "InMail", email: "Email", manual_message: "LinkedIn reply" };
@@ -62,11 +66,13 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
         </span>
       </div>
       <div className="space-y-3 p-4">
+        {!compact && <Context draft={d} />}
         {d.review_reason && (
           <p className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{d.review_reason}</p>
         )}
         {d.error && <p className="text-xs text-destructive">{d.error}</p>}
         {hasSubject && <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" maxLength={200} aria-label="Subject" />}
+        {!compact && <p className="-mb-1.5 text-[11px] font-medium text-muted-foreground">{d.source === "reply" ? "Suggested reply" : "Drafted message"}{d.senderName ? ` from ${d.senderName}` : ""}</p>}
         <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={compact ? 4 : 6} aria-label="Message" />
         {showGuide && (
           <div className="flex gap-2">
@@ -92,6 +98,41 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
           <span className="ml-auto text-[11px] text-muted-foreground">{edited ? "Edited · " : ""}{d.model === "mock" ? "placeholder (dev mode)" : `written by ${d.model}`}</span>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The conversation so far, so the reviewer can judge the draft in context. */
+function Context({ draft: d }: { draft: DraftView }) {
+  const msgs = d.context ?? [];
+  const [all, setAll] = useState(false);
+  const shown = all ? msgs : msgs.slice(-4);
+  const first = d.prospectName.split(" ")[0];
+  return (
+    <div className="rounded-lg border bg-muted/30">
+      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+        <span>Conversation{d.senderName ? <> with <span className="font-medium text-foreground">{d.senderName}</span></> : null}</span>
+        {msgs.length > shown.length && (
+          <button className="text-brand hover:underline" onClick={() => setAll(true)}>Show {msgs.length - shown.length} earlier</button>
+        )}
+        {d.conversationId && (
+          <Link href={`/unibox?c=${d.conversationId}`} className="ml-auto inline-flex items-center gap-1 text-brand hover:underline">Open in Unibox <ExternalLink className="size-3" /></Link>
+        )}
+      </div>
+      {shown.length === 0 ? (
+        <p className="px-3 py-2.5 text-xs text-muted-foreground">No messages yet: this would be the first message to {first}.</p>
+      ) : (
+        <div className="max-h-80 space-y-1.5 overflow-y-auto px-3 py-2.5">
+          {shown.map((m, i) => (
+            <div key={i} className={cn("flex flex-col", m.direction === "outbound" ? "items-end" : "items-start")}>
+              <div className={cn("max-w-[85%] rounded-2xl px-3 py-1.5 text-xs whitespace-pre-wrap", m.direction === "outbound" ? "bg-brand/10" : "border bg-background")}>{m.body}</div>
+              <span className="mt-0.5 px-1 text-[10px] text-muted-foreground">
+                {m.direction === "outbound" ? (d.senderName ?? "You") : first} · {formatDistanceToNowStrict(new Date(m.sent_at), { addSuffix: true })}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

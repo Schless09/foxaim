@@ -28,13 +28,42 @@ export default async function DraftsPage() {
     ? await supabase.from("campaign_steps").select("id, action, track").in("id", stepIds)
     : { data: [] as { id: string; action: keyof typeof STEP_LABEL; track: StepTrack }[] };
   const stepById = new Map((steps ?? []).map((s) => [s.id, s as { id: string; action: keyof typeof STEP_LABEL; track: StepTrack }]));
+
+  // Conversation context, so a reviewer can judge the draft against what was said.
+  // Step drafts may have no conversation_id: find the chat by prospect + sending account.
+  const rows = data ?? [];
+  const accountIds = [...new Set(rows.map((r) => r.account_id as string))];
+  const missingConv = rows.filter((r) => !r.conversation_id);
+  const [{ data: accs }, { data: convs }] = await Promise.all([
+    accountIds.length ? supabase.from("linkedin_accounts").select("id, display_name").in("id", accountIds) : Promise.resolve({ data: [] as { id: string; display_name: string | null }[] }),
+    missingConv.length
+      ? supabase.from("conversations").select("id, prospect_id, account_id").eq("workspace_id", workspace.id).in("prospect_id", [...new Set(missingConv.map((r) => r.prospect_id as string))])
+      : Promise.resolve({ data: [] as { id: string; prospect_id: string | null; account_id: string }[] }),
+  ]);
+  const accountName = new Map((accs ?? []).map((a) => [a.id as string, (a.display_name as string | null) ?? "Account"]));
+  const convFor = (r: (typeof rows)[number]): string | null =>
+    (r.conversation_id as string | null) ?? (convs ?? []).find((c) => c.prospect_id === r.prospect_id && c.account_id === r.account_id)?.id ?? null;
+  const convIds = [...new Set(rows.map(convFor).filter((id): id is string => !!id))];
+  const CONTEXT = 12;
+  const { data: msgs } = convIds.length
+    ? await supabase.from("messages").select("conversation_id, direction, body, sent_at").in("conversation_id", convIds).order("sent_at", { ascending: false }).limit(Math.min(3000, convIds.length * 40))
+    : { data: [] as { conversation_id: string; direction: "inbound" | "outbound"; body: string; sent_at: string }[] };
+  const thread = new Map<string, { direction: "inbound" | "outbound"; body: string; sent_at: string }[]>();
+  for (const m of msgs ?? []) {
+    const list = thread.get(m.conversation_id as string) ?? [];
+    if (list.length < CONTEXT) list.push({ direction: m.direction as "inbound" | "outbound", body: m.body as string, sent_at: m.sent_at as string });
+    thread.set(m.conversation_id as string, list);
+  }
   const canReview = hasRole(workspace.role, "member");
-  const drafts: DraftView[] = (data ?? []).map((r) => {
+  const drafts: DraftView[] = rows.map((r) => {
     const p = r.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
     const step = r.step_id ? stepById.get(r.step_id) ?? null : null;
+    const conv = convFor(r);
     return {
       id: r.id, source: r.source, channel: r.channel, action: r.action, subject: r.subject, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model,
-      created_at: r.created_at, error: r.error, conversationId: r.conversation_id,
+      created_at: r.created_at, error: r.error, conversationId: conv,
+      senderName: accountName.get(r.account_id) ?? null,
+      context: conv ? [...(thread.get(conv) ?? [])].reverse() : [],
       prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: r.campaigns as unknown as { id: string; name: string } | null,
