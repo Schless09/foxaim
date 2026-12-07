@@ -134,10 +134,10 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     expect(await consume(3)).toBe(0);
   });
 
-  it("new accounts default to 9-17 minute spacing and a two-week warm-up", async () => {
+  it("new accounts default to 9-17 minute spacing, with warm-up off until someone switches it on", async () => {
     const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_new_defaults','running') returning id", [ws])).rows[0].id;
-    const s = (await pool.query("select min_interval_seconds, max_interval_seconds, round(extract(epoch from warmup_until - now()) / 86400) as days from account_settings where account_id = $1", [a])).rows[0];
-    expect(s).toEqual({ min_interval_seconds: 540, max_interval_seconds: 1020, days: "14" });
+    const s = (await pool.query("select min_interval_seconds, max_interval_seconds, warmup_until from account_settings where account_id = $1", [a])).rows[0];
+    expect(s).toEqual({ min_interval_seconds: 540, max_interval_seconds: 1020, warmup_until: null });
   });
 
   it("a warming-up account sends 8 requests a day in week one, 14 in week two, then its own limit", async () => {

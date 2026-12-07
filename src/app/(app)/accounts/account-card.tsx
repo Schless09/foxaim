@@ -112,7 +112,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
           {s && isWarmingUp(s) ? (
             <Tooltip>
               <TooltipTrigger className="text-left"><UsageCell used={u?.invites ?? 0} limit={effectiveInviteLimit(s)} note="Warming up" /></TooltipTrigger>
-              <TooltipContent className="max-w-64">New account: at most {WARMUP_FIRST_WEEK_INVITES} invitations a day in its first week and {WARMUP_SECOND_WEEK_INVITES} in its second. From {format(new Date(s.warmup_until!), "MMM d")} it uses its own limit of {s.daily_invite_limit}.</TooltipContent>
+              <TooltipContent className="max-w-64">Warm-up is on: at most {WARMUP_FIRST_WEEK_INVITES} invitations a day in its first week and {WARMUP_SECOND_WEEK_INVITES} in its second. From {format(new Date(s.warmup_until!), "MMM d")} it uses its own limit of {s.daily_invite_limit}.</TooltipContent>
             </Tooltip>
           ) : <UsageCell used={u?.invites ?? 0} limit={s?.daily_invite_limit ?? 0} />}
         </TableCell>
