@@ -92,6 +92,6 @@ async function handle(payload: BlockActions, handoffId: string, decision: "appro
 
   if (!r.ok) return tell(`Hand-off failed: ${r.error}. You can try again.`);
   const note =
-    r.status === "sent" ? `:white_check_mark: Handed off to Aimfox by *${name}* (${r.note})` : r.status === "dismissed" ? `:no_entry_sign: Dismissed by *${name}*` : `:information_source: ${r.note}`;
+    r.status === "sent" ? `:large_orange_circle: *Hand-off approved* by *${name}* (${r.note})` : r.status === "dismissed" ? `:no_entry_sign: Dismissed by *${name}*` : `:information_source: ${r.note}`;
   await respondToSlack(responseUrl, { replace_original: true, text: payload.message?.text ?? "Hand-off", blocks: decidedSlackBlocks(payload.message?.blocks, note) });
 }
