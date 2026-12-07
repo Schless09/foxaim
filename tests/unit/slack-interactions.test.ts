@@ -52,7 +52,7 @@ describe("Slack hand-off buttons", () => {
     await pending;
     expect(decideHandoff).toHaveBeenCalledWith(H, "w1", "u1", "approve");
     expect(responses[0].body).toMatchObject({ replace_original: true });
-    expect(JSON.stringify(responses[0].body.blocks)).toContain("Handed off to Aimfox by *Andy*");
+    expect(JSON.stringify(responses[0].body.blocks)).toContain("*Hand-off approved* by *Andy*");
     expect(JSON.stringify(responses[0].body.blocks)).not.toContain('"actions"');
   });
 
