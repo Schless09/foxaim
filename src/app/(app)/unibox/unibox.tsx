@@ -33,6 +33,7 @@ type Props = {
   accounts: Account[];
   campaigns: { id: string; name: string }[];
   newConnections: number;
+  draftConversationIds: string[];
   filters: { f: string; account: string; campaign: string; audience: string; ws: string };
   selectedId: string | null;
   multiWorkspace: boolean;
@@ -40,9 +41,9 @@ type Props = {
 
 const FILTERS = [
   ["all", "All"],
-  ["unread", "Unread"],
-  ["new", "New connections"],
   ["needs_reply", "Needs reply"],
+  ["unread", "Unread"],
+  ["new", "New"],
   ["archived", "Archived"],
 ] as const;
 /** Filters the dashboard cards link to; shown as a removable chip while active. */
@@ -57,6 +58,9 @@ export function Unibox(p: Props) {
   const [clicked, setClicked] = useState<{ id: string; from: string | null } | null>(null);
   const activeId = clicked && clicked.from === p.selectedId ? clicked.id : p.selectedId;
   const accountById = useMemo(() => new Map(p.accounts.map((a) => [a.id, a])), [p.accounts]);
+  const hasDraft = useMemo(() => new Set(p.draftConversationIds), [p.draftConversationIds]);
+  // The sender line only helps when more than one account's conversations can show up.
+  const showSender = p.accounts.length > 1 && !p.filters.account;
 
   const nav = (patch: Record<string, string | null>) => {
     const sp = new URLSearchParams(params.toString());
@@ -99,45 +103,45 @@ export function Unibox(p: Props) {
               </button>
             )}
           </div>
-          <div className="flex flex-wrap gap-1">
+          <div className="-mx-3 flex gap-1 overflow-x-auto px-3 [scrollbar-width:none]">
             {FILTERS.map(([key, label]) => (
               <button
                 key={key}
                 onClick={() => nav({ f: key === "all" ? null : key, c: null })}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
                   p.filters.f === key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground",
                   key === "new" && p.filters.f !== key && p.newConnections > 0 && "bg-brand/10 text-brand",
                 )}
               >
-                {key === "new" && <Sparkles className="size-3" />}
+                {key === "new" && <Handshake className="size-3" />}
                 {label}
                 {key === "new" && p.newConnections > 0 && <span className="tabular-nums">{p.newConnections}</span>}
               </button>
             ))}
             {EXTRA_FILTERS[p.filters.f] && (
-              <button onClick={() => nav({ f: null, c: null })} className="inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground" title="Clear filter">
+              <button onClick={() => nav({ f: null, c: null })} className="inline-flex shrink-0 items-center gap-1 rounded-full whitespace-nowrap bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground" title="Clear filter">
                 {EXTRA_FILTERS[p.filters.f]}<X className="size-3" />
               </button>
             )}
           </div>
           <div className="grid grid-cols-3 gap-2">
             <Select value={p.filters.audience || "all"} onValueChange={(v) => nav({ aud: v === "all" ? null : v, c: null })}>
-              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All audiences" /></SelectTrigger>
+              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue>{p.filters.audience ? AUDIENCE_LABEL[p.filters.audience as CampaignAudience] : "Audience"}</SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All audiences</SelectItem>
                 {CAMPAIGN_AUDIENCES.map((a) => <SelectItem key={a} value={a}>{AUDIENCE_LABEL[a]}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={p.filters.account || "all"} onValueChange={(v) => nav({ account: v === "all" ? null : v, c: null })}>
-              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All accounts" /></SelectTrigger>
+              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue>{p.filters.account ? (accountById.get(p.filters.account)?.display_name ?? "Account") : "Account"}</SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All accounts</SelectItem>
                 {p.accounts.map((a) => <SelectItem key={a.id} value={a.id}>{a.display_name ?? "Account"}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={p.filters.campaign || "all"} onValueChange={(v) => nav({ campaign: v === "all" ? null : v, c: null })}>
-              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All campaigns" /></SelectTrigger>
+              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue>{p.filters.campaign ? (p.campaigns.find((x) => x.id === p.filters.campaign)?.name ?? "Campaign") : "Campaign"}</SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All campaigns</SelectItem>
                 {p.campaigns.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
@@ -157,6 +161,15 @@ export function Unibox(p: Props) {
               const acc = accountById.get(c.account_id);
               const active = c.id === activeId;
               const unread = c.unread_count > 0;
+              // One status per row, most actionable first.
+              const intent = c.last_reply_intent && c.last_reply_intent !== "other" ? c.last_reply_intent : null;
+              const status = hasDraft.has(c.id) ? (
+                <Pill tone="violet" dot={false} className="gap-1 px-1.5 py-0 text-[10px]"><Sparkles className="size-2.5" />Draft ready</Pill>
+              ) : c.status === "needs_reply" ? (
+                <Pill tone="amber" dot={false} className="px-1.5 py-0 text-[10px]">Needs reply</Pill>
+              ) : intent ? (
+                <IntentPill intent={intent} />
+              ) : null;
               return (
                 <button
                   key={c.id}
@@ -174,23 +187,25 @@ export function Unibox(p: Props) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className={cn("truncate text-sm", unread ? "font-semibold" : "font-medium")}>{c.attendee_name ?? "LinkedIn member"}</span>
-                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{formatDistanceToNowStrict(new Date(c.last_message_at ?? c.last_activity_at), { addSuffix: false })}</span>
+                      <span className={cn("ml-auto shrink-0 text-[11px]", unread ? "font-medium text-brand" : "text-muted-foreground")}>{formatDistanceToNowStrict(new Date(c.last_message_at ?? c.last_activity_at), { addSuffix: false })}</span>
+                      {unread && <span className="size-2 shrink-0 rounded-full bg-brand" aria-label="Unread" />}
                     </div>
-                    {c.is_new_connection && !c.last_message_at ? (
-                      <p className="mt-0.5 text-xs font-medium text-brand">NEW CONNECTION · accepted your invitation</p>
-                    ) : (
-                      <p className={cn("mt-0.5 line-clamp-1 text-xs", unread ? "text-foreground" : "text-muted-foreground")}>
-                        {c.last_message_direction === "outbound" && "You: "}{c.last_message_preview ?? ""}
-                      </p>
+                    <p className={cn("mt-0.5 line-clamp-1 text-xs", unread ? "text-foreground" : "text-muted-foreground")}>
+                      {c.is_new_connection && !c.last_message_at
+                        ? "Accepted your invitation"
+                        : <>{c.last_message_direction === "outbound" && "You: "}{c.last_message_preview ?? ""}</>}
+                    </p>
+                    {(showSender || p.filters.ws === "all" || status) && (
+                      <div className="mt-1 flex min-w-0 items-center gap-1.5">
+                        {(showSender || p.filters.ws === "all") && (
+                          <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+                            <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
+                            <span className="truncate">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
+                          </span>
+                        )}
+                        {status && <span className="ml-auto shrink-0">{status}</span>}
+                      </div>
                     )}
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
-                      <span className="truncate text-[11px] text-muted-foreground">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
-                      {c.last_reply_intent && c.last_reply_intent !== "other" && <IntentPill intent={c.last_reply_intent} />}
-                      {c.is_new_connection && c.last_message_at && <Pill tone="blue" dot={false} className="ml-auto px-1.5 py-0 text-[10px]">NEW</Pill>}
-                      {unread && <span className="ml-auto size-2 rounded-full bg-brand" />}
-                      {c.status === "needs_reply" && !unread && <span className="ml-auto text-[10px] font-medium text-warning">Needs reply</span>}
-                    </div>
                   </div>
                 </button>
               );

@@ -13,17 +13,25 @@ export const metadata: Metadata = { title: "Drafts" };
 
 export default async function DraftsPage() {
   const { supabase, workspace } = await requirePageContext();
-  const { data } = await supabase
+  // ai_drafts.step_id has no foreign key to campaign_steps, so PostgREST cannot embed it:
+  // load the steps in a second query instead (embedding it made the whole query fail).
+  const { data, error } = await supabase
     .from("ai_drafts")
-    .select("*, prospects(first_name, last_name, company, job_title), campaigns(id, name), campaign_steps(position, action, track)")
+    .select("*, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
     .eq("workspace_id", workspace.id)
     .eq("status", "pending")
     .order("created_at", { ascending: true })
     .limit(200);
+  if (error) throw new Error(`Could not load drafts: ${error.message}`);
+  const stepIds = [...new Set((data ?? []).map((r) => r.step_id).filter((id): id is string => !!id))];
+  const { data: steps } = stepIds.length
+    ? await supabase.from("campaign_steps").select("id, action, track").in("id", stepIds)
+    : { data: [] as { id: string; action: keyof typeof STEP_LABEL; track: StepTrack }[] };
+  const stepById = new Map((steps ?? []).map((s) => [s.id, s as { id: string; action: keyof typeof STEP_LABEL; track: StepTrack }]));
   const canReview = hasRole(workspace.role, "member");
   const drafts: DraftView[] = (data ?? []).map((r) => {
     const p = r.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
-    const step = r.campaign_steps as unknown as { action: keyof typeof STEP_LABEL; track: StepTrack } | null;
+    const step = r.step_id ? stepById.get(r.step_id) ?? null : null;
     return {
       id: r.id, source: r.source, channel: r.channel, action: r.action, subject: r.subject, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model,
       created_at: r.created_at, error: r.error, conversationId: r.conversation_id,

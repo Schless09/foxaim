@@ -49,10 +49,12 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
   }
 
   const wsIds = allWorkspaces ? workspaces.map((w) => w.id) : [workspace.id];
-  const [{ data: accounts }, { data: campaigns }, newCount] = await Promise.all([
+  const [{ data: accounts }, { data: campaigns }, newCount, { data: draftRows }] = await Promise.all([
     supabase.from("linkedin_accounts").select("id, display_name, avatar_url, workspace_id, status").in("workspace_id", wsIds).is("deleted_at", null),
     supabase.from("campaigns").select("id, name").in("workspace_id", wsIds).is("deleted_at", null).neq("status", "draft"),
     supabase.from("conversations").select("id", { count: "exact", head: true }).in("workspace_id", wsIds).eq("is_new_connection", true).neq("status", "archived"),
+    // Conversations with an AI reply waiting for review: flagged in the list as "Draft ready".
+    supabase.from("ai_drafts").select("conversation_id").in("workspace_id", wsIds).eq("status", "pending").not("conversation_id", "is", null).limit(500),
   ]);
   const roles = Object.fromEntries(workspaces.map((w) => [w.id, w.role]));
 
@@ -66,6 +68,7 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
       accounts={(accounts ?? []) as { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string }[]}
       campaigns={(campaigns ?? []) as { id: string; name: string }[]}
       newConnections={newCount.count ?? 0}
+      draftConversationIds={[...new Set((draftRows ?? []).map((r) => r.conversation_id as string))]}
       filters={{ f: filter, account, campaign, audience, ws: allWorkspaces ? "all" : "" }}
       selectedId={selectedId}
       multiWorkspace={workspaces.length > 1}
