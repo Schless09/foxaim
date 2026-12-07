@@ -43,6 +43,8 @@ const FILTERS = [
   ["needs_reply", "Needs reply"],
   ["archived", "Archived"],
 ] as const;
+/** Filters the dashboard cards link to; shown as a removable chip while active. */
+const EXTRA_FILTERS: Record<string, string> = { sent_today: "Sent today", replied: "Replied · last 7 days" };
 
 export function Unibox(p: Props) {
   const router = useRouter();
@@ -111,6 +113,11 @@ export function Unibox(p: Props) {
                 {key === "new" && p.newConnections > 0 && <span className="tabular-nums">{p.newConnections}</span>}
               </button>
             ))}
+            {EXTRA_FILTERS[p.filters.f] && (
+              <button onClick={() => nav({ f: null, c: null })} className="inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground" title="Clear filter">
+                {EXTRA_FILTERS[p.filters.f]}<X className="size-3" />
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-2">
             <Select value={p.filters.account || "all"} onValueChange={(v) => nav({ account: v === "all" ? null : v, c: null })}>

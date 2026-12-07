@@ -1,4 +1,5 @@
 import "server-only";
+import { isRestricted, isTrackedContact } from "./contact-scope";
 import { processProspectReply } from "@/lib/campaigns/reply-intake";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
@@ -235,6 +236,16 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
   if (!attendee) {
     logger.warn("inbox.unknown_attendee", { account: account.id, chat: msg.chat_id });
     return { stored: false };
+  }
+
+  // An account limited to campaign and list contacts never stores a chat with
+  // anyone else (a conversation already in the system keeps syncing).
+  if (isRestricted(account)) {
+    const { data: known } = await admin.from("conversations").select("id").eq("account_id", account.id).eq("attendee_provider_id", attendee.providerId).limit(1);
+    if (!known?.length && !(await isTrackedContact(account, { provider_id: attendee.providerId, public_identifier: attendee.publicIdentifier }))) {
+      logger.info("inbox.untracked", { account: account.id });
+      return { stored: false };
+    }
   }
 
   const conversation = await upsertConversation(account, attendee, msg.chat_id);

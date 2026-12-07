@@ -49,11 +49,11 @@ export default async function DashboardPage() {
 
   const stats = [
     { label: "LinkedIn accounts", value: `${connected}/${accs.length}`, hint: "connected", href: "/accounts", icon: UserRoundCheck },
-    { label: "Active campaigns", value: campaigns.count ?? 0, href: "/campaigns", icon: Send },
+    { label: "Active campaigns", value: campaigns.count ?? 0, href: "/campaigns?status=active", icon: Send },
     { label: "Prospects", value: prospects.count ?? 0, href: "/prospects", icon: Users },
     { label: "New connections", value: newConnections.count ?? 0, hint: "last 7 days", href: "/unibox?f=new", icon: Handshake, accent: true },
-    { label: "Messages sent", value: sentToday.count ?? 0, hint: "today", href: "/unibox", icon: MessageSquare },
-    { label: "Replies", value: replies.count ?? 0, hint: "last 7 days", href: "/unibox", icon: Inbox },
+    { label: "Messages sent", value: sentToday.count ?? 0, hint: "today", href: "/unibox?f=sent_today", icon: MessageSquare },
+    { label: "Replies", value: replies.count ?? 0, hint: "last 7 days", href: "/unibox?f=replied", icon: Inbox },
     { label: "Unread", value: unread.count ?? 0, hint: "conversations", href: "/unibox?f=unread", icon: Inbox, accent: (unread.count ?? 0) > 0 },
   ];
 
@@ -74,8 +74,11 @@ export default async function DashboardPage() {
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
         {stats.map((s) => (
-          <Link key={s.label} href={s.href} className="group rounded-xl border bg-card p-4 transition-colors hover:bg-muted/30">
-            <s.icon className={`size-4 ${s.accent ? "text-brand" : "text-muted-foreground"}`} />
+          <Link key={s.label} href={s.href} className="group rounded-xl border bg-card p-4 transition-colors hover:border-foreground/30 hover:bg-muted/40">
+            <div className="flex items-center justify-between">
+              <s.icon className={`size-4 ${s.accent ? "text-brand" : "text-muted-foreground"}`} />
+              <ArrowRight className="size-3.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+            </div>
             <p className="mt-3 text-2xl font-semibold tabular-nums">{typeof s.value === "number" ? s.value.toLocaleString() : s.value}</p>
             <p className="text-xs text-muted-foreground">{s.label}{s.hint ? ` · ${s.hint}` : ""}</p>
           </Link>

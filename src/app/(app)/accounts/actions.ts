@@ -87,6 +87,15 @@ export const setPrimarySender = action(z.object({ accountId: z.string().uuid().n
   return { ok: true };
 });
 
+/** Whether this account records everyone it connects with or messages, or only campaign and network-list contacts. */
+export const setAccountContactScope = action(z.object({ accountId: z.string().uuid(), scope: z.enum(["all", "campaign_and_list"]) }), async ({ accountId, scope }) => {
+  const { workspace, user } = await loadAccount(accountId, "manager");
+  check(await createAdminClient().from("linkedin_accounts").update({ contact_scope: scope }).eq("id", accountId).eq("workspace_id", workspace.id));
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.contact_scope_updated", entityType: "linkedin_account", entityId: accountId, metadata: { scope } });
+  revalidatePath("/accounts");
+  return { ok: true };
+});
+
 const time = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, "Use HH:MM");
 export const updateAccountSettings = action(
   z

@@ -210,7 +210,9 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
     await admin.from("linkedin_accounts").update(row).eq("id", existing.id);
     accountId = existing.id as string;
   } else {
-    const { data, error } = await admin.from("linkedin_accounts").insert(row).select("id").single();
+    // A new account starts with the workspace's default contact scope.
+    const { data: ws } = await admin.from("workspace_settings").select("default_contact_scope").eq("workspace_id", workspaceId).maybeSingle();
+    const { data, error } = await admin.from("linkedin_accounts").insert({ ...row, contact_scope: ws?.default_contact_scope ?? "all" }).select("id").single();
     if (error) {
       if (error.code === "23505") return { ok: false as const, error: "This LinkedIn account is already connected" };
       throw new Error(error.message);

@@ -20,11 +20,14 @@ import { describeTeammates, findTeamConnections, summarizeTeamConnections } from
 import { countVerdicts, findPriorOutreach } from "@/lib/campaigns/prior-outreach";
 import { prospectDisplayName } from "@/lib/prospects/display-name";
 import { FirstDegreeReview, type FirstDegreeRow } from "./first-degree-review";
+import { PROSPECT_STAGES, type ProspectStage } from "./stages";
 
 export default async function CampaignPage({ params, searchParams }: PageProps<"/campaigns/[id]">) {
   const { id } = await params;
   const sp = await searchParams;
   const tab = sp.tab === "prospects" ? "prospects" : sp.tab === "first-degree" ? "first-degree" : "overview";
+  const stage: ProspectStage = tab === "prospects" && PROSPECT_STAGES.includes(sp.stage as ProspectStage) ? (sp.stage as ProspectStage) : "all";
+  const intent = tab === "prospects" && typeof sp.intent === "string" && (REPLY_INTENTS as readonly string[]).includes(sp.intent) ? (sp.intent as ReplyIntent) : null;
   const { supabase, workspace } = await requirePageContext();
   const { data: c } = await supabase.from("campaigns").select("*").eq("id", id).eq("workspace_id", workspace.id).is("deleted_at", null).maybeSingle();
   if (!c) notFound();
@@ -159,17 +162,35 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
       {firstDegree && tab !== "first-degree" && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
-        {[["Prospects", total.toLocaleString(), ""], ["Invited", invited.toLocaleString(), pct(invited, total)], ["Connected", connected.toLocaleString(), pct(connected, invited)], ["Replied", replied.toLocaleString(), pct(replied, total)], ["Awaiting acceptance", count((r) => r.status === "waiting_connection").toLocaleString(), ""]].map(([l, v, sub]) => (
-          <div key={l} className="rounded-xl border bg-card p-4">
-            <p className="text-xs text-muted-foreground">{l}</p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums">{v}<span className="ml-1.5 text-xs font-normal text-muted-foreground">{sub}</span></p>
-          </div>
-        ))}
+        {([
+          ["all", "Prospects", total, ""],
+          ["invited", "Invited", invited, pct(invited, total)],
+          ["connected", "Connected", connected, pct(connected, invited)],
+          ["replied", "Replied", replied, pct(replied, total)],
+          ["awaiting", "Awaiting acceptance", count((r) => r.status === "waiting_connection"), ""],
+        ] as const).map(([key, l, v, sub]) => {
+          const active = tab === "prospects" && !intent && stage === key;
+          return (
+            <Link
+              key={key}
+              href={`/campaigns/${id}?tab=prospects${key === "all" ? "" : `&stage=${key}`}`}
+              aria-current={active ? "true" : undefined}
+              className={`rounded-xl border bg-card p-4 transition-colors hover:border-foreground/30 hover:bg-accent/40 ${active ? "border-foreground ring-1 ring-foreground" : ""}`}
+            >
+              <p className="text-xs text-muted-foreground">{l}</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums">{v.toLocaleString()}<span className="ml-1.5 text-xs font-normal text-muted-foreground">{sub}</span></p>
+            </Link>
+          );
+        })}
       </div>
       {intentCounts.length > 0 && (
         <div className="-mt-3 mb-6 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>Replies by intent:</span>
-          {intentCounts.map(([i, n]) => <Pill key={i} tone={INTENT_TONE[i]}>{INTENT_LABEL[i]} · {n}</Pill>)}
+          {intentCounts.map(([i, n]) => (
+            <Link key={i} href={`/campaigns/${id}?tab=prospects&intent=${i}`} className={`rounded-full ${intent === i ? "ring-1 ring-foreground" : "hover:opacity-80"}`}>
+              <Pill tone={INTENT_TONE[i]}>{INTENT_LABEL[i]} · {n}</Pill>
+            </Link>
+          ))}
         </div>
       )}
 
@@ -235,8 +256,11 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
         />
       ) : (
         <CampaignProspects
+          key={`${stage}:${intent ?? ""}`}
           campaignId={id}
-          rows={rows.map((r) => ({ id: r.id, status: r.status, connection: r.connection_status, assigned: r.assigned_account_id, step: r.current_step, error: r.last_error, prospect: r.prospects }))}
+          stage={stage}
+          intent={intent ? { value: intent, label: INTENT_LABEL[intent] } : null}
+          rows={rows.map((r) => ({ id: r.id, status: r.status, connection: r.connection_status, replied: Boolean(r.replied_at), intent: r.reply_intent, assigned: r.assigned_account_id, step: r.current_step, error: r.last_error, prospect: r.prospects }))}
           senders={senderViews.map((s) => ({ id: s.account.id, name: s.account.display_name ?? "Account" }))}
           canManage={canManage}
         />

@@ -1,5 +1,7 @@
 "use client";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { X } from "lucide-react";
 import { useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -11,22 +13,29 @@ import { PersonAvatar } from "@/components/person-avatar";
 import type { CpStatus } from "@/lib/db/types";
 import { prospectDisplayName } from "@/lib/prospects/display-name";
 import { assignProspects, removeCampaignProspects } from "../actions";
+import { inStage, STAGE_LABEL, type ProspectStage } from "./stages";
 
-type Row = { id: string; status: string; connection: string; assigned: string | null; step: number; error: string | null; prospect: { first_name: string | null; last_name: string | null; public_identifier: string | null; company: string | null; job_title: string | null; avatar_url: string | null } };
+type Row = { id: string; status: string; connection: string; replied: boolean; intent: string | null; assigned: string | null; step: number; error: string | null; prospect: { first_name: string | null; last_name: string | null; public_identifier: string | null; company: string | null; job_title: string | null; avatar_url: string | null } };
 
-export function CampaignProspects({ campaignId, rows, senders, canManage }: { campaignId: string; rows: Row[]; senders: { id: string; name: string }[]; canManage: boolean }) {
+export function CampaignProspects({ campaignId, stage, intent, rows, senders, canManage }: { campaignId: string; stage: ProspectStage; intent: { value: string; label: string } | null; rows: Row[]; senders: { id: string; name: string }[]; canManage: boolean }) {
   const router = useRouter();
   const [status, setStatus] = useState("all");
   const [sender, setSender] = useState("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, start] = useTransition();
-  const visible = useMemo(() => rows.filter((r) => (status === "all" || r.status === status) && (sender === "all" || (sender === "none" ? !r.assigned : r.assigned === sender))), [rows, status, sender]);
+  const visible = useMemo(() => rows.filter((r) => inStage(r, stage) && (!intent || r.intent === intent.value) && (status === "all" || r.status === status) && (sender === "all" || (sender === "none" ? !r.assigned : r.assigned === sender))), [rows, stage, intent, status, sender]);
+  const stageFilter = intent ? `Replied · ${intent.label}` : stage !== "all" ? STAGE_LABEL[stage] : null;
   const shown = visible.slice(0, 500);
   const senderName = (id: string | null) => senders.find((s) => s.id === id)?.name ?? (id ? "Removed sender" : "Unassigned");
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
+        {stageFilter && (
+          <Link href={`/campaigns/${campaignId}?tab=prospects`} className="inline-flex h-9 items-center gap-1.5 rounded-md border bg-card px-3 text-sm font-medium hover:bg-accent" title="Clear filter">
+            {stageFilter}<X className="size-3.5 text-muted-foreground" />
+          </Link>
+        )}
         <Select value={status} onValueChange={setStatus}>
           <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
           <SelectContent>

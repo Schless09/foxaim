@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 const getUserProfile = vi.fn();
 vi.mock("@/lib/unipile", () => ({ getUnipile: () => ({ listRelations, getUserProfile }) }));
 
-const { recordExistingConnection, backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, keepForNetwork, resolvePlaceholder, reconcileRelations, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
+const { recordExistingConnection, backfillPagesThisRun, backfillRelations, nextBackfillAt, runDueBackfills, keepForNetwork, resolvePlaceholder, reconcileRelations, connectedBeforeAdded, normalizePublicIdentifier, relationRow, BACKFILL_MAX_PAGES_PER_RUN, BACKFILL_MIN_GAP_MINUTES } = await import("@/lib/sync/connections");
 const { findTeamConnections, pickConnectedSender, summarizeTeamConnections, describeTeammates } = await import("@/lib/campaigns/team-connections");
 const { warmSteps, warmCampaignName, DEFAULT_WARM_MESSAGE } = await import("@/lib/campaigns/warm-split");
 
@@ -140,6 +140,24 @@ describe("full connection import", () => {
     db.tables.network_list.push({ workspace_id: WS, public_identifier: "jane-2", teammate_public_identifier: "andy" });
     await reconcileRelations(account({ relations_bootstrapped: false }), { maxPages: 1 });
     expect(db.tables.linkedin_relations.map((r) => r.provider_id).sort()).toEqual(["ACoNew", "pub:jane"]);
+  });
+
+  it("never announces a connection made before the account was added as new", async () => {
+    db = createFakeDb({
+      linkedin_accounts: [account({ created_at: "2026-12-03T00:00:00Z" })],
+      linkedin_relations: [],
+      network_list: [],
+      prospects: [],
+      connection_events: [],
+    });
+    // Old connections the first sync skipped (not on the network list) come back as unknown later.
+    listRelations.mockResolvedValue({ data: [rel("ACoOld", "old-friend", "2026-10-28T14:52:14Z")], next_cursor: null });
+    const r = await reconcileRelations(account({ created_at: "2026-12-03T00:00:00Z" }), { maxPages: 1 });
+    expect(r.newCount).toBe(0);
+    expect(db.tables.connection_events).toHaveLength(0);
+    expect(db.tables.linkedin_relations.map((x) => x.provider_id)).toEqual(["ACoOld"]);
+    expect(connectedBeforeAdded({ created_at: "2026-12-03T00:00:00Z" }, "2026-12-04T00:00:00Z")).toBe(false);
+    expect(connectedBeforeAdded({ created_at: "2026-12-03T00:00:00Z" }, null)).toBe(false);
   });
 
   it("swaps a list person's placeholder for their LinkedIn id before anything is sent", async () => {

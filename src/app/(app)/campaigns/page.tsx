@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
-import { Plus, Send } from "lucide-react";
+import { Plus, Send, X } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type Campaign } from "@/lib/db/types";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,8 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
   const sp = await searchParams;
   const showArchived = sp.archived === "1";
   let q = supabase.from("campaigns").select("*").eq("workspace_id", workspace.id).is("deleted_at", null).order("created_at", { ascending: false });
-  q = showArchived ? q.eq("status", "archived") : q.neq("status", "archived");
+  const onlyActive = !showArchived && sp.status === "active";
+  q = showArchived ? q.eq("status", "archived") : onlyActive ? q.eq("status", "active") : q.neq("status", "archived");
   const { data: campaigns } = await q;
   const ids = (campaigns ?? []).map((c) => c.id as string);
   const [{ data: cps }, { data: senders }] = await Promise.all([
@@ -41,13 +42,14 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
         description="Sequences that run on the LinkedIn accounts you choose."
         actions={
           <>
+            {onlyActive && <Button variant="outline" size="sm" asChild><Link href="/campaigns" title="Clear filter">Active only <X /></Link></Button>}
             <Button variant="ghost" size="sm" asChild><Link href={showArchived ? "/campaigns" : "/campaigns?archived=1"}>{showArchived ? "Show current" : "Show archived"}</Link></Button>
             {canManage && <Button asChild><Link href="/campaigns/new"><Plus /> New campaign</Link></Button>}
           </>
         }
       />
       {!campaigns?.length ? (
-        <EmptyState icon={Send} title={showArchived ? "No archived campaigns" : "No campaigns yet"} description="Create a campaign, pick sender accounts, import prospects and build your sequence." action={canManage && !showArchived && <Button asChild><Link href="/campaigns/new"><Plus /> New campaign</Link></Button>} />
+        <EmptyState icon={Send} title={showArchived ? "No archived campaigns" : onlyActive ? "No active campaigns" : "No campaigns yet"} description="Create a campaign, pick sender accounts, import prospects and build your sequence." action={canManage && !showArchived && <Button asChild><Link href="/campaigns/new"><Plus /> New campaign</Link></Button>} />
       ) : (
         <div className="overflow-hidden rounded-xl border bg-card">
           <div className="hidden grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))_120px] gap-4 border-b px-5 py-2.5 text-xs font-medium text-muted-foreground md:grid">

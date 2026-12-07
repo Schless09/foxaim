@@ -10,6 +10,7 @@ import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
+import { rebalanceLeads } from "@/lib/campaigns/rebalance";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
 import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
@@ -119,6 +120,18 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   return assignment.size;
 }
 
+/**
+ * Spread the leads nobody has contacted yet evenly across the campaign's
+ * eligible senders (see rebalanceLeads). Called when senders are added or removed.
+ */
+export async function rebalanceUncontacted(campaign: Pick<Campaign, "id" | "workspace_id" | "assignment_mode" | "status">): Promise<number> {
+  if (campaign.assignment_mode !== "round_robin" || !["active", "paused"].includes(campaign.status)) return 0;
+  const eligible = (await eligibleSenders(campaign)).filter((s) => s.eligible).map((s) => s.accountId);
+  const { moved } = await rebalanceLeads(createAdminClient(), campaign, eligible);
+  if (moved) logger.info("scheduler.rebalanced", { campaign: campaign.id, moved, senders: eligible.length });
+  return moved;
+}
+
 /** Shared across campaigns in one tick: AI drafting calls a model, so it's capped. */
 type TickBudget = { drafts: number };
 
@@ -185,8 +198,9 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   if (existing) {
     if (existing.status === "cancelled") {
       // Revive: same job, same stored message (never regenerated).
-      // Email jobs follow the campaign's current mailbox (it may have been switched).
-      const revive = { status: "scheduled", scheduled_at: new Date().toISOString(), last_error: null, completed_at: null, ...(step.action === "email" ? { email_account_id: c.email_account_id } : {}) };
+      // It goes out from the lead's current sender (it may have been reassigned), and
+      // email jobs follow the campaign's current mailbox (it may have been switched).
+      const revive = { status: "scheduled", scheduled_at: new Date().toISOString(), last_error: null, completed_at: null, account_id: cp.assigned_account_id, ...(step.action === "email" ? { email_account_id: c.email_account_id } : {}) };
       await admin.from("sending_jobs").update(revive).eq("id", existing.id).eq("status", "cancelled");
       await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null }).eq("id", cp.id);
       return true;
