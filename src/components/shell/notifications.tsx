@@ -34,7 +34,7 @@ export function NotificationsBell({ userId, workspaceId, initialUnread }: { user
 
   useEffect(() => {
     const ch = supabase
-      .channel(`notif-${userId}-${workspaceId}`)
+      .channel(`notif-${userId}-${workspaceId}-${crypto.randomUUID()}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${userId}` }, (payload) => {
         const n = payload.new as Notification;
         if (n.workspace_id !== workspaceId) return;

@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Field } from "@/components/forms";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
-import { setEmergencyStop, updateProfile, updateWorkspaceSettings } from "./actions";
+import { setEmergencyStop, updateAiKnowledge, updateProfile, updateWorkspaceSettings } from "./actions";
 
 export function EmergencyStop({ active, since, canEngage, canRelease }: { active: boolean; since: string | null; canEngage: boolean; canRelease: boolean }) {
   const [pending, start] = useTransition();
@@ -48,7 +48,7 @@ export function EmergencyStop({ active, since, canEngage, canRelease }: { active
   );
 }
 
-export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial: { test_mode: boolean; default_timezone: string; webhook_retention_days: number; contact_cooldown_days: number }; canEdit: boolean; liveMode: boolean }) {
+export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial: { test_mode: boolean; default_timezone: string; webhook_retention_days: number; default_contact_scope: "all" | "campaign_and_list"; contact_cooldown_days: number }; canEdit: boolean; liveMode: boolean }) {
   const [v, setV] = useState(initial);
   const [pending, start] = useTransition();
   const router = useRouter();
@@ -75,6 +75,15 @@ export function WorkspaceSettingsForm({ initial, canEdit, liveMode }: { initial:
         <Field label="Webhook log retention (days)" hint="Processed webhook payloads are deleted after this period">
           <Input type="number" min={1} max={90} value={v.webhook_retention_days} onChange={(e) => setV({ ...v, webhook_retention_days: Number(e.target.value) })} />
         </Field>
+        <Field label="New LinkedIn accounts track" hint="Campaign & list only: a newly connected account saves only people it reaches through a campaign or on its part of the network list. Change any account from its menu on Accounts.">
+          <Select value={v.default_contact_scope} onValueChange={(s) => setV({ ...v, default_contact_scope: s as typeof v.default_contact_scope })}>
+            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All contacts</SelectItem>
+              <SelectItem value="campaign_and_list">Campaign & list contacts only</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
         <Field label="Contact cooldown (days)" hint="A campaign won't reach someone another sender account contacted within this many days. Relationship owners' requests and your own replies are exempt. 0 turns it off; 45 at most.">
           <Input type="number" min={0} max={45} value={v.contact_cooldown_days} onChange={(e) => setV({ ...v, contact_cooldown_days: Number(e.target.value) })} />
         </Field>
@@ -94,5 +103,45 @@ export function ProfileForm({ name, email }: { name: string; email: string }) {
       <Field label="Email" className="w-64"><Input value={email} disabled /></Field>
       <Button variant="outline" disabled={pending}>Save</Button>
     </form>
+  );
+}
+
+export const AI_KNOWLEDGE_TEMPLATE = `About us: (what the company does, for whom, in two sentences)
+Offer: (what you're proposing in outreach, e.g. a 15 minute intro call)
+Booking link: (e.g. https://cal.example.com/alex)
+Proof points we can mention: (customers, results you're happy to quote)
+Pricing: (what to say when asked, e.g. "depends on team size, happy to walk through it on a call")
+FAQs:
+- Q: ...  A: ...
+Tone: (e.g. friendly, direct, no buzzwords)
+Never: (e.g. promise discounts, mention competitors by name)`;
+
+export function AiKnowledgeForm({ initial, canEdit, updatedAt }: { initial: string; canEdit: boolean; updatedAt: string | null }) {
+  const [value, setValue] = useState(initial);
+  const [pending, start] = useTransition();
+  const router = useRouter();
+  const dirty = value !== initial;
+  return (
+    <div className="space-y-3">
+      <textarea
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        readOnly={!canEdit}
+        rows={14}
+        maxLength={20000}
+        placeholder={AI_KNOWLEDGE_TEMPLATE}
+        aria-label="AI knowledge"
+        className="w-full rounded-md border bg-background px-3 py-2 font-mono text-[13px] leading-relaxed shadow-xs outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring/30"
+      />
+      <div className="flex flex-wrap items-center gap-3">
+        {canEdit && (
+          <Button disabled={!dirty || pending} onClick={() => start(async () => { const r = await updateAiKnowledge({ ai_knowledge: value }); if (!r.ok) return void toast.error(r.error); toast.success("AI knowledge saved"); router.refresh(); })}>
+            {pending ? "Saving…" : "Save"}
+          </Button>
+        )}
+        {canEdit && !value.trim() && <Button variant="outline" onClick={() => setValue(AI_KNOWLEDGE_TEMPLATE)}>Start from a template</Button>}
+        <span className="text-xs text-muted-foreground">{value.length.toLocaleString()} / 20,000{updatedAt ? ` · updated ${formatDistanceToNowStrict(new Date(updatedAt), { addSuffix: true })}` : ""}{!canEdit ? " · managers can edit" : ""}</span>
+      </div>
+    </div>
   );
 }

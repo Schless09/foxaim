@@ -1,9 +1,10 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
-import type { LinkedInAccount } from "@/lib/db/types";
+import type { EmailAccount, LinkedInAccount } from "@/lib/db/types";
+import { refreshEmailAccountStatus } from "./email-accounts";
 import { refreshAccountStatus } from "./accounts";
-import { backfillRelations, checkPendingInvitations, reconcileRelations } from "./connections";
+import { checkPendingInvitations, reconcileRelations } from "./connections";
 
 /**
  * Low-frequency reconciliation (cron, hourly). Unipile v2 does not cache
@@ -13,7 +14,7 @@ import { backfillRelations, checkPendingInvitations, reconcileRelations } from "
 export async function runPeriodicSync() {
   const admin = createAdminClient();
   const { data: accounts } = await admin.from("linkedin_accounts").select("*").is("deleted_at", null).neq("status", "removed");
-  const summary = { accounts: 0, newConnections: 0, profileChecks: 0, backfilledRelations: 0 };
+  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0 };
   for (const a of (accounts ?? []) as LinkedInAccount[]) {
     summary.accounts++;
     await refreshAccountStatus(a);
@@ -35,18 +36,11 @@ export async function runPeriodicSync() {
         continue;
       }
     }
-    // One-time full connection import (resumable), so leads can be matched
-    // against every teammate's network. Runs every tick until finished.
-    const { data: latest } = await admin.from("linkedin_accounts").select("*").eq("id", acc.id).single();
-    const cur = latest as LinkedInAccount | null;
-    if (cur && cur.relations_bootstrapped && !cur.relations_backfilled_at) {
-      try {
-        const b = await backfillRelations(cur);
-        summary.backfilledRelations += b.added;
-      } catch (e) {
-        logger.warn("sync.backfill_failed", { account: acc.id, error: (e as Error).message });
-      }
-    }
+  }
+  const { data: mailboxes } = await admin.from("email_accounts").select("*").is("deleted_at", null).neq("status", "removed");
+  for (const m of (mailboxes ?? []) as EmailAccount[]) {
+    summary.mailboxes++;
+    await refreshEmailAccountStatus(m);
   }
   await cleanup();
   logger.info("sync.periodic", summary);

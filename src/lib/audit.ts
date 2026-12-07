@@ -39,8 +39,11 @@ export async function recordActivity(a: {
   campaignId?: string | null;
   prospectId?: string | null;
   conversationId?: string | null;
+  /** When it happened, if not now (e.g. an acceptance found by a later sync). */
+  occurredAt?: string | null;
 }) {
   const { error } = await createAdminClient().from("activities").insert({
+    ...(a.occurredAt ? { created_at: a.occurredAt } : {}),
     workspace_id: a.workspaceId,
     kind: a.kind,
     title: a.title,

@@ -9,6 +9,9 @@ export const hasRole = (role: WorkspaceRole | null | undefined, min: WorkspaceRo
 
 export type AccountStatus = "pending" | "running" | "errored" | "disconnected" | "degraded" | "partial" | "removed";
 
+/** What an account records: everyone, or only campaign prospects and its network-list people. */
+export type ContactScope = "all" | "campaign_and_list";
+
 export type LinkedInAccount = {
   id: string;
   workspace_id: string;
@@ -39,6 +42,9 @@ export type LinkedInAccount = {
   relations_backfill_cursor: string | null;
   /** Set once the account's full connection list has been imported. */
   relations_backfilled_at: string | null;
+  /** When the next run of the connection import is due (a random minute, set after each run). */
+  relations_backfill_next_at: string | null;
+  contact_scope: ContactScope;
   created_at: string;
   deleted_at: string | null;
 };
@@ -71,8 +77,34 @@ export type DailyUsage = {
   total_actions: number;
 };
 
+export type EmailAccount = {
+  id: string;
+  workspace_id: string;
+  unipile_account_id: string;
+  provider: string;
+  email_address: string | null;
+  display_name: string | null;
+  status: AccountStatus;
+  status_reason: string | null;
+  status_changed_at: string | null;
+  is_paused: boolean;
+  paused_reason: string | null;
+  daily_email_limit: number;
+  min_interval_seconds: number;
+  max_interval_seconds: number;
+  timezone: string;
+  next_action_at: string | null;
+  last_action_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  created_at: string;
+  deleted_at: string | null;
+};
+
 export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
-export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail";
+/** "handoff" contacts no one: it queues the lead for approval to move it to Aimfox (see lib/handoffs). */
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email" | "handoff";
 
 export type Campaign = {
   id: string;
@@ -94,6 +126,19 @@ export type Campaign = {
   owner_note: string;
   missing_variable_policy: "skip" | "fallback";
   variable_fallbacks: Record<string, string>;
+  /** Mailbox that sends this campaign's email steps (null = no email steps possible). */
+  email_account_id: string | null;
+  /** Campaign context for AI drafts, on top of the workspace AI knowledge (e.g. the role being recruited for). */
+  ai_brief?: string;
+  /** Intent → route, see lib/campaigns/intents.ts. */
+  reply_routes: Record<string, string>;
+  /** Triggers: see lib/campaigns/triggers.ts. */
+  on_accept: "continue" | "branch";
+  on_not_accepted: "stop" | "branch";
+  invite_timeout_days: number;
+  withdraw_on_timeout: boolean;
+  on_linkedin_reply: "stop" | "continue" | "branch";
+  on_email_reply: "stop" | "continue" | "branch";
   launched_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -110,6 +155,9 @@ export type CampaignStep = {
   template_id: string | null;
   subject: string | null;
   body: string;
+  track: import("@/lib/campaigns/triggers").StepTrack;
+  /** AI writes this step from `body` (the instructions); a person reviews every draft before it's sent. */
+  ai_mode?: "review" | null;
 };
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
@@ -124,10 +172,15 @@ export type CampaignProspect = {
   prospect_id: string;
   assigned_account_id: string | null;
   status: CpStatus;
+  track: CampaignStep["track"];
+  track_started_at: string | null;
+  replied_via: "linkedin" | "email" | null;
+  reply_intent?: string | null;
   current_step: number;
   next_action_at: string | null;
   connection_status: ConnectionState;
   invited_at: string | null;
+  invite_withdrawn_at?: string | null;
   connected_at: string | null;
   replied_at: string | null;
   handed_off_at: string | null;
@@ -148,10 +201,12 @@ export type Prospect = {
   email: string | null;
   avatar_url: string | null;
   headline: string | null;
+  do_not_contact?: boolean;
   created_at: string;
+  deleted_at?: string | null;
 };
 
-export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message";
+export type JobAction = "connection_request" | "message" | "profile_visit" | "inmail" | "manual_message" | "email" | "withdraw_invite";
 export type JobStatus = "scheduled" | "executing" | "succeeded" | "failed" | "unknown" | "cancelled" | "dead";
 
 export type SendingJob = {
@@ -167,9 +222,13 @@ export type SendingJob = {
   prospect_id: string | null;
   conversation_id: string | null;
   target_provider_id: string | null;
+  email_account_id: string | null;
+  target_email: string | null;
   template_body: string | null;
   rendered_subject: string | null;
   rendered_message: string | null;
+  /** The message still needs the prospect's name: rendered after the executor's profile read. */
+  render_pending?: boolean;
   scheduled_at: string;
   claimed_at: string | null;
   attempts: number;
@@ -186,6 +245,8 @@ export type Conversation = {
   workspace_id: string;
   account_id: string;
   unipile_chat_id: string | null;
+  /** When the earlier LinkedIn messages were looked up (once per conversation). */
+  history_loaded_at: string | null;
   attendee_provider_id: string;
   attendee_name: string | null;
   attendee_avatar_url: string | null;
@@ -200,6 +261,7 @@ export type Conversation = {
   last_message_direction: "inbound" | "outbound" | null;
   is_new_connection: boolean;
   new_connection_at: string | null;
+  last_reply_intent?: string | null;
   last_activity_at: string;
   created_at: string;
 };

@@ -19,7 +19,7 @@ export function SendersPanel({ campaignId, senders, canManage }: { campaignId: s
   const router = useRouter();
   const [pending, start] = useTransition();
   const [removing, setRemoving] = useState<SenderView | null>(null);
-  const [reassign, setReassign] = useState("pause");
+  const [reassign, setReassign] = useState("reassign");
   return (
     <Section title="Senders" description="Per-account activity in this campaign">
       {senders.length === 0 ? <p className="px-5 py-8 text-center text-sm text-muted-foreground">No senders. Edit the campaign to add LinkedIn accounts.</p> : (
@@ -68,8 +68,8 @@ export function SendersPanel({ campaignId, senders, canManage }: { campaignId: s
             <DialogDescription>Pending actions from this account stop. Prospects it already contacted stay with it and are paused.</DialogDescription>
           </DialogHeader>
           <RadioGroup value={reassign} onValueChange={setReassign} className="gap-3">
+            <label className="flex items-start gap-3 rounded-lg border p-3"><RadioGroupItem value="reassign" className="mt-0.5" /><span><span className="block text-sm font-medium">Split them across the other senders</span><span className="text-xs text-muted-foreground">With round robin, the leads nobody has contacted yet are re-split evenly.</span></span></label>
             <label className="flex items-start gap-3 rounded-lg border p-3"><RadioGroupItem value="pause" className="mt-0.5" /><span><span className="block text-sm font-medium">Pause its uncontacted prospects</span><span className="text-xs text-muted-foreground">You can reassign them manually later.</span></span></label>
-            <label className="flex items-start gap-3 rounded-lg border p-3"><RadioGroupItem value="reassign" className="mt-0.5" /><span><span className="block text-sm font-medium">Unassign them for redistribution</span><span className="text-xs text-muted-foreground">With round robin, remaining senders pick them up.</span></span></label>
           </RadioGroup>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRemoving(null)}>Cancel</Button>

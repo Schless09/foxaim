@@ -15,7 +15,7 @@ export function DayPicker({ value, onChange }: { value: number[]; onChange: (v: 
             type="button"
             aria-pressed={on}
             onClick={() => onChange(on ? value.filter((x) => x !== day) : [...value, day].sort())}
-            className={cn("h-8 w-11 rounded-md border text-xs font-medium transition-colors", on ? "border-foreground bg-foreground text-background" : "bg-background text-muted-foreground hover:bg-muted")}
+            className={cn("h-8 w-11 rounded-md border text-xs font-medium transition-colors", on ? "border-primary bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:bg-muted")}
           >
             {d}
           </button>

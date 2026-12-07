@@ -6,13 +6,15 @@ import { reconcileUnknownJobs } from "./reconcile";
 import { scheduleCampaigns } from "./scheduler";
 import { processPendingWebhooks } from "@/lib/sync/webhooks";
 import { processAtlasQueue } from "@/lib/atlas/sync";
+import { runDueBackfills } from "@/lib/sync/connections";
 
 /**
  * One engine tick (run every minute by cron). Order matters:
  *  1. process webhook backlog (connection acceptances unblock steps)
  *  2. reconcile unknown outcomes (before anything could resend)
  *  3. schedule campaign steps into jobs
- *  4. execute due jobs — at most one per account per tick (pacing is per account anyway)
+ *  4. execute due jobs — at most one per account (LinkedIn or mailbox) per tick
+ *  5. run any connection import whose random slot has come, if time is left
  */
 export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   const started = Date.now();
@@ -26,13 +28,17 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   const admin = createAdminClient();
   const { data: due } = await admin
     .from("sending_jobs")
-    .select("id, account_id")
+    .select("id, account_id, action, email_account_id")
     .eq("status", "scheduled")
     .lte("scheduled_at", new Date().toISOString())
     .order("scheduled_at")
     .limit(300);
+  // One job per sending identity per tick: a LinkedIn account, or a mailbox for emails.
   const perAccount = new Map<string, string>();
-  for (const j of due ?? []) if (!perAccount.has(j.account_id as string)) perAccount.set(j.account_id as string, j.id as string);
+  for (const j of due ?? []) {
+    const key = j.action === "email" ? `email:${j.email_account_id ?? j.id}` : (j.account_id as string);
+    if (!perAccount.has(key)) perAccount.set(key, j.id as string);
+  }
 
   const results: Record<string, number> = {};
   const queue = [...perAccount.values()];
@@ -52,6 +58,8 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   summary.executed = results;
   // CRM sync after sending, with whatever time is left.
   if (timeLeft() > 10_000) summary.atlas = await processAtlasQueue({ timeLeft }).catch((e) => ({ error: (e as Error).message }));
+  // Connection import, at each account's own random minute (see runDueBackfills).
+  if (timeLeft() > 15_000) summary.backfill = await runDueBackfills().catch((e) => ({ error: (e as Error).message }));
   summary.ms = Date.now() - started;
   logger.info("engine.tick", summary);
   return summary;

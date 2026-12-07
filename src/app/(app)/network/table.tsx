@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
-import { Briefcase, ChevronDown, Factory, MapPin, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, Network, Search, Star, UserPlus } from "lucide-react";
+import { Briefcase, Building2, ChevronDown, Factory, MapPin, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, Network, Search, Star, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { EmptyState } from "@/components/shell/page";
 import { PersonAvatar } from "@/components/person-avatar";
 import type { NetworkPerson } from "@/lib/network";
+import { FUNDING_STAGE_LABELS, type FundingStage } from "@/lib/companies/normalize";
 import { openNetworkConversation, saveConnectionsAsProspects } from "./actions";
 
 export function NetworkTable(p: {
@@ -21,17 +22,21 @@ export function NetworkTable(p: {
   total: number;
   page: number;
   pageSize: number;
-  filters: { q: string; headline: string; location: string; industry: string; teammate: string; connected: string; status: string; shared: string; sort: string };
+  filters: { q: string; headline: string; location: string; industry: string; title: string; company: string; size: string; funding: string; match: string; teammate: string; connected: string; status: string; shared: string; sort: string };
   filtered: boolean;
   teammates: { id: string; name: string }[];
   primaryAccountId: string | null;
   importing: string[];
+  matchStats: { name: string; people: number; withCompany: number; matched: number; pending: number }[];
+  sizeOptions: [string, string][];
+  fundingOptions: [string, string][];
   canAct: boolean;
 }) {
   const router = useRouter();
   const params = useSearchParams();
   const [q, setQ] = useState(p.filters.q);
-  const [headline, setHeadline] = useState(p.filters.headline);
+  const [title, setTitle] = useState(p.filters.title);
+  const [company, setCompany] = useState(p.filters.company);
   const [location, setLocation] = useState(p.filters.location);
   const [industry, setIndustry] = useState(p.filters.industry);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -84,17 +89,22 @@ export function NetworkTable(p: {
     <div className="space-y-3">
       {p.importing.length > 0 && (
         <p className="rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-          Still importing connections for {p.importing.join(", ")}. About 500 connections per account are added each hour, so the list fills in over the next few hours.
+          Still importing connections for {p.importing.join(", ")}. About 1,500 connections per account are added each day, at a pace that keeps each LinkedIn account safe, so large networks take a few days to fill in.
         </p>
       )}
-      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); nav({ q: q.trim() || null, headline: headline.trim() || null, location: location.trim() || null, industry: industry.trim() || null, page: null }); }}>
+      {p.matchStats.length > 0 && <MatchCoverage stats={p.matchStats} />}
+      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); nav({ q: q.trim() || null, title: title.trim() || null, company: company.trim() || null, location: location.trim() || null, industry: industry.trim() || null, page: null }); }}>
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or LinkedIn username" className="pl-8" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, headline or username" className="pl-8" />
         </div>
-        <div className="relative min-w-56 flex-1">
+        <div className="relative min-w-44 flex-1">
           <Briefcase className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={headline} onChange={(e) => setHeadline(e.target.value)} placeholder="Title or company, e.g. VP Sales Stripe" className="pl-8" />
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title, e.g. VP Sales" className="pl-8" />
+        </div>
+        <div className="relative min-w-44 flex-1">
+          <Building2 className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={company} onChange={(e) => setCompany(e.target.value)} placeholder="Company" className="pl-8" />
         </div>
         <div className="relative min-w-44 flex-1">
           <MapPin className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -107,12 +117,15 @@ export function NetworkTable(p: {
         <Button type="submit" variant="secondary">Search</Button>
       </form>
       <div className="flex flex-wrap items-center gap-2">
+        <Filter value={p.filters.size} onChange={(v) => nav({ size: v, page: null })} all="Any company size" options={p.sizeOptions} />
+        <Filter value={p.filters.funding} onChange={(v) => nav({ funding: v, page: null })} all="Any funding stage" options={p.fundingOptions} />
+        <Filter value={p.filters.match} onChange={(v) => nav({ match: v, page: null })} all="Any company match" options={[["high", "Confident company match"], ["medium", "Likely company match"], ["low", "Any company match"]]} />
         <Filter value={p.filters.teammate} onChange={(v) => nav({ teammate: v, page: null })} all="All teammates" options={p.teammates.map((t) => [t.id, `Connected to ${t.name}`])} />
         <Filter value={p.filters.connected} onChange={(v) => nav({ connected: v, page: null })} all="Connected any time" options={[["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["1y", "Last year"], ["older", "Over a year ago"]]} />
-        <Filter value={p.filters.status} onChange={(v) => nav({ status: v, page: null })} all="Any FoxAim status" options={[["not_in_foxaim", "Not in FoxAim yet"], ["prospect", "Saved as prospect"], ["in_campaign", "In a campaign"], ["not_in_campaign", "Not in any campaign"], ["has_conversation", "Has a conversation"], ["no_conversation", "No conversation yet"]]} />
+        <Filter value={p.filters.status} onChange={(v) => nav({ status: v, page: null })} all="Any Recruitcha GTM status" options={[["not_in_foxaim", "Not in Recruitcha GTM yet"], ["prospect", "Saved as prospect"], ["in_campaign", "In a campaign"], ["not_in_campaign", "Not in any campaign"], ["has_conversation", "Has a conversation"], ["no_conversation", "No conversation yet"]]} />
         <Filter value={p.filters.shared} onChange={(v) => nav({ shared: v, page: null })} all="Any number of teammates" options={[["2", "Known by 2+ teammates"]]} />
         <Filter value={p.filters.sort === "recent" ? "" : p.filters.sort} onChange={(v) => nav({ sort: v, page: null })} all="Newest connections" options={[["oldest", "Oldest connections"], ["name", "Name A to Z"], ["most_shared", "Most shared"]]} />
-        {p.filtered && <Button variant="ghost" size="sm" onClick={() => { setQ(""); setHeadline(""); setLocation(""); setIndustry(""); router.push("/network"); }}>Clear filters</Button>}
+        {p.filtered && <Button variant="ghost" size="sm" onClick={() => { setQ(""); setTitle(""); setCompany(""); setLocation(""); setIndustry(""); router.push("/network"); }}>Clear filters</Button>}
       </div>
 
       {selected.size > 0 && p.canAct && (
@@ -136,8 +149,9 @@ export function NetworkTable(p: {
               <TableRow>
                 {p.canAct && <TableHead className="w-10"><Checkbox checked={allOnPage} onCheckedChange={() => setSelected(allOnPage ? new Set() : new Set(p.people.map((r) => r.provider_id)))} aria-label="Select all" /></TableHead>}
                 <TableHead>Person</TableHead>
+                <TableHead>Company</TableHead>
                 <TableHead>Connected to</TableHead>
-                <TableHead>In FoxAim</TableHead>
+                <TableHead>In Recruitcha GTM</TableHead>
                 <TableHead>Connected</TableHead>
                 <TableHead className="w-40" />
               </TableRow>
@@ -159,6 +173,7 @@ export function NetworkTable(p: {
                         </div>
                       </div>
                     </TableCell>
+                    <TableCell><CompanyCell company={r.company} /></TableCell>
                     <TableCell>
                       <div className="flex max-w-64 flex-wrap gap-1">
                         {r.teammates.map((t) => (
@@ -235,5 +250,41 @@ function Filter({ value, onChange, all, options }: { value: string; onChange: (v
         {options.map(([v, label]) => <SelectItem key={v} value={v}>{label}</SelectItem>)}
       </SelectContent>
     </Select>
+  );
+}
+
+const CONFIDENCE_LABEL = { high: "Confident match", medium: "Likely match", low: "Possible match" } as const;
+
+/** The company from the headline and, when matched, its size, funding and industry. */
+function CompanyCell({ company }: { company: NetworkPerson["company"] }) {
+  const m = company.match;
+  if (!m) {
+    return company.name
+      ? <div className="max-w-52"><p className="truncate text-sm">{company.name}</p><p className="text-[11px] text-muted-foreground/80">No company data</p></div>
+      : <span className="text-xs text-muted-foreground">—</span>;
+  }
+  const funding = m.funding_stage && m.funding_stage in FUNDING_STAGE_LABELS ? FUNDING_STAGE_LABELS[m.funding_stage as FundingStage] : null;
+  return (
+    <div className="max-w-56" title={`${CONFIDENCE_LABEL[m.confidence]}${company.name && company.name !== m.name ? ` · headline says "${company.name}"` : ""}`}>
+      <p className="flex items-center gap-1.5 truncate text-sm">
+        <span className={`size-1.5 shrink-0 rounded-full ${m.confidence === "high" ? "bg-emerald-500" : m.confidence === "medium" ? "bg-amber-500" : "bg-muted-foreground/40"}`} aria-label={CONFIDENCE_LABEL[m.confidence]} />
+        {m.linkedin_url ? <a href={m.linkedin_url} target="_blank" rel="noreferrer" className="truncate hover:underline">{m.name ?? company.name}</a> : <span className="truncate">{m.name ?? company.name}</span>}
+      </p>
+      <p className="truncate text-[11px] text-muted-foreground/80">
+        {[m.size ? `${m.size} employees` : null, funding, m.industries[0] ?? null].filter(Boolean).join(" · ") || m.domain || ""}
+      </p>
+    </div>
+  );
+}
+
+/** How many of each teammate's connections have a company and a company match. */
+function MatchCoverage({ stats }: { stats: { name: string; people: number; withCompany: number; matched: number; pending: number }[] }) {
+  const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
+  const pending = stats.some((s) => s.pending > 0);
+  return (
+    <p className="text-xs text-muted-foreground">
+      Companies matched: {stats.map((s) => `${s.name} ${pct(s.matched, s.people)}% (${s.matched.toLocaleString()} of ${s.people.toLocaleString()}; ${pct(s.withCompany, s.people)}% name a company in their headline)`).join(" · ")}
+      {pending && " · matching still in progress"}
+    </p>
   );
 }

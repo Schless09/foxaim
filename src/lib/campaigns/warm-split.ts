@@ -14,6 +14,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { check, UserFacingError } from "@/lib/actions";
 import type { Campaign, CampaignStep } from "@/lib/db/types";
+import { STEP_TRACKS, stepsForTrack, type CampaignTriggers, type StepTrack } from "./triggers";
 import { findTeamConnections, leadsForProspects, pickConnectedSender, summarizeTeamConnections, type FirstDegreeSummary } from "./team-connections";
 
 const IN_CHUNK = 100;
@@ -31,14 +32,26 @@ export function warmCampaignName(sourceName: string) {
   return sourceName.slice(0, 120 - suffix.length) + suffix;
 }
 
-/** The source sequence without connection requests; message steps are what warm leads need. */
-export function warmSteps(source: Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subject" | "template_id">[]) {
-  const kept = source.filter((s) => s.action !== "connection_request");
-  const steps = kept.map((s, i) => ({ action: s.action, delay_minutes: i === 0 ? 0 : s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i }));
-  if (!steps.some((s) => s.action === "message")) {
-    steps.push({ action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, position: steps.length });
+type SourceStep = Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subject" | "template_id"> & Partial<Pick<CampaignStep, "track" | "ai_mode" | "position">>;
+
+/**
+ * The sequence for leads who are already connected. Main track: the source's
+ * main sequence without connection requests, or, when the source starts its
+ * "When they accept" steps on acceptance, those steps (that's what an accepted
+ * lead gets). Reply and intent follow-ups keep their tracks; the "accept" and
+ * "not accepted" tracks can't apply to someone already connected.
+ */
+export function warmSteps(source: SourceStep[], triggers: Partial<Pick<CampaignTriggers, "on_accept">> = {}) {
+  const accepted = stepsForTrack(source, "accepted");
+  const mainSource = triggers.on_accept === "branch" && accepted.length ? accepted : stepsForTrack(source, "main").filter((s) => s.action !== "connection_request");
+  const main = mainSource.map((s, i) => ({ action: s.action, delay_minutes: i === 0 ? 0 : s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: "main" as StepTrack, ai_mode: s.ai_mode ?? null }));
+  if (!main.some((s) => s.action === "message" || s.action === "email" || s.action === "inmail")) {
+    main.push({ action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null });
   }
-  return steps;
+  const followUps = STEP_TRACKS.filter((t) => t !== "main" && t !== "accepted" && t !== "not_accepted").flatMap((t) =>
+    stepsForTrack(source, t).map((s) => ({ action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: t, ai_mode: s.ai_mode ?? null })),
+  );
+  return [...main, ...followUps].map((s, position) => ({ ...s, position }));
 }
 
 export type WarmSplitResult = {
@@ -150,6 +163,12 @@ export async function splitWarmLeads(
           window_start: source.window_start,
           window_end: source.window_end,
           stop_on_reply: source.stop_on_reply,
+          // Reply handling, mailbox and AI context carry over; acceptance triggers don't apply to connected leads.
+          on_linkedin_reply: source.on_linkedin_reply,
+          on_email_reply: source.on_email_reply,
+          reply_routes: source.reply_routes ?? {},
+          email_account_id: source.email_account_id ?? null,
+          ai_brief: source.ai_brief ?? "",
           missing_variable_policy: source.missing_variable_policy,
           variable_fallbacks: source.variable_fallbacks,
         })
@@ -157,7 +176,7 @@ export async function splitWarmLeads(
         .single(),
     ) as { id: string; name: string; status: string };
     const sourceSteps = check(await db.from("campaign_steps").select("*").eq("campaign_id", source.id).order("position")) as CampaignStep[];
-    check(await db.from("campaign_steps").insert(warmSteps(sourceSteps).map((s) => ({ ...s, workspace_id: workspaceId, campaign_id: created.id }))));
+    check(await db.from("campaign_steps").insert(warmSteps(sourceSteps, source).map((s) => ({ ...s, workspace_id: workspaceId, campaign_id: created.id }))));
     target = { ...created, created: true };
   }
 

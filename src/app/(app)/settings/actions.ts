@@ -9,7 +9,7 @@ import { isValidTimeZone } from "@/lib/engine/window";
 import { hasRole } from "@/lib/db/types";
 
 export const updateWorkspaceSettings = action(
-  z.object({ test_mode: z.boolean(), default_timezone: z.string().refine(isValidTimeZone, "Unknown timezone"), webhook_retention_days: z.number().int().min(1).max(90), contact_cooldown_days: z.number().int().min(0, "Use 0 to turn the cooldown off").max(45, "The cooldown can be at most 45 days") }),
+  z.object({ test_mode: z.boolean(), default_timezone: z.string().refine(isValidTimeZone, "Unknown timezone"), webhook_retention_days: z.number().int().min(1).max(90), default_contact_scope: z.enum(["all", "campaign_and_list"]), contact_cooldown_days: z.number().int().min(0, "Use 0 to turn the cooldown off").max(45, "The cooldown can be at most 45 days") }),
   async (input) => {
     const { supabase, workspace, user } = await requireWorkspace("admin");
     check(await supabase.from("workspace_settings").update(input).eq("workspace_id", workspace.id));
@@ -43,5 +43,17 @@ export const updateProfile = action(z.object({ full_name: z.string().trim().min(
   const { supabase, user } = await requireWorkspace("viewer");
   check(await supabase.from("profiles").update({ full_name }).eq("id", user.id));
   revalidatePath("/", "layout");
+  return { ok: true };
+});
+
+/** The workspace's AI knowledge: what every AI draft may draw on. Managers edit it (it changes what's sent). */
+export const updateAiKnowledge = action(z.object({ ai_knowledge: z.string().max(20000, "Keep it under 20,000 characters") }), async ({ ai_knowledge }) => {
+  const { workspace, user } = await requireWorkspace("manager");
+  await createAdminClient()
+    .from("workspace_settings")
+    .update({ ai_knowledge: ai_knowledge.trim(), ai_knowledge_updated_at: new Date().toISOString(), ai_knowledge_updated_by: user.id })
+    .eq("workspace_id", workspace.id);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "workspace.ai_knowledge_updated", metadata: { length: ai_knowledge.trim().length } });
+  revalidatePath("/settings");
   return { ok: true };
 });

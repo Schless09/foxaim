@@ -21,6 +21,20 @@ describe("Unipile client", () => {
     expect(JSON.parse(init!.body as string)).toEqual({ user_id: "ACoA1", message: "Hi" });
   });
 
+  it("asks for the experience section only when requested", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const f = vi.fn(async (..._args: [string, RequestInit?]) => json(200, { object: "UserProfile", id: "ACoA1" }));
+    const c = make(f);
+    await c.getUserProfile("acc_1", "jane", { withExperience: true });
+    await c.getUserProfile("acc_1", "jane");
+    const first = new URL(f.mock.calls[0][0]);
+    const second = new URL(f.mock.calls[1][0]);
+    expect(first.pathname).toBe("/v2/acc_1/users/jane");
+    expect(first.searchParams.get("variant")).toBe("linkedin_classic");
+    expect(first.searchParams.get("with_sections")).toBe("linkedin_experience");
+    expect(second.searchParams.has("with_sections")).toBe(false);
+  });
+
   it("uses users_ids and the inmail flag when starting chats", async () => {
     const f = vi.fn(async () => json(200, { object: "ChatStarted", chat_id: "c1", message_id: ["m1"] }));
     const r = await make(f).startChat("acc_1", { userId: "ACoA1", text: "Hello", inmail: true });
@@ -39,6 +53,15 @@ describe("Unipile client", () => {
     const b2 = JSON.parse((f.mock.calls[1] as unknown as [string, RequestInit])[1].body as string);
     expect(b1).toEqual({ providers: ["linkedin"], expires_on: "2027-01-01T00:00:00.000Z", redirect_uri: "https://app/cb", state: "s" });
     expect(b2).toEqual({ account_id: "acc_9", expires_on: "2027-01-01T00:00:00.000Z", redirect_uri: "https://app/cb", state: "s" });
+  });
+
+  it("deletes an account with DELETE /accounts/{id} and does not retry it", async () => {
+    const f = vi.fn(async () => json(502, { type: "provider/server_error" }));
+    await expect(make(f).deleteAccount("acc_9")).rejects.toBeInstanceOf(UnipileError);
+    expect(f).toHaveBeenCalledTimes(1);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://api.unipile.com/v2/accounts/acc_9");
+    expect(init.method).toBe("DELETE");
   });
 
   it("retries reads on transient errors", async () => {

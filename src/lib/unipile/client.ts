@@ -14,6 +14,9 @@ import type {
   Page,
   UnipileAccount,
   UnipileChat,
+  UnipileEmailAttendee,
+  UnipileEmailSender,
+  UnipileEmailSent,
   UnipileMessage,
   UnipileRelation,
   UnipileRelationRequest,
@@ -33,21 +36,49 @@ export type UnipileClientOptions = {
 };
 
 export interface UnipileApi {
-  createHostedAuthLink(args: { redirectUri: string; state: string; expiresOn: Date; reconnectAccountId?: string }): Promise<{ link: string }>;
+  createHostedAuthLink(args: HostedAuthArgs): Promise<{ link: string }>;
   getAccount(accountId: string): Promise<UnipileAccount>;
-  getUserProfile(accountId: string, identifier: string): Promise<UnipileUserProfile>;
+  /** Deletes the account from our Unipile application (ends its LinkedIn session there). */
+  deleteAccount(accountId: string): Promise<void>;
+  /** withExperience adds the experience section to the same call (no extra request). */
+  getUserProfile(accountId: string, identifier: string, opts?: { withExperience?: boolean }): Promise<UnipileUserProfile>;
   sendInvitation(accountId: string, args: { userId: string; message?: string }): Promise<UnipileRelationRequest>;
+  /** Withdraws an invitation this account sent (the id from sendInvitation / listSentInvitations). */
+  cancelInvitation(accountId: string, invitationId: string): Promise<void>;
   visitProfile(accountId: string, notifyVisitToken: string): Promise<void>;
   startChat(accountId: string, args: { userId: string; text: string; inmail?: boolean }): Promise<{ chat_id: string; message_id: string | null }>;
   sendMessage(accountId: string, chatId: string, text: string): Promise<{ message_id: string | null }>;
   listChats(accountId: string, args?: { cursor?: string; limit?: number; after?: string }): Promise<Page<UnipileChat>>;
   getChat(accountId: string, chatId: string): Promise<UnipileChat>;
+  /** The existing 1:1 chat(s) with a user, if any (GET /v2/{acc}/users/{user}/chat). */
+  getUserChat(accountId: string, userId: string): Promise<{ data: { chat_id: string; inbox_id?: string | null; has_history?: boolean | null }[] }>;
   listMessages(accountId: string, chatId: string, args?: { cursor?: string; limit?: number; after?: string }): Promise<Page<UnipileMessage>>;
   listRelations(accountId: string, args?: { cursor?: string; limit?: number }): Promise<Page<UnipileRelation>>;
   listSentInvitations(accountId: string, args?: { offset?: number; limit?: number }): Promise<Page<UnipileRelationRequest>>;
   getInmailCredits(accountId: string): Promise<{ classic?: number; recruiter?: number; sales_navigator?: number }>;
   createWebhookEndpoint(args: { url: string; events: readonly string[]; description?: string }): Promise<{ id: string; secret?: string }>;
+  sendEmail(accountId: string, args: SendEmailArgs): Promise<{ id: string | null; message_id: string | null }>;
+  listEmailSenders(accountId: string): Promise<UnipileEmailSender[]>;
+  getEmail(accountId: string, emailId: string): Promise<{ id: string; subject?: string | null; body_plain?: string | null }>;
 }
+
+export type HostedAuthArgs = {
+  redirectUri: string;
+  state: string;
+  expiresOn: Date;
+  reconnectAccountId?: string;
+  /** Providers offered on the hosted page for a NEW account. Defaults to LinkedIn. */
+  providers?: readonly string[];
+};
+
+export type SendEmailArgs = {
+  to: UnipileEmailAttendee[];
+  subject: string;
+  plainText: string;
+  html?: string;
+  replyToProviderId?: string;
+  customHeaders?: { name: string; value: string }[];
+};
 
 const enc = encodeURIComponent;
 
@@ -127,11 +158,11 @@ export class UnipileHttpClient implements UnipileApi {
   }
 
   // ---------------------------------------------------------------- accounts
-  createHostedAuthLink(args: { redirectUri: string; state: string; expiresOn: Date; reconnectAccountId?: string }) {
+  createHostedAuthLink(args: HostedAuthArgs) {
     const base = { expires_on: args.expiresOn.toISOString(), redirect_uri: args.redirectUri, state: args.state };
     const body = args.reconnectAccountId
       ? { ...base, account_id: args.reconnectAccountId }
-      : { ...base, providers: ["linkedin"] };
+      : { ...base, providers: args.providers?.length ? [...args.providers] : ["linkedin"] };
     return this.request<{ object: string; link: string }>("POST", "/auth/link", body);
   }
 
@@ -139,10 +170,15 @@ export class UnipileHttpClient implements UnipileApi {
     return this.request<UnipileAccount>("GET", `/accounts/${enc(accountId)}`);
   }
 
+  async deleteAccount(accountId: string) {
+    await this.request<unknown>("DELETE", `/accounts/${enc(accountId)}`);
+  }
+
   // ---------------------------------------------------------------- users
-  getUserProfile(accountId: string, identifier: string) {
+  getUserProfile(accountId: string, identifier: string, opts: { withExperience?: boolean } = {}) {
     return this.request<UnipileUserProfile>("GET", `/${enc(accountId)}/users/${enc(identifier)}`, undefined, {
       variant: "linkedin_classic",
+      with_sections: opts.withExperience ? "linkedin_experience" : undefined,
     });
   }
 
@@ -151,6 +187,11 @@ export class UnipileHttpClient implements UnipileApi {
       user_id: args.userId,
       ...(args.message ? { message: args.message } : {}),
     });
+  }
+
+  /** POST /v2/{acc}/users/me/relation-requests/{id}/cancel. Only ever pass ids of SENT requests: on a received one it refuses it. */
+  async cancelInvitation(accountId: string, invitationId: string) {
+    await this.request<unknown>("POST", `/${enc(accountId)}/users/me/relation-requests/${enc(invitationId)}/cancel`);
   }
 
   async visitProfile(accountId: string, notifyVisitToken: string) {
@@ -204,6 +245,10 @@ export class UnipileHttpClient implements UnipileApi {
     return this.request<UnipileChat>("GET", `/${enc(accountId)}/chats/${enc(chatId)}`);
   }
 
+  getUserChat(accountId: string, userId: string) {
+    return this.request<{ data: { chat_id: string; inbox_id?: string | null; has_history?: boolean | null }[] }>("GET", `/${enc(accountId)}/users/${enc(userId)}/chat`);
+  }
+
   listMessages(accountId: string, chatId: string, args: { cursor?: string; limit?: number; after?: string } = {}) {
     // LinkedIn Classic: on subsequent pages send only cursor (+limit).
     return this.request<Page<UnipileMessage>>("GET", `/${enc(accountId)}/chats/${enc(chatId)}/messages`, undefined, {
@@ -211,6 +256,30 @@ export class UnipileHttpClient implements UnipileApi {
       limit: args.limit ?? 30,
       ...(args.cursor ? {} : { after: args.after }),
     });
+  }
+
+  // ---------------------------------------------------------------- email
+  /** POST /v2/{acc}/emails/send. Mutating: never retried (outcome classified like other sends). */
+  async sendEmail(accountId: string, args: SendEmailArgs) {
+    const r = await this.request<UnipileEmailSent>("POST", `/${enc(accountId)}/emails/send`, {
+      to: args.to.map((a) => ({ email: a.email, ...(a.display_name ? { display_name: a.display_name } : {}) })),
+      subject: args.subject,
+      plain_text: args.plainText,
+      ...(args.html ? { html: args.html } : {}),
+      ...(args.replyToProviderId ? { reply_to_provider_id: args.replyToProviderId } : {}),
+      ...(args.customHeaders?.length ? { custom_headers: args.customHeaders } : {}),
+    });
+    return { id: r?.id || null, message_id: r?.message_id ?? null };
+  }
+
+  async listEmailSenders(accountId: string) {
+    const r = await this.request<{ data?: UnipileEmailSender[] }>("GET", `/${enc(accountId)}/email-senders`);
+    return r?.data ?? [];
+  }
+
+  /** GET /v2/{acc}/emails/{id}: used transiently to classify a reply (the body is not stored). */
+  getEmail(accountId: string, emailId: string) {
+    return this.request<{ id: string; subject?: string | null; body_plain?: string | null }>("GET", `/${enc(accountId)}/emails/${enc(emailId)}`);
   }
 
   // ---------------------------------------------------------------- webhooks

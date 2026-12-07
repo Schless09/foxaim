@@ -12,7 +12,9 @@ export type UnipileAccount = {
   name?: string | null;
   status: UnipileAccountStatus;
   is_locked?: boolean;
-  provider: string; // "linkedin"
+  /** The connected member's LinkedIn id (ACo...), same as provider_id. */
+  user_id?: string | null;
+  provider: string; // "linkedin" | "google" | "outlook" | "imap" ...
   created_at?: string;
   metadata?: {
     connection_method?: string;
@@ -40,8 +42,27 @@ export type UnipileUserProfile = {
     can_send_inmail?: boolean;
     is_open_profile?: boolean;
     is_premium?: boolean;
+    /** Only with the linkedin_experience section requested. Read defensively: not verified on a live account. */
+    experience?: UnipileExperience[] | null;
     [k: string]: unknown;
   } | null;
+};
+
+/** A position from the profile's experience section (v2, linkedin_classic). */
+export type UnipileExperience = {
+  job_title?: string | null;
+  company?: {
+    name?: string | null;
+    id?: string | null;
+    public_identifier?: string | null;
+    profile_url?: string | null;
+    [k: string]: unknown;
+  } | null;
+  /** Dates come as strings or {year, month}; null/absent ended_on means current. */
+  started_on?: unknown;
+  ended_on?: unknown;
+  location?: string | null;
+  [k: string]: unknown;
 };
 
 export type UnipileUser = {
@@ -107,6 +128,38 @@ export type UnipileChat = {
   updated_at?: string;
 };
 
+/** Email attendee (to / cc / from). */
+export type UnipileEmailAttendee = { email: string; display_name?: string | null };
+
+export type UnipileEmailSent = { object?: "EmailSent"; id: string; message_id?: string | null };
+
+export type UnipileEmailSender = {
+  object?: "EmailSender";
+  email: string;
+  is_primary: boolean;
+  verification_status?: "verified" | "pending" | "unknown";
+  display_name?: string | null;
+  is_default?: boolean;
+};
+
+/** Email object as delivered in email.new webhooks (only the fields we use). */
+export type UnipileEmail = {
+  object?: "Email";
+  id: string;
+  message_id?: string | null;
+  thread_id?: string | null;
+  subject?: string | null;
+  date?: string | null;
+  from?: UnipileEmailAttendee[] | UnipileEmailAttendee | null;
+  to?: UnipileEmailAttendee[] | null;
+  snippet?: string | null;
+  folders?: string[] | null;
+};
+
+/** Hosted Auth providers for mailboxes. */
+export const EMAIL_PROVIDERS = ["google", "outlook", "imap"] as const;
+export type EmailProvider = (typeof EMAIL_PROVIDERS)[number];
+
 export type Page<T> = { data: T[]; next_cursor?: string | null; has_more?: boolean };
 
 /** Webhook event envelope (POST body delivered to our endpoint). */
@@ -138,4 +191,6 @@ export const SUBSCRIBED_WEBHOOK_EVENTS = [
   "message.receipt.delivery",
   "chat.update",
   "relation.new",
+  "email.new",
+  "email.new.bounce",
 ] as const;

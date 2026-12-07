@@ -4,10 +4,13 @@ import { z } from "zod";
 import { action, check, UserFacingError } from "@/lib/actions";
 import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { startHostedAuth } from "@/lib/sync/accounts";
+import { deleteUnipileAccount, startHostedAuth } from "@/lib/sync/accounts";
+import { forgetAccountConnections } from "@/lib/sync/connections";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
+import { holdEmailJobs } from "@/lib/campaigns/email-hold";
+import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, revokeConnectLink } from "@/lib/accounts/connect-links";
 
 async function loadAccount(accountId: string, min: "manager" | "admin") {
   const ctx = await requireWorkspace(min);
@@ -28,6 +31,31 @@ export const reconnectAccount = action(z.object({ accountId: z.string().uuid() }
   await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
   const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id, reconnectAccountId: accountId });
   return { link };
+});
+
+export const createAccountConnectLink = action(
+  z.object({
+    label: z.string().trim().max(80).optional(),
+    expiresInDays: z.union(CONNECT_LINK_EXPIRY_DAYS.map((d) => z.literal(d)) as unknown as [z.ZodLiteral<1>, z.ZodLiteral<7>, z.ZodLiteral<30>]),
+    singleUse: z.boolean(),
+  }),
+  async ({ label, expiresInDays, singleUse }) => {
+    const { workspace, user } = await requireWorkspace("manager");
+    await enforceRateLimit(`connect-link:${user.id}`, 20, 3600);
+    const link = await createConnectLink({ workspaceId: workspace.id, userId: user.id, label, expiresInDays, singleUse });
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "connect_link.created", entityType: "connect_link", entityId: link.id, metadata: { label: label || null, expires_in_days: expiresInDays, single_use: singleUse } });
+    revalidatePath("/accounts");
+    return { url: link.url };
+  },
+);
+
+export const revokeAccountConnectLink = action(z.object({ linkId: z.string().uuid() }), async ({ linkId }) => {
+  const { workspace, user } = await requireWorkspace("manager");
+  const done = await revokeConnectLink({ workspaceId: workspace.id, linkId, userId: user.id });
+  if (!done) throw new UserFacingError("Link not found or already turned off");
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "connect_link.revoked", entityType: "connect_link", entityId: linkId });
+  revalidatePath("/accounts");
+  return { ok: true };
 });
 
 export const setAccountPaused = action(z.object({ accountId: z.string().uuid(), paused: z.boolean() }), async ({ accountId, paused }) => {
@@ -55,6 +83,15 @@ export const setPrimarySender = action(z.object({ accountId: z.string().uuid().n
   const { workspace, user } = accountId ? await loadAccount(accountId, "manager") : await requireWorkspace("manager");
   check(await createAdminClient().from("workspace_settings").update({ primary_sender_account_id: accountId }).eq("workspace_id", workspace.id));
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "workspace.primary_sender_set", entityType: "linkedin_account", entityId: accountId ?? undefined });
+  revalidatePath("/accounts");
+  return { ok: true };
+});
+
+/** Whether this account records everyone it connects with or messages, or only campaign and network-list contacts. */
+export const setAccountContactScope = action(z.object({ accountId: z.string().uuid(), scope: z.enum(["all", "campaign_and_list"]) }), async ({ accountId, scope }) => {
+  const { workspace, user } = await loadAccount(accountId, "manager");
+  check(await createAdminClient().from("linkedin_accounts").update({ contact_scope: scope }).eq("id", accountId).eq("workspace_id", workspace.id));
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.contact_scope_updated", entityType: "linkedin_account", entityId: accountId, metadata: { scope } });
   revalidatePath("/accounts");
   return { ok: true };
 });
@@ -89,14 +126,87 @@ export const updateAccountSettings = action(
   },
 );
 
-/** Removes the account from this workspace. Pending activity stops immediately. */
+/** Removes the account from this workspace and deletes it in Unipile. Pending activity stops immediately. */
 export const disconnectAccount = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {
   const { workspace, user, account } = await loadAccount(accountId, "admin");
   const admin = createAdminClient();
   await admin.from("linkedin_accounts").update({ deleted_at: new Date().toISOString(), status: "removed", is_paused: true }).eq("id", accountId).eq("workspace_id", workspace.id);
   await admin.rpc("engine_cancel_account_jobs", { p_account_id: accountId, p_reason: "account_removed" });
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.removed", entityType: "linkedin_account", entityId: accountId });
+  await forgetAccountConnections(accountId, admin);
+  const unipileDeleted = await deleteUnipileAccount(account.unipile_account_id as string);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.removed", entityType: "linkedin_account", entityId: accountId, metadata: { unipile_account_id: account.unipile_account_id, unipile_deleted: unipileDeleted } });
   await recordActivity({ workspaceId: workspace.id, kind: "account_disconnected", title: `${account.display_name ?? "Account"} removed`, accountId });
   revalidatePath("/accounts");
+  return { ok: true, unipileDeleted };
+});
+
+// ----------------------------------------------------------------------------- email accounts
+
+async function loadEmailAccount(emailAccountId: string, min: "manager" | "admin") {
+  const ctx = await requireWorkspace(min);
+  const { data } = await ctx.supabase.from("email_accounts").select("*").eq("id", emailAccountId).eq("workspace_id", ctx.workspace.id).is("deleted_at", null).maybeSingle();
+  if (!data) throw new UserFacingError("Email account not found");
+  return { ...ctx, emailAccount: data };
+}
+
+/** Hosted Auth for a Google, Outlook or IMAP mailbox (used by campaign email steps). */
+export const connectEmailAccount = action(z.object({}), async () => {
+  const { workspace, user } = await requireWorkspace("manager");
+  await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
+  const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id, channel: "email" });
+  return { link };
+});
+
+export const reconnectEmailAccount = action(z.object({ emailAccountId: z.string().uuid() }), async ({ emailAccountId }) => {
+  const { workspace, user } = await loadEmailAccount(emailAccountId, "manager");
+  await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
+  const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id, channel: "email", reconnectAccountId: emailAccountId });
+  return { link };
+});
+
+export const setEmailAccountPaused = action(z.object({ emailAccountId: z.string().uuid(), paused: z.boolean() }), async ({ emailAccountId, paused }) => {
+  const { supabase, workspace, user } = await loadEmailAccount(emailAccountId, "manager");
+  // Pending email jobs are held by the email safety gate while the mailbox is paused.
+  check(
+    await supabase
+      .from("email_accounts")
+      .update(paused ? { is_paused: true, paused_reason: "Paused manually", paused_at: new Date().toISOString() } : { is_paused: false, paused_reason: null, paused_at: null, next_action_at: null })
+      .eq("id", emailAccountId),
+  );
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: paused ? "email_account.paused" : "email_account.resumed", entityType: "email_account", entityId: emailAccountId });
+  revalidatePath("/accounts");
   return { ok: true };
+});
+
+export const updateEmailAccountSettings = action(
+  z
+    .object({
+      emailAccountId: z.string().uuid(),
+      daily_email_limit: z.number().int().min(0).max(500),
+      min_interval_seconds: z.number().int().min(30, "At least 30 seconds").max(7200),
+      max_interval_seconds: z.number().int().min(30).max(14400),
+      timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
+    })
+    .refine((v) => v.max_interval_seconds >= v.min_interval_seconds, { message: "Max interval must be ≥ min interval", path: ["max_interval_seconds"] }),
+  async ({ emailAccountId, ...settings }) => {
+    const { supabase, workspace, user } = await loadEmailAccount(emailAccountId, "manager");
+    check(await supabase.from("email_accounts").update(settings).eq("id", emailAccountId).eq("workspace_id", workspace.id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "email_account.settings_updated", entityType: "email_account", entityId: emailAccountId, metadata: settings });
+    revalidatePath("/accounts");
+    return { ok: true };
+  },
+);
+
+/** Detaches the mailbox and deletes it in Unipile: campaigns stop using it and their pending emails are put on hold. */
+export const removeEmailAccount = action(z.object({ emailAccountId: z.string().uuid() }), async ({ emailAccountId }) => {
+  const { workspace, user, emailAccount } = await loadEmailAccount(emailAccountId, "admin");
+  const admin = createAdminClient();
+  await admin.from("email_accounts").update({ deleted_at: new Date().toISOString(), status: "removed", is_paused: true }).eq("id", emailAccountId).eq("workspace_id", workspace.id);
+  await admin.from("campaigns").update({ email_account_id: null }).eq("workspace_id", workspace.id).eq("email_account_id", emailAccountId);
+  await holdEmailJobs(workspace.id, emailAccountId);
+  const unipileDeleted = await deleteUnipileAccount(emailAccount.unipile_account_id as string);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "email_account.removed", entityType: "email_account", entityId: emailAccountId, metadata: { unipile_account_id: emailAccount.unipile_account_id, unipile_deleted: unipileDeleted } });
+  await recordActivity({ workspaceId: workspace.id, kind: "account_disconnected", title: `${emailAccount.email_address ?? "Email account"} removed` });
+  revalidatePath("/accounts");
+  return { ok: true, unipileDeleted };
 });

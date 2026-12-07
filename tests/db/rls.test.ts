@@ -52,7 +52,8 @@ describe.skipIf(!dbEnabled)("tenant isolation & RLS", () => {
   });
 
   it("updates to foreign rows silently affect nothing (no IDOR)", async () => {
-    const r = await asUser(pool, bob, (c) => c.query("update linkedin_accounts set is_paused = true where id = $1", [accountA]));
+    const p = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'i','idor/a') returning id", [wsA])).rows[0].id;
+    const r = await asUser(pool, bob, (c) => c.query("update prospects set company = 'x' where id = $1", [p]));
     expect(r.rowCount).toBe(0);
   });
 
@@ -66,7 +67,7 @@ describe.skipIf(!dbEnabled)("tenant isolation & RLS", () => {
     await expect(
       asUser(pool, member, (c) => c.query("insert into campaigns (workspace_id, name) values ($1,'c')", [wsA])),
     ).rejects.toThrow(/row-level security/);
-    const upd = await asUser(pool, member, (c) => c.query("update linkedin_accounts set is_paused = true where id = $1", [accountA]));
+    const upd = await asUser(pool, member, (c) => c.query("update campaigns set name = 'x' where workspace_id = $1", [wsA]));
     expect(upd.rowCount).toBe(0);
   });
 
@@ -92,7 +93,7 @@ describe.skipIf(!dbEnabled)("tenant isolation & RLS", () => {
         c.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key) values ($1,$2,'message','x')", [wsA, accountA]),
       ),
     ).rejects.toThrow(/row-level security/);
-    await expect(asUser(pool, alice, (c) => c.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_x')", [wsA]))).rejects.toThrow(/row-level security/);
+    await expect(asUser(pool, alice, (c) => c.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_x')", [wsA]))).rejects.toThrow(/permission denied/);
     await expect(asUser(pool, alice, (c) => c.query("select engine_claim_job(gen_random_uuid())"))).rejects.toThrow(/permission denied/);
   });
 
@@ -112,5 +113,35 @@ describe.skipIf(!dbEnabled)("tenant isolation & RLS", () => {
     const ws = await asUser(pool, bob, (c) => c.query("select id from workspaces order by created_at"));
     expect(ws.rows.map((r) => r.id)).toContain(wsA);
     await expect(asUser(pool, bob, (c) => c.query("select accept_invitation('tok123')"))).rejects.toThrow(/invalid or expired/);
+  });
+  it("engine-owned account state is not writable by any user, even owners", async () => {
+    // Pacing, health and removal state feed the safety gate: only the service role may change them.
+    await expect(
+      asUser(pool, alice, (c) => c.query("update linkedin_accounts set status = 'running', next_action_at = null, burst_count = 0 where id = $1", [accountA])),
+    ).rejects.toThrow(/permission denied/);
+    const mailbox = (await pool.query("insert into email_accounts (workspace_id, unipile_account_id, provider, status) values ($1,'mb_a','google','disconnected') returning id", [wsA])).rows[0].id;
+    // Mailbox safeguards stay editable by managers+...
+    const ok = await asUser(pool, alice, (c) => c.query("update email_accounts set daily_email_limit = 10, timezone = 'Europe/Paris' where id = $1", [mailbox]));
+    expect(ok.rowCount).toBe(1);
+    // ...but not its health or pacing.
+    await expect(
+      asUser(pool, alice, (c) => c.query("update email_accounts set status = 'running', next_action_at = null where id = $1", [mailbox])),
+    ).rejects.toThrow(/permission denied/);
+  });
+
+  it("set-based policies keep the same visibility rules", async () => {
+    // Every membership-based policy uses the set form now.
+    const left = await pool.query("select count(*)::int n from pg_policies where schemaname = 'public' and (qual ~ 'has_workspace_role\\(workspace_id' or with_check ~ 'has_workspace_role\\(workspace_id')");
+    expect(left.rows[0].n).toBe(0);
+    // A fresh tenant (bob joined workspace A through an invitation earlier in this file).
+    const carol = await createUser(pool, "carol@c.com");
+    const wsC = (await asUser(pool, carol, (c) => c.query("select create_company('Gamma') as r"))).rows[0].r.workspace_id;
+    await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'p','rls/p-a'),($2,'p','rls/p-c')", [wsA, wsC]);
+    const seenBy = async (u: string) => (await asUser(pool, u, (c) => c.query("select workspace_id from prospects where linkedin_url_normalized like 'rls/%'"))).rows.map((r) => r.workspace_id);
+    expect(await seenBy(viewer)).toEqual([wsA]);
+    expect(await seenBy(carol)).toEqual([wsC]);
+    expect(await seenBy(bob)).toEqual([wsA]);
+    const outsider = await createUser(pool, "nobody@c.com");
+    expect(await seenBy(outsider)).toEqual([]);
   });
 });

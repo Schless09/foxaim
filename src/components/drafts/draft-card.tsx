@@ -1,0 +1,97 @@
+"use client";
+import { useState, useTransition } from "react";
+import Link from "next/link";
+import { formatDistanceToNowStrict } from "date-fns";
+import { AlertTriangle, Check, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { approveDraft, discardDraft, regenerateDraft } from "@/app/(app)/drafts/actions";
+
+export type DraftView = {
+  id: string;
+  source: "step" | "reply";
+  channel: "linkedin" | "email";
+  action: string;
+  subject: string | null;
+  body: string;
+  ai_body: string;
+  review_reason: string | null;
+  model: string;
+  created_at: string;
+  error: string | null;
+  prospectName: string;
+  prospectLine?: string | null;
+  campaign?: { id: string; name: string } | null;
+  stepLabel?: string | null;
+  conversationId?: string | null;
+};
+
+const ACTION_LABEL: Record<string, string> = { message: "LinkedIn message", inmail: "InMail", email: "Email", manual_message: "LinkedIn reply" };
+
+/** Review card for one AI draft: edit, approve, regenerate with guidance, or discard. */
+export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftView; compact?: boolean; onDone?: () => void }) {
+  const [subject, setSubject] = useState(d.subject ?? "");
+  const [body, setBody] = useState(d.body);
+  const [guidance, setGuidance] = useState("");
+  const [showGuide, setShowGuide] = useState(false);
+  const [pending, start] = useTransition();
+  const hasSubject = d.channel === "email" || d.action === "inmail";
+  const edited = body !== d.body || (hasSubject && subject !== (d.subject ?? ""));
+
+  const run = (fn: () => Promise<{ ok: boolean; error?: string }>, success: string) =>
+    start(async () => {
+      const r = await fn();
+      if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
+      toast.success(success);
+      onDone?.();
+    });
+
+  return (
+    <div className={cn("rounded-xl border bg-card", !compact && "shadow-xs")}>
+      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm">
+        <Sparkles className="size-4 text-brand" />
+        <span className="font-medium">{compact ? "AI suggested reply" : d.prospectName}</span>
+        {!compact && d.prospectLine && <span className="truncate text-xs text-muted-foreground">{d.prospectLine}</span>}
+        <span className="ml-auto text-xs text-muted-foreground">
+          {ACTION_LABEL[d.action] ?? d.action}
+          {d.campaign && !compact ? <> · <Link href={`/campaigns/${d.campaign.id}`} className="underline-offset-2 hover:underline">{d.campaign.name}</Link></> : null}
+          {d.stepLabel ? ` · ${d.stepLabel}` : ""} · {formatDistanceToNowStrict(new Date(d.created_at), { addSuffix: true })}
+        </span>
+      </div>
+      <div className="space-y-3 p-4">
+        {d.review_reason && (
+          <p className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{d.review_reason}</p>
+        )}
+        {d.error && <p className="text-xs text-destructive">{d.error}</p>}
+        {hasSubject && <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" maxLength={200} aria-label="Subject" />}
+        <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={compact ? 4 : 6} aria-label="Message" />
+        {showGuide && (
+          <div className="flex gap-2">
+            <Input value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="e.g. shorter, mention our free trial, more formal" maxLength={500} />
+            <Button variant="outline" size="sm" disabled={pending} onClick={() => run(() => regenerateDraft({ draftId: d.id, guidance: guidance || null }), "New draft ready")}>
+              {pending ? <Loader2 className="animate-spin" /> : <RefreshCw />} Rewrite
+            </Button>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={pending || !body.trim()} onClick={() => run(async () => {
+            const r = await approveDraft({ draftId: d.id, subject: hasSubject ? subject || null : null, body });
+            if (r.ok && r.data.outcome === "simulated") toast.message("Simulated (test mode): not sent to LinkedIn");
+            if (r.ok && r.data.outcome === "unknown") toast.warning("Delivery couldn't be confirmed. We'll verify before any retry.");
+            return r;
+          }, d.source === "reply" ? "Sent" : "Approved: it goes out with the next sends, within the account's limits")}>
+            {pending ? <Loader2 className="animate-spin" /> : <Check />} {d.source === "reply" ? "Send" : "Approve"}
+          </Button>
+          <Button variant="outline" size="sm" disabled={pending} onClick={() => setShowGuide((v) => !v)}><RefreshCw /> Rewrite…</Button>
+          <Button variant="ghost" size="sm" className="hover:text-destructive" disabled={pending} onClick={() => run(() => discardDraft({ draftId: d.id }), d.source === "step" ? "Discarded: this step is skipped for them" : "Discarded")}>
+            <Trash2 /> Discard
+          </Button>
+          <span className="ml-auto text-[11px] text-muted-foreground">{edited ? "Edited · " : ""}{d.model === "mock" ? "placeholder (dev mode)" : `written by ${d.model}`}</span>
+        </div>
+      </div>
+    </div>
+  );
+}

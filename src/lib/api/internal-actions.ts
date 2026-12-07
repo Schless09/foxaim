@@ -29,6 +29,8 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   createWorkspace: { reason: "Workspace setup happens in the app; API keys are scoped to one workspace." },
   switchWorkspace: { reason: "Browser session preference (active workspace cookie)." },
   renameWorkspace: { reason: "Workspace administration: admin UI only." },
+  setWorkspaceLogo: { reason: "Workspace branding: admin UI only." },
+  removeWorkspaceLogo: { reason: "Workspace branding: admin UI only." },
   markNotificationsRead: { reason: "In-app notification UI state." },
   updateProfile: { reason: "A person's own profile; edited in the app." },
 
@@ -49,9 +51,13 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   // LinkedIn accounts
   connectAccount: { reason: linkedinAccount },
   reconnectAccount: { reason: linkedinAccount },
+  createAccountConnectLink: { reason: "Share links let someone attach a LinkedIn account to the workspace: a credential, so humans create them in the app." },
+  revokeAccountConnectLink: { reason: credentials },
+  startConnectFromLink: { reason: "Public page for the person holding a share link; starts Unipile hosted auth in their browser." },
   disconnectAccount: { reason: "Removes a LinkedIn account and stops its campaigns: humans only." },
   setAccountPaused: { reason: "Account-level sending control; needs an accounts:write scope first.", later: true },
   updateAccountSettings: { reason: "Daily limits and sending safety settings: humans only." },
+  setAccountContactScope: { reason: "Privacy control over what a teammate's LinkedIn account records: humans only." },
   setPrimarySender: { reason: "Workspace sender routing: which LinkedIn account messages warm leads. Account management stays in the app." },
 
   // Campaigns
@@ -92,6 +98,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   // Inbox
   sendReply: { reason: "Sends a LinkedIn message as the user: never from an assistant without a review flow." },
   markRead: { reason: "Inbox UI state: whether someone has read a conversation." },
+  loadEarlierMessages: { reason: "Inbox UI: pulls a conversation's earlier LinkedIn messages once, when someone opens it." },
   setConversationStatus: { reason: "Inbox triage; candidate for an inbox scope.", later: true },
   dismissNewConnection: { reason: "Inbox UI state: hides a new-connection card." },
 
@@ -101,4 +108,24 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   deleteTemplate: { reason: "Destructive; app only." },
   createFolder: { reason: "Template organization UI." },
   deleteFolder: { reason: "Template organization UI." },
+
+  // Email accounts (mailboxes used by campaign email steps)
+  connectEmailAccount: { reason: "Connecting a mailbox needs Unipile's hosted auth in a browser." },
+  reconnectEmailAccount: { reason: "Connecting a mailbox needs Unipile's hosted auth in a browser." },
+  setEmailAccountPaused: { reason: "Pausing or resuming sending is a safety control: app only." },
+  updateEmailAccountSettings: { reason: "Daily limits and pacing are safety controls: app only." },
+  removeEmailAccount: { reason: "Removes a connected mailbox (credential management): app only." },
+  setCampaignEmailAccount: { reason: needsCampaignsWrite, later: true },
+
+  // AI drafts: reviewed by a person in the app by design
+  approveDraft: { reason: "Sends an AI-written message: always a person's decision in the app." },
+  discardDraft: { reason: "Part of the human review of AI drafts (skips a campaign step)." },
+  regenerateDraft: { reason: "Part of the human review of AI drafts." },
+  // Hand-offs to Aimfox: a person approves each one by design
+  approveHandoffs: { reason: "Adds leads to another tool's outreach campaign (Aimfox); approval must stay a human action." },
+  postHandoffsToSlack: { reason: "Posts waiting hand-offs to the team's Slack channel; a button for people checking Slack setup, not something clients need." },
+  dismissHandoffs: { reason: "Part of the human review of hand-offs." },
+  draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
+  dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },
+  updateAiKnowledge: { reason: "Changes what every AI-written message may say; needs a write scope and a review flow first.", later: true },
 };

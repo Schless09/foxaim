@@ -4,8 +4,8 @@
  * calls and never touches LinkedIn.
  */
 import { UnipileError } from "./errors";
-import type { UnipileApi } from "./client";
-import type { UnipileAccount, UnipileChat, UnipileMessage, UnipileRelation, UnipileRelationRequest, UnipileUserProfile } from "./types";
+import type { HostedAuthArgs, SendEmailArgs, UnipileApi } from "./client";
+import type { UnipileEmailSender, UnipileAccount, UnipileChat, UnipileMessage, UnipileRelation, UnipileRelationRequest, UnipileUserProfile, UnipileExperience } from "./types";
 
 export type MockCall = { method: string; args: unknown[] };
 
@@ -14,7 +14,10 @@ export class MockUnipile implements UnipileApi {
   accounts = new Map<string, UnipileAccount>();
   invitations: UnipileRelationRequest[] = [];
   relations: UnipileRelation[] = [];
+  /** Experience returned for an identifier when the section is requested. */
+  experience = new Map<string, UnipileExperience[]>();
   chats = new Map<string, { accountId: string; userId: string; messages: UnipileMessage[] }>();
+  emails: { id: string; accountId: string; args: SendEmailArgs }[] = [];
   /** Force the next call of a method to throw. */
   failures = new Map<string, UnipileError>();
   private seq = 0;
@@ -35,14 +38,20 @@ export class MockUnipile implements UnipileApi {
     return `${prefix}_mock_${Date.now().toString(36)}${this.seq}`;
   }
 
-  async createHostedAuthLink(args: { redirectUri: string; state: string; expiresOn: Date; reconnectAccountId?: string }) {
+  async createHostedAuthLink(args: HostedAuthArgs) {
     this.record("createHostedAuthLink", args);
-    const accountId = args.reconnectAccountId ?? this.id("acc");
-    this.accounts.set(accountId, { object: "Account", id: accountId, name: "Mock LinkedIn User", status: "running", provider: "linkedin" });
+    const wantsEmail = Boolean(args.providers?.length) && !args.providers!.includes("linkedin");
+    // Email mock accounts carry a marker in their id so getAccount() still knows
+    // the provider after a dev-server reload wipes this in-memory instance.
+    const accountId = args.reconnectAccountId ?? (wantsEmail ? this.id("acc").replace("acc_mock_", "acc_mock_email_") : this.id("acc"));
+    const existing = this.accounts.get(accountId) ?? null;
+    const fresh = existing ?? mockAccount(accountId);
+    const provider = fresh.provider;
+    this.accounts.set(accountId, fresh);
     // Simulates Unipile's redirect back to our callback with account_id + state.
     const url = new URL(args.redirectUri, this.appUrl);
     url.searchParams.set("account_id", accountId);
-    url.searchParams.set("provider", "linkedin");
+    url.searchParams.set("provider", provider);
     url.searchParams.set("state", args.state);
     return { link: url.toString() };
   }
@@ -50,15 +59,18 @@ export class MockUnipile implements UnipileApi {
   async getAccount(accountId: string): Promise<UnipileAccount> {
     this.record("getAccount", accountId);
     if (accountId.startsWith("acc_mock_") || this.accounts.has(accountId)) {
-      return (
-        this.accounts.get(accountId) ?? { object: "Account", id: accountId, name: "Mock LinkedIn User", status: "running", provider: "linkedin" }
-      );
+      return this.accounts.get(accountId) ?? mockAccount(accountId);
     }
     throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Account not found" });
   }
 
-  async getUserProfile(accountId: string, identifier: string): Promise<UnipileUserProfile> {
-    this.record("getUserProfile", accountId, identifier);
+  async deleteAccount(accountId: string) {
+    this.record("deleteAccount", accountId);
+    this.accounts.delete(accountId);
+  }
+
+  async getUserProfile(accountId: string, identifier: string, opts: { withExperience?: boolean } = {}): Promise<UnipileUserProfile> {
+    this.record("getUserProfile", accountId, identifier, opts);
     if (identifier === "me") {
       return { id: `ACoMe${accountId.slice(-6)}`, public_identifier: "mock-sender", display_name: "Mock Sender", first_name: "Mock", last_name: "Sender", profile_url: "https://www.linkedin.com/in/mock-sender" };
     }
@@ -75,6 +87,7 @@ export class MockUnipile implements UnipileApi {
         relation_request_status: pending ? "PENDING" : null,
         notify_visit_token: `visit_${providerId}`,
         can_send_inmail: true,
+        ...(opts.withExperience ? { experience: this.experience.get(identifier) ?? [] } : {}),
       },
     };
   }
@@ -132,6 +145,12 @@ export class MockUnipile implements UnipileApi {
     return { id: chatId, is_1to1: true, user_id: c.userId };
   }
 
+  async getUserChat(accountId: string, userId: string) {
+    this.record("getUserChat", accountId, userId);
+    const found = [...this.chats.entries()].filter(([, c]) => c.accountId === accountId && c.userId === userId);
+    return { data: found.map(([id, c]) => ({ chat_id: id, has_history: c.messages.length > 0 })) };
+  }
+
   async listMessages(accountId: string, chatId: string) {
     this.record("listMessages", accountId, chatId);
     return { data: this.chats.get(chatId)?.messages ?? [], next_cursor: null };
@@ -140,6 +159,11 @@ export class MockUnipile implements UnipileApi {
   async listRelations(accountId: string) {
     this.record("listRelations", accountId);
     return { data: [...this.relations].reverse(), next_cursor: null };
+  }
+
+  async cancelInvitation(accountId: string, invitationId: string) {
+    this.record("cancelInvitation", accountId, { invitationId });
+    this.invitations = this.invitations.filter((i) => i.id !== invitationId);
   }
 
   async listSentInvitations(accountId: string) {
@@ -152,8 +176,37 @@ export class MockUnipile implements UnipileApi {
     return { classic: 0 };
   }
 
+  async sendEmail(accountId: string, args: SendEmailArgs) {
+    this.record("sendEmail", accountId, args);
+    const id = this.id("mail");
+    this.emails.push({ id, accountId, args });
+    return { id, message_id: `<${id}@mock.unipile>` };
+  }
+
+  async listEmailSenders(accountId: string): Promise<UnipileEmailSender[]> {
+    this.record("listEmailSenders", accountId);
+    const a = this.accounts.get(accountId);
+    return [{ object: "EmailSender", email: a?.name && a.name.includes("@") ? a.name : "mock.sender@example.com", display_name: "Mock Sender", is_primary: true, verification_status: "verified" }];
+  }
+
+  /** Inbound emails the mock should return from getEmail (tests can seed it). */
+  inbox = new Map<string, { subject?: string; body_plain?: string }>();
+
+  async getEmail(accountId: string, emailId: string) {
+    this.record("getEmail", accountId, emailId);
+    const e = this.inbox.get(emailId);
+    if (!e) throw new UnipileError({ status: 404, type: "api/resource_not_found", message: "Email not found" });
+    return { id: emailId, ...e };
+  }
+
   async createWebhookEndpoint(args: { url: string; events: readonly string[] }) {
     this.record("createWebhookEndpoint", args);
     return { id: this.id("we"), secret: "mock-webhook-secret" };
   }
+}
+
+function mockAccount(id: string): UnipileAccount {
+  return id.startsWith("acc_mock_email_")
+    ? { object: "Account", id, name: "mock.sender@example.com", status: "running", provider: "google" }
+    : { object: "Account", id, name: "Mock LinkedIn User", status: "running", provider: "linkedin" };
 }

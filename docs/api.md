@@ -1,13 +1,13 @@
-# FoxAim public API (v1)
+# Recruitcha GTM public API (v1)
 
-Base URL: `https://foxaim.vercel.app/api/v1`
+Base URL: `https://gtm.recruitcha.com/api/v1`
 
 Use it to read campaigns and add LinkedIn prospects to them from scripts,
 automation tools, or AI clients (Claude, Cursor, Codex).
 
 ## Authentication
 
-Create a key in FoxAim (Settings → API keys). Keys look like `fxa_...` and are
+Create a key in Recruitcha GTM (Settings → API keys). Keys look like `fxa_...` and are
 shown once. Send the key on every request:
 
 ```
@@ -33,7 +33,7 @@ Rate limit: 120 requests per minute per key. Over the limit you get `429` with a
 ## OpenAPI
 
 A machine-readable OpenAPI 3.1 spec is published at
-`https://foxaim.vercel.app/api/v1/openapi.json` (no key needed). Import it into
+`https://gtm.recruitcha.com/api/v1/openapi.json` (no key needed). Import it into
 Postman, Zapier, Make or an SDK generator. It is generated from the same
 definitions as the API and the MCP tools, so it is always current.
 
@@ -86,7 +86,10 @@ The campaign, its sequence, and which personalization variables prospects need.
   "campaign": { "id": "…", "name": "Founders", "status": "active", "audience": "business_development",
                 "accepts_prospects": true,
                 "sending": "Active: new prospects are assigned to a sender and start …",
-                "prospect_count": 120, "sender_count": 2, "schedule": { … } },
+                "prospect_count": 120, "sender_count": 2, "schedule": { … },
+                "triggers": { "on_accept": "branch", "on_not_accepted": "stop", "invite_timeout_days": 10, "withdraw_on_timeout": true,
+                              "on_linkedin_reply": "stop", "on_email_reply": "branch",
+                              "reply_routes": { "interested": "branch", "out_of_office": "snooze" } } },
   "variables": {
     "used": ["company", "first_name", "pain_point"],
     "standard": ["company", "first_name"],
@@ -95,9 +98,24 @@ The campaign, its sequence, and which personalization variables prospects need.
     "fallbacks": { "company": "your team" },
     "policy": "fallback"
   },
-  "steps": [{ "position": 0, "action": "connection_request", "delay_minutes": 0, "body": "Hi {{first_name}} …" }]
+  "steps": [
+    { "track": "main", "position": 0, "action": "connection_request", "delay_minutes": 0, "body": "Hi {{first_name}} …" },
+    { "track": "accepted", "position": 1, "action": "email", "delay_minutes": 0, "subject": "Great to connect", "body": "…" }
+  ]
 }
 ```
+
+`track` says which part of the campaign a step belongs to: `main` (the sequence every prospect starts
+on), or the steps a trigger starts: `accepted` (invitation accepted), `not_accepted` (no acceptance
+after `invite_timeout_days`), `linkedin_reply` or `email_reply`. A trigger set to `branch` runs its
+track; `stop` ends the prospect's sequence; `continue` (acceptance and replies) keeps the main sequence going.
+With `withdraw_on_timeout` (the default for new campaigns), an invitation still pending after
+`invite_timeout_days` is also withdrawn on LinkedIn, within the sender's working hours and daily limits.
+
+`reply_routes` maps a reply's AI-detected intent (`interested`, `question`, `not_now`, `referral`,
+`not_interested`, `out_of_office`, `unsubscribe`, `other`) to `channel` (use the LinkedIn / email reply
+trigger), `stop`, `continue`, `branch` (run the `intent_<intent>` track) or, for `out_of_office`, `snooze`.
+Intents not listed use their default: `snooze` for out of office, `stop` for unsubscribe, `channel` otherwise.
 
 Prospects missing a `required` variable are skipped when the message is sent.
 Send custom variables in `custom_fields`.
@@ -167,7 +185,7 @@ Behaviour:
 - Existing prospects are reused as they are. Their custom fields are updated
   from the request, but standard fields (name, company, …) are not overwritten.
 - Adding prospects never launches or resumes a campaign. In a draft or paused
-  campaign they wait until someone starts it in FoxAim.
+  campaign they wait until someone starts it in Recruitcha GTM.
 - `missing_variables` is based on the data in the request.
 
 #### Leads another account contacted recently
@@ -206,7 +224,7 @@ that campaign's senders. Leads nobody knows are still assigned round robin.
 
 Each account's full connection list is imported in the background after it is
 connected. Until that finishes, the account is listed in `still_syncing` and
-the check may miss some connections. FoxAim still checks each lead's connection
+the check may miss some connections. Recruitcha GTM still checks each lead's connection
 status before sending, so nobody connected to the assigned sender gets a
 connection request.
 
@@ -221,7 +239,7 @@ Filters combine.
 
 ```bash
 curl -H "Authorization: Bearer $FOXAIM_API_KEY" \
-  "https://foxaim.vercel.app/api/v1/prospects?linkedin_url=linkedin.com/in/jane-doe"
+  "https://gtm.recruitcha.com/api/v1/prospects?linkedin_url=linkedin.com/in/jane-doe"
 ```
 
 ```json
@@ -246,7 +264,15 @@ Search everyone your team is connected to on LinkedIn. One entry per person,
 with the teammates who know them. Needs `prospects:read`.
 
 Query: `query` (name, headline or username), `headline` (words that must all
-appear in the headline, e.g. `VP Sales Stripe`), `location`, `industry`,
+appear in the headline, e.g. `VP Sales Stripe`), `title` (words in the current
+job title parsed from the headline), `company` (words in the current company,
+as the headline names it or as matched), `location`, `industry`,
+`company_size` (repeat for several: `1-10`, `11-50`, `51-200`, `201-500`,
+`501-1000`, `1001-5000`, `5001-10000`, `10001+`), `funding_stage` (repeat for
+several: `pre_seed`, `seed`, `series_a`, `series_b`, `series_c`,
+`series_d_plus`, `growth`, `public`, `private_equity`, `acquired`,
+`bootstrapped`, `other`), `company_industry` (words in the matched company's
+industries), `min_match_confidence` (`high`, `medium` or `low`),
 `linkedin_url`,
 `teammate_account_id`, `connected_after` / `connected_before` (ISO dates),
 `status` (`not_in_foxaim`, `prospect`, `in_campaign`, `not_in_campaign`,
@@ -254,12 +280,23 @@ appear in the headline, e.g. `VP Sales Stripe`), `location`, `industry`,
 connections), `sort` (`recent`, `oldest`, `name`, `most_shared`), `limit` (1 to
 100, default 25), `offset`.
 
+Example: `GET /network?title=vp%20sales&funding_stage=seed&funding_stage=series_a&min_match_confidence=medium`
+
 ```json
 {
   "total": 1,
   "people": [{
     "provider_id": "ACoAAB…", "name": "Jane Doe", "headline": "VP Sales at Acme",
     "location": "San Francisco Bay Area", "industry": "Software Development",
+    "title": "VP Sales",
+    "company": {
+      "name": "Acme", "past_companies": [],
+      "match": {
+        "name": "Acme Inc.", "domain": "acme.com", "linkedin_url": "https://www.linkedin.com/company/acme",
+        "size": "51-200", "funding_stage": "series_a", "industries": ["Software Development"],
+        "location": "San Francisco, CA", "confidence": "high"
+      }
+    },
     "profile_url": "https://www.linkedin.com/in/jane-doe", "connected_at": "2024-03-02T…",
     "teammates": [{ "account_id": "…", "name": "Sarah" }],
     "prospect": { "id": "…", "campaigns": [{ "campaign_id": "…", "name": "Founders", "status": "in_progress" }] },
@@ -267,6 +304,16 @@ connections), `sort` (`recent`, `oldest`, `name`, `most_shared`), `limit` (1 to
   }]
 }
 ```
+
+Title and company come from the headline ("VP Sales at Acme", "Engineer @
+Acme", "Founder of Acme"); headlines that don't name a company the usual way
+get `company.name: null` rather than a guess, and past companies ("ex-Google")
+are listed separately. The company is matched by name to company data (size,
+funding, industries) refreshed daily. `confidence` is `high` when exactly one
+company has that name, `medium` when industry or location picked between
+several or the name is a very close spelling, and `low` when it stayed
+ambiguous. Size, funding and company-industry filters only return matched
+people.
 
 Each LinkedIn account's connections are imported once when it is connected,
 spread out at random through the day (about 1,500 a day, within Unipile's

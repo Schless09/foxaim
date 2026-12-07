@@ -36,7 +36,7 @@ export function WorkspaceSwitcher({ current, workspaces, collapsed }: { current:
             pending && "opacity-60",
           )}
         >
-          <span className="grid size-6 shrink-0 place-items-center rounded-md bg-foreground text-[11px] font-semibold text-background">
+          <span className="grid size-6 shrink-0 place-items-center rounded-md bg-primary text-[11px] font-semibold text-primary-foreground">
             {current.name.slice(0, 1).toUpperCase()}
           </span>
           {!collapsed && (

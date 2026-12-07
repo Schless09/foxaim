@@ -1,51 +1,108 @@
 "use client";
-import { ArrowDown, ArrowUp, Clock, Eye, FileText, Mail, MessageSquare, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Forward, Mail, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SpintaxEditor } from "@/components/spintax-editor";
 import { Field } from "@/components/forms";
-import { STEP_LABEL, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { AI_WRITABLE, EMAIL_SUBJECT_MAX, STEP_LABEL, type AiMode, type SequenceIssue, type StepInput } from "@/lib/campaigns/sequence";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { waitsForConnection, type StepTrack } from "@/lib/campaigns/triggers";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
+import { DEFAULT_AIMFOX_KEY_ENV } from "@/lib/handoffs/shared";
 
-const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail };
+const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward };
 const HELP: Record<StepAction, string> = {
   connection_request: "Sends an invitation. The note is optional (max 300 characters; 200 on free LinkedIn accounts).",
   message: "Sent once the prospect is a 1st-degree connection. The delay counts from when they accept.",
   profile_visit: "Views the prospect's profile so they get a visit notification.",
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
+  email: "Sent from your connected mailbox. Prospects without an email address skip this step.",
+  handoff: "Contacts no one. Queues the lead on the Hand-offs page (and Slack, if set up) for you to approve; approved leads are added to an Aimfox campaign. Put it in “When they accept” with a short wait: anyone who replies first stops the steps and is never handed off.",
 };
 
-export function SequenceBuilder({ steps, onChange, templates, customFields, issues, locked, sample }: { steps: StepInput[]; onChange: (s: StepInput[]) => void; templates: Template[]; customFields: string[]; issues: SequenceIssue[]; locked: boolean; sample?: ProspectVariables }) {
+/** What the first step's wait counts from, on each trigger's steps. */
+const START_LABEL: Record<Exclude<StepTrack, "main">, string> = {
+  accepted: "after they accept",
+  not_accepted: "after the invitation times out",
+  linkedin_reply: "after their LinkedIn reply",
+  email_reply: "after their email reply",
+  intent_interested: "after the reply",
+  intent_question: "after the reply",
+  intent_not_now: "after the reply, or on the date they mention",
+  intent_referral: "after the reply",
+  intent_not_interested: "after the reply",
+};
+const FIRST_DELAY: Record<StepTrack, number> = {
+  main: 0, accepted: 0, not_accepted: 0, linkedin_reply: 60, email_reply: 60,
+  intent_interested: 60, intent_question: 60, intent_not_now: 60 * 24 * 30, intent_referral: 60, intent_not_interested: 60 * 24,
+};
+
+export function SequenceBuilder({
+  steps, onChange, templates, customFields, issues, locked, lockedReach, sample, emailSender, track = "main", acceptBranch = false,
+}: {
+  steps: StepInput[];
+  onChange: (s: StepInput[]) => void;
+  templates: Template[];
+  customFields: string[];
+  issues: SequenceIssue[];
+  locked: boolean;
+  /** When locked: how many prospects on these steps would still reach a new last step. */
+  lockedReach?: { active: number; finished: number };
+  sample?: ProspectVariables;
+  emailSender?: string | null;
+  /** Which part of the campaign these steps belong to (main sequence or a trigger). */
+  track?: StepTrack;
+  /** Main track only: acceptance branches to the "When they accept" steps. */
+  acceptBranch?: boolean;
+}) {
   const update = (i: number, patch: Partial<StepInput>) => onChange(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const move = (i: number, dir: -1 | 1) => {
     const next = [...steps];
     [next[i], next[i + dir]] = [next[i + dir], next[i]];
     onChange(next);
   };
-  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: steps.length ? 60 * 24 * 2 : 0, body: "", subject: null, template_id: null }]);
   const hasInvite = steps.some((s) => s.action === "connection_request");
+  const isMain = track === "main";
+  const canInvite = isMain || track === "linkedin_reply" || track === "email_reply";
+  // An email right after the invitation defaults to "as soon as they accept".
+  const defaultDelay = (action: StepAction) =>
+    action === "handoff" ? 30 : !steps.length ? FIRST_DELAY[track] : action === "email" && steps[steps.length - 1].action === "connection_request" && !acceptBranch ? 0 : 60 * 24 * 2;
+  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: action === "handoff" ? DEFAULT_AIMFOX_KEY_ENV : null, template_id: null, track }]);
+  const waitsHere = (a: StepAction) => isMain && hasInvite && waitsForConnection(a, "main", { on_accept: acceptBranch ? "branch" : "continue" });
 
   return (
     <div className="space-y-0">
-      {locked && <p className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">Prospects are already moving through this sequence: you can edit messages and delays, but not add, remove or reorder steps.</p>}
+      {locked && (
+        <p className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          Prospects are already on these steps: you can edit messages and delays and add steps at the end, but not remove or reorder saved steps.
+          {lockedReach && ` New steps reach the ${lockedReach.active.toLocaleString()} prospect${lockedReach.active === 1 ? "" : "s"} still on them${lockedReach.finished ? `; the ${lockedReach.finished.toLocaleString()} who already finished won't get them` : ""}.`}
+        </p>
+      )}
+      {!isMain && steps.length === 0 && <p className="mb-2 pl-10 text-xs text-muted-foreground">No steps yet.</p>}
       {steps.map((s, i) => {
         const Icon = ICON[s.action];
         const stepIssues = issues.filter((x) => x.step === i + 1);
         const days = Math.floor(s.delay_minutes / 1440);
         const hours = Math.floor((s.delay_minutes % 1440) / 60);
+        const minutes = s.delay_minutes % 60;
         return (
           <div key={s.id ?? `new-${i}`} className="relative pl-10">
             <div className="absolute top-0 bottom-0 left-[15px] w-px bg-border" />
-            {i > 0 && (
-              <div className="relative flex items-center gap-2 py-3 text-xs text-muted-foreground">
+            {(i > 0 || !isMain) && (
+              <div className="relative flex flex-wrap items-center gap-2 py-3 text-xs text-muted-foreground">
                 <Clock className="absolute -left-[33px] size-4 rounded-full bg-background p-0.5" />
                 Wait
-                <Input type="number" min={0} max={365} value={days} onChange={(e) => update(i, { delay_minutes: Math.max(0, Number(e.target.value)) * 1440 + hours * 60 })} className="h-7 w-16" aria-label="Days" /> days
-                <Input type="number" min={0} max={23} value={hours} onChange={(e) => update(i, { delay_minutes: days * 1440 + Math.min(23, Math.max(0, Number(e.target.value))) * 60 })} className="h-7 w-16" aria-label="Hours" /> hours
-                {s.action === "message" && hasInvite && <span>after the connection is accepted</span>}
+                <Input type="number" min={0} max={365} value={days} onChange={(e) => update(i, { delay_minutes: Math.max(0, Number(e.target.value)) * 1440 + hours * 60 + minutes })} className="h-7 w-16" aria-label="Days" /> days
+                <Input type="number" min={0} max={23} value={hours} onChange={(e) => update(i, { delay_minutes: days * 1440 + Math.min(23, Math.max(0, Number(e.target.value))) * 60 + minutes })} className="h-7 w-16" aria-label="Hours" /> hours
+                {(s.action === "handoff" || minutes > 0) && (
+                  <><Input type="number" min={0} max={59} value={minutes} onChange={(e) => update(i, { delay_minutes: days * 1440 + hours * 60 + Math.min(59, Math.max(0, Number(e.target.value))) })} className="h-7 w-16" aria-label="Minutes" /> minutes</>
+                )}
+                {!isMain && i === 0 && <span>{START_LABEL[track as Exclude<StepTrack, "main">]}{s.delay_minutes === 0 ? " (right away)" : ""}</span>}
+                {waitsHere(s.action) && <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span>}
               </div>
             )}
             <div className={cn("relative rounded-xl border bg-card", stepIssues.some((x) => x.level === "error") && "border-destructive/50")}>
@@ -53,8 +110,9 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
               <div className="flex items-center gap-2 border-b px-4 py-2.5">
                 <Icon className="size-4 text-brand" />
                 <span className="text-sm font-medium">{STEP_LABEL[s.action]}</span>
+                {s.ai_mode && <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand"><Sparkles className="size-3" /> AI</span>}
                 <div className="ml-auto flex items-center gap-0.5">
-                  {s.action !== "profile_visit" && templates.length > 0 && (
+                  {s.action !== "profile_visit" && s.action !== "handoff" && !s.ai_mode && templates.length > 0 && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild><Button variant="ghost" size="xs"><FileText /> Insert template</Button></DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
@@ -71,9 +129,10 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
                       </DropdownMenuContent>
                     </DropdownMenu>
                   )}
-                  {!locked && (
+                  {(!locked || !s.id) && (
                     <>
-                      <Button variant="ghost" size="icon-xs" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up"><ArrowUp /></Button>
+                      {/* On a live track only the new, unsaved steps at the end can move or be removed. */}
+                      <Button variant="ghost" size="icon-xs" disabled={i === 0 || (locked && Boolean(steps[i - 1]?.id))} onClick={() => move(i, -1)} aria-label="Move up"><ArrowUp /></Button>
                       <Button variant="ghost" size="icon-xs" disabled={i === steps.length - 1} onClick={() => move(i, 1)} aria-label="Move down"><ArrowDown /></Button>
                       <Button variant="ghost" size="icon-xs" className="hover:text-destructive" onClick={() => onChange(steps.filter((_, j) => j !== i))} aria-label="Remove step"><Trash2 /></Button>
                     </>
@@ -82,8 +141,49 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
               </div>
               <div className="space-y-3 p-4">
                 <p className="text-xs text-muted-foreground">{HELP[s.action]}</p>
-                {s.action === "inmail" && <Field label="Subject"><Input value={s.subject ?? ""} onChange={(e) => update(i, { subject: e.target.value })} /></Field>}
-                {s.action !== "profile_visit" && (
+                {s.action === "email" && <p className="text-xs">From: <span className="font-medium">{emailSender ?? "choose a mailbox in the Senders step"}</span> · To: the prospect&apos;s email address</p>}
+                {AI_WRITABLE.includes(s.action) && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground">Written by</span>
+                    <Select value={s.ai_mode ?? "template"} onValueChange={(v) => update(i, { ai_mode: v === "template" ? null : (v as AiMode) })}>
+                      <SelectTrigger size="sm" className="w-64"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="template">You (template with variables)</SelectItem>
+                        <SelectItem value="review">AI (you review every draft before it&apos;s sent)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {s.ai_mode ? (
+                  <div className="space-y-1.5">
+                    <Textarea
+                      value={s.body}
+                      onChange={(e) => update(i, { body: e.target.value, template_id: null })}
+                      rows={4}
+                      maxLength={4000}
+                      aria-label="Instructions for the AI"
+                      placeholder="What should this message do? e.g. Thank them for connecting, say we help recruiting teams book more interviews, and ask if a 15 minute call next week works. Our calendar: https://cal.example.com/alex"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      The AI writes a message for each prospect from these instructions, your workspace AI knowledge (Settings), this campaign&apos;s context (Details step), their profile and the conversation so far. It only uses facts you give it and never uses em dashes. Every draft waits on the Drafts page for you to approve, edit or discard.
+                    </p>
+                  </div>
+                ) : (s.action === "inmail" || s.action === "email") && (
+                  <Field label="Subject" hint={s.action === "email" ? "Supports {{variables}} and spintax." : undefined}>
+                    <Input value={s.subject ?? ""} maxLength={s.action === "email" ? EMAIL_SUBJECT_MAX : undefined} onChange={(e) => update(i, { subject: e.target.value })} placeholder={s.action === "email" ? "Great to connect, {{first_name}}" : undefined} />
+                  </Field>
+                )}
+                {s.action === "handoff" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Aimfox campaign ID" hint="From the campaign's URL in Aimfox.">
+                      <Input value={s.body} onChange={(e) => update(i, { body: e.target.value.trim(), template_id: null })} placeholder="5c9098ed-d7df-402f-85e0-f7a635c35c86" />
+                    </Field>
+                    <Field label="API key variable" hint="Name of the server environment variable holding the Aimfox API key (never the key itself).">
+                      <Input value={s.subject ?? ""} onChange={(e) => update(i, { subject: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "") })} placeholder={DEFAULT_AIMFOX_KEY_ENV} />
+                    </Field>
+                  </div>
+                )}
+                {s.action !== "profile_visit" && s.action !== "handoff" && !s.ai_mode && (
                   <SpintaxEditor
                     value={s.body}
                     onChange={(body) => update(i, { body, template_id: null })}
@@ -100,22 +200,20 @@ export function SequenceBuilder({ steps, onChange, templates, customFields, issu
           </div>
         );
       })}
-      {!locked && (
-        <div className="relative pt-4 pl-10">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button variant="outline"><Plus /> Add step</Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuLabel className="text-xs text-muted-foreground">Actions</DropdownMenuLabel>
-              {(Object.keys(STEP_LABEL) as StepAction[]).map((a) => {
-                const I = ICON[a];
-                return <DropdownMenuItem key={a} disabled={a === "connection_request" && hasInvite} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
-              })}
-              <DropdownMenuSeparator />
-              <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them.</p>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      )}
+      <div className="relative pt-4 pl-10">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="outline"><Plus /> Add step</Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuLabel className="text-xs text-muted-foreground">Actions</DropdownMenuLabel>
+            {(Object.keys(STEP_LABEL) as StepAction[]).map((a) => {
+              const I = ICON[a];
+              return <DropdownMenuItem key={a} disabled={a === "connection_request" && (hasInvite || !canInvite)} onSelect={() => add(a)}><I className="size-4" /> {STEP_LABEL[a]}</DropdownMenuItem>;
+            })}
+            <DropdownMenuSeparator />
+            <p className="max-w-56 px-2 py-1 text-[11px] text-muted-foreground">Profile visits and InMail run only when Unipile reports the account supports them. Email steps need a connected mailbox.</p>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 }

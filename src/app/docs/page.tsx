@@ -5,7 +5,7 @@ import { DOCS } from "@/lib/docs";
 
 export const metadata: Metadata = {
   title: "Developer docs",
-  description: "Connect AI assistants and scripts to FoxAim: MCP server and REST API.",
+  description: "Connect AI assistants and scripts to Recruitcha GTM: MCP server and REST API.",
 };
 
 const ICONS = { mcp: Bot, api: Code2 } as const;
@@ -15,7 +15,7 @@ export default function DocsIndex() {
     <main className="mx-auto max-w-6xl px-4 py-14 sm:px-8">
       <h1 className="text-3xl font-semibold tracking-tight">Developer docs</h1>
       <p className="mt-2 max-w-2xl text-muted-foreground">
-        Let Claude, Cursor, Codex or your own scripts read your FoxAim campaigns and add LinkedIn prospects to them.
+        Let Claude, Cursor, Codex or your own scripts read your Recruitcha GTM campaigns and add LinkedIn prospects to them.
       </p>
       <div className="mt-10 grid gap-4 sm:grid-cols-2">
         {DOCS.map((d) => {

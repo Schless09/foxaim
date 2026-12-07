@@ -7,11 +7,14 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
-import { assignUnassigned, eligibleSenders } from "@/lib/engine/scheduler";
-import { validateSequence } from "@/lib/campaigns/sequence";
+import { assignUnassigned, eligibleSenders, rebalanceUncontacted } from "@/lib/engine/scheduler";
+import { isAppendOnly, validateCampaign } from "@/lib/campaigns/sequence";
 import { validateSpintax } from "@/lib/spintax";
+import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
+import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
 import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
+import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
 import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
 
 const audience = z.enum(CAMPAIGN_AUDIENCES, { error: AUDIENCE_REQUIRED });
@@ -51,6 +54,7 @@ export const saveCampaignDetails = action(
       name: z.string().trim().min(1).max(120),
       audience,
       description: z.string().max(1000).nullable().optional(),
+      ai_brief: z.string().max(20000, "Keep the campaign context under 20,000 characters").optional(),
       start_at: z.string().datetime({ offset: true }).nullable(),
       end_at: z.string().datetime({ offset: true }).nullable(),
       timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
@@ -58,7 +62,7 @@ export const saveCampaignDetails = action(
       window_start: time,
       window_end: time,
       assignment_mode: z.enum(["round_robin", "manual"]),
-      stop_on_reply: z.boolean(),
+      stop_on_reply: z.boolean().optional(), // superseded by the reply triggers (saved with the sequence)
       missing_variable_policy: z.enum(["skip", "fallback"]),
       variable_fallbacks: z.record(z.string().regex(/^[a-z0-9_]{1,64}$/), z.string().max(200)),
     })
@@ -85,8 +89,12 @@ export const setCampaignSenders = action(z.object({ id: z.string().uuid(), accou
   const toAdd = accountIds.filter((a) => !currentIds.has(a));
   const toRemove = [...currentIds].filter((a) => !accountIds.includes(a));
   if (toAdd.length) check(await supabase.from("campaign_senders").insert(toAdd.map((account_id) => ({ workspace_id: workspace.id, campaign_id: id, account_id }))));
-  for (const accountId of toRemove) await removeSenderInternal(campaign, accountId, false);
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.senders_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove } });
+  // Round robin: a removed sender's untouched leads go back into the pool, and the
+  // remaining leads are re-split evenly across whoever is sending now.
+  const roundRobin = campaign.assignment_mode === "round_robin";
+  for (const accountId of toRemove) await removeSenderInternal(campaign, accountId, roundRobin);
+  const rebalanced = toAdd.length || toRemove.length ? await rebalanceUncontacted(campaign) : 0;
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.senders_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove, rebalanced } });
   refresh(id);
   return { ok: true };
 });
@@ -130,6 +138,7 @@ async function removeSenderInternal(campaign: Campaign, accountId: string, reass
     .update(reassign ? { assigned_account_id: null, status: "unassigned", next_action_at: null } : { status: "paused", last_error: "Sender removed from campaign", next_action_at: null })
     .eq("campaign_id", campaign.id)
     .eq("assigned_account_id", accountId)
+    .eq("track", "main")
     .eq("current_step", 0)
     .in("status", ["pending", "in_progress", "unassigned"]);
   // Already-contacted prospects stay with their account (the relationship lives there) but pause.
@@ -138,7 +147,6 @@ async function removeSenderInternal(campaign: Campaign, accountId: string, reass
     .update({ status: "paused", last_error: "Sender removed from campaign", next_action_at: null })
     .eq("campaign_id", campaign.id)
     .eq("assigned_account_id", accountId)
-    .gt("current_step", 0)
     .in("status", ["pending", "in_progress", "waiting_connection"]);
   await admin.from("campaign_senders").delete().eq("campaign_id", campaign.id).eq("account_id", accountId);
 }
@@ -146,7 +154,8 @@ async function removeSenderInternal(campaign: Campaign, accountId: string, reass
 export const removeSender = action(z.object({ id: z.string().uuid(), accountId: z.string().uuid(), reassign: z.boolean() }), async ({ id, accountId, reassign }) => {
   const { campaign, workspace, user } = await loadCampaign(id);
   await removeSenderInternal(campaign, accountId, reassign);
-  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.sender_removed", entityType: "campaign", entityId: id, metadata: { accountId, reassign } });
+  const rebalanced = reassign ? await rebalanceUncontacted(campaign) : 0;
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.sender_removed", entityType: "campaign", entityId: id, metadata: { accountId, reassign, rebalanced } });
   refresh(id);
   return { ok: true };
 });
@@ -159,26 +168,73 @@ export const setSenderPaused = action(z.object({ id: z.string().uuid(), accountI
   return { ok: true };
 });
 
+/**
+ * The mailbox that sends this campaign's email steps. Switching moves pending
+ * emails to the new mailbox; clearing it puts them on hold.
+ */
+export const setCampaignEmailAccount = action(z.object({ id: z.string().uuid(), emailAccountId: z.string().uuid().nullable() }), async ({ id, emailAccountId }) => {
+  const { supabase, campaign, workspace, user } = await loadCampaign(id);
+  if (emailAccountId) {
+    const { data: mailbox } = await supabase.from("email_accounts").select("id").eq("id", emailAccountId).eq("workspace_id", workspace.id).is("deleted_at", null).maybeSingle();
+    if (!mailbox) throw new UserFacingError("That email account is not available in this workspace");
+  }
+  if ((campaign.email_account_id ?? null) === emailAccountId) return { ok: true };
+  check(await supabase.from("campaigns").update({ email_account_id: emailAccountId }).eq("id", id).eq("workspace_id", workspace.id));
+  if (emailAccountId) {
+    await createAdminClient().from("sending_jobs").update({ email_account_id: emailAccountId }).eq("campaign_id", id).eq("action", "email").eq("status", "scheduled");
+    await resumeEmailHeldProspects(id);
+  } else {
+    await holdEmailJobs(workspace.id, null, id);
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.email_account_updated", entityType: "campaign", entityId: id, metadata: { from: campaign.email_account_id, to: emailAccountId } });
+  refresh(id);
+  return { ok: true };
+});
+
 const stepSchema = z.object({
   id: z.string().uuid().optional(),
-  action: z.enum(["connection_request", "message", "profile_visit", "inmail"]),
+  action: z.enum(["connection_request", "message", "profile_visit", "inmail", "email", "handoff"]),
   delay_minutes: z.number().int().min(0).max(525600),
   body: z.string().max(8000),
   subject: z.string().max(200).nullable().optional(),
   template_id: z.string().uuid().nullable().optional(),
+  track: z.enum(STEP_TRACKS).default("main"),
+  ai_mode: z.literal("review").nullable().optional(),
 });
 
-export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(12) }), async ({ id, steps }) => {
-  const { supabase, campaign, workspace } = await loadCampaign(id);
-  const errors = validateSequence(steps, { anySenderCanInmail: true }).filter((i) => i.level === "error");
-  if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
-  const { data: existing } = await supabase.from("campaign_steps").select("id, action, position").eq("campaign_id", id).order("position");
-  const structural =
-    (existing ?? []).length !== steps.length || (existing ?? []).some((s, i) => s.action !== steps[i]?.action || s.id !== steps[i]?.id);
+const triggersSchema = z.object({
+  on_accept: z.enum(["continue", "branch"]),
+  on_not_accepted: z.enum(["stop", "branch"]),
+  invite_timeout_days: z.number().int().min(1, "At least 1 day").max(90, "At most 90 days"),
+  withdraw_on_timeout: z.boolean().optional(),
+  on_linkedin_reply: z.enum(["stop", "continue", "branch"]),
+  on_email_reply: z.enum(["stop", "continue", "branch"]),
+  reply_routes: z.partialRecord(z.enum(REPLY_INTENTS), z.enum(["channel", "stop", "continue", "branch", "snooze"])).default({}),
+});
 
-  if (campaign.status !== "draft" && structural) {
-    const { count } = await supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).gt("current_step", 0);
-    if ((count ?? 0) > 0) throw new UserFacingError("Prospects are already progressing through this sequence. You can edit messages and delays, but not add, remove or reorder steps.");
+/** Saves the main sequence, every trigger's steps and the trigger settings together. */
+export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(60), triggers: triggersSchema.optional() }), async ({ id, steps: input, triggers: triggerInput }) => {
+  const { supabase, campaign, workspace } = await loadCampaign(id);
+  const triggers = triggerInput
+    ? { ...triggerInput, withdraw_on_timeout: triggerInput.withdraw_on_timeout ?? triggersOf(campaign).withdraw_on_timeout, reply_routes: sanitizeRoutes(triggerInput.reply_routes) }
+    : triggersOf(campaign);
+  const steps = orderByTrack(input);
+  const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");
+  if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
+  const { data: existing } = await supabase.from("campaign_steps").select("id, action, position, track").eq("campaign_id", id).order("position");
+
+  // Structure is frozen per track once prospects are on it: steps can only be added at the end
+  // (nobody skips or repeats a step), never removed or reordered.
+  if (campaign.status !== "draft") {
+    for (const track of STEP_TRACKS) {
+      const before = (existing ?? []).filter((s) => (s.track ?? "main") === track);
+      const after = steps.filter((s) => s.track === track);
+      if (isAppendOnly(before, after)) continue;
+      let q = supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("track", track);
+      if (track === "main") q = q.gt("current_step", 0);
+      const { count } = await q;
+      if ((count ?? 0) > 0) throw new UserFacingError(`Prospects are already on “${trackName(track)}”. You can edit its messages and delays and add steps at the end, but not remove or reorder its steps.`);
+    }
   }
 
   const keepIds = steps.map((s) => s.id).filter(Boolean) as string[];
@@ -187,13 +243,22 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   // positions are a deferrable unique constraint; shift existing out of the way first
   for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
   for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i };
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : null };
     if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
     else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
   }
+  // stop_on_reply is kept for API readers: true when a LinkedIn reply ends the main sequence.
+  check(await supabase.from("campaigns").update({ ...triggers, stop_on_reply: triggers.on_linkedin_reply !== "continue" }).eq("id", id).eq("workspace_id", workspace.id));
   refresh(id);
   return { ok: true };
 });
+
+/** Keeps only routes each intent allows (e.g. unsubscribe can only stop). */
+function sanitizeRoutes(routes: Record<string, string>) {
+  return Object.fromEntries(Object.entries(routes).filter(([intent, route]) => ROUTE_OPTIONS[intent as keyof typeof ROUTE_OPTIONS]?.some((o) => o.value === route)));
+}
+
+const trackName = (t: StepTrack) => (t === "main" ? "the main sequence" : TRACK_LABEL[t]);
 
 export const assignProspects = action(
   z.object({ id: z.string().uuid(), campaignProspectIds: z.array(z.string().uuid()).min(1).max(1000), accountId: z.string().uuid().nullable() }),
@@ -210,6 +275,7 @@ export const assignProspects = action(
         .update(accountId ? { assigned_account_id: accountId, status: "pending", next_action_at: new Date().toISOString(), last_error: null } : { assigned_account_id: null, status: "unassigned", next_action_at: null })
         .eq("campaign_id", id)
         .eq("workspace_id", campaign.workspace_id)
+        .eq("track", "main")
         .eq("current_step", 0)
         .in("status", ["pending", "unassigned", "paused", "in_progress"])
         .in("id", campaignProspectIds)
@@ -234,7 +300,7 @@ export const launchCampaign = action(z.object({ id: z.string().uuid() }), async 
   if (!["draft", "paused"].includes(campaign.status)) throw new UserFacingError("Only draft or paused campaigns can be launched");
   if (!campaign.audience) throw new UserFacingError(AUDIENCE_REQUIRED);
   const { data: steps } = await supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position");
-  const errors = validateSequence((steps ?? []) as never, { anySenderCanInmail: true }).filter((i) => i.level === "error");
+  const errors = validateCampaign((steps ?? []) as never, triggersOf(campaign), { anySenderCanInmail: true, hasEmailAccount: Boolean(campaign.email_account_id) }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(`Fix the sequence first: ${errors[0].message}`);
   const senders = await eligibleSenders(campaign);
   if (!senders.some((s) => s.eligible)) throw new UserFacingError("Select at least one connected, unpaused LinkedIn account as a sender");
@@ -311,13 +377,17 @@ export const addExistingProspects = action(z.object({ id: z.string().uuid(), tag
  * Moves this campaign's never-contacted prospects who are already 1st-degree
  * connections of a teammate into a separate message-only draft campaign.
  */
-export const splitFirstDegree = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+export const splitFirstDegree = action(z.object({ id: z.string().uuid(), prospectIds: z.array(z.string().uuid()).min(1).max(5000).optional() }), async ({ id, prospectIds }) => {
   const { supabase, campaign, workspace, user } = await loadCampaign(id);
   if (["completed", "archived"].includes(campaign.status)) throw new UserFacingError("Campaign is closed");
   const rows = check(
     await supabase.from("campaign_prospects").select("prospect_id").eq("campaign_id", id).eq("workspace_id", workspace.id).eq("current_step", 0).is("invited_at", null).in("status", ["unassigned", "pending"]).limit(5000),
   ) as { prospect_id: string }[];
-  const r = await splitWarmLeads(supabase, createAdminClient(), { workspaceId: workspace.id, sourceCampaignId: id, prospectIds: rows.map((x) => x.prospect_id), createdBy: user.id });
+  // Only the people picked in the review (when given), and only if still never contacted here.
+  const picked = prospectIds ? new Set(prospectIds) : null;
+  const ids = rows.map((x) => x.prospect_id).filter((p) => !picked || picked.has(p));
+  if (!ids.length) throw new UserFacingError("None of the selected prospects can be moved: they've already been contacted in this campaign");
+  const r = await splitWarmLeads(supabase, createAdminClient(), { workspaceId: workspace.id, sourceCampaignId: id, prospectIds: ids, createdBy: user.id });
   if (!r.campaign) throw new UserFacingError("No never-contacted prospects here are 1st-degree connections of a teammate who can send right now");
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.first_degree_split", entityType: "campaign", entityId: id, metadata: { target: r.campaign.id, moved: r.moved } });
   refresh(id);

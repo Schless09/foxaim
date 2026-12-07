@@ -3,7 +3,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
-import { Archive, ArchiveRestore, ArrowLeft, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, UserPlus, X } from "lucide-react";
+import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
+import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
+import { draftReplyNow } from "@/app/(app)/drafts/actions";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -16,7 +19,7 @@ import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, markRead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
+import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, markRead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
 import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
 
@@ -42,12 +45,17 @@ const FILTERS = [
   ["needs_reply", "Needs reply"],
   ["archived", "Archived"],
 ] as const;
+/** Filters the dashboard cards link to; shown as a removable chip while active. */
+const EXTRA_FILTERS: Record<string, string> = { sent_today: "Sent today", replied: "Replied · last 7 days" };
 
 export function Unibox(p: Props) {
   const router = useRouter();
   const params = useSearchParams();
   const supabase = useMemo(() => createClient(), []);
   const selected = p.conversations.find((c) => c.id === p.selectedId) ?? null;
+  // Highlight a clicked chat right away, before the navigation to it finishes.
+  const [clicked, setClicked] = useState<{ id: string; from: string | null } | null>(null);
+  const activeId = clicked && clicked.from === p.selectedId ? clicked.id : p.selectedId;
   const accountById = useMemo(() => new Map(p.accounts.map((a) => [a.id, a])), [p.accounts]);
 
   const nav = (patch: Record<string, string | null>) => {
@@ -63,7 +71,9 @@ export function Unibox(p: Props) {
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const wsIds = p.filters.ws === "all" ? Object.keys(p.workspaceNames) : [p.workspaceId];
-    const channel = supabase.channel(`unibox-${p.userId}`);
+    // A unique name per subscription: removing a channel finishes asynchronously, and reusing the
+    // name of one still being removed returns it already subscribed, which throws on .on().
+    const channel = supabase.channel(`unibox-${p.userId}-${crypto.randomUUID()}`);
     for (const ws of wsIds) {
       channel.on("postgres_changes", { event: "*", schema: "public", table: "conversations", filter: `workspace_id=eq.${ws}` }, () => {
         if (refreshTimer.current) clearTimeout(refreshTimer.current);
@@ -96,7 +106,7 @@ export function Unibox(p: Props) {
                 onClick={() => nav({ f: key === "all" ? null : key, c: null })}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
-                  p.filters.f === key ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground",
+                  p.filters.f === key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground",
                   key === "new" && p.filters.f !== key && p.newConnections > 0 && "bg-brand/10 text-brand",
                 )}
               >
@@ -105,6 +115,11 @@ export function Unibox(p: Props) {
                 {key === "new" && p.newConnections > 0 && <span className="tabular-nums">{p.newConnections}</span>}
               </button>
             ))}
+            {EXTRA_FILTERS[p.filters.f] && (
+              <button onClick={() => nav({ f: null, c: null })} className="inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground" title="Clear filter">
+                {EXTRA_FILTERS[p.filters.f]}<X className="size-3" />
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-3 gap-2">
             <Select value={p.filters.audience || "all"} onValueChange={(v) => nav({ aud: v === "all" ? null : v, c: null })}>
@@ -140,10 +155,18 @@ export function Unibox(p: Props) {
           ) : (
             p.conversations.map((c) => {
               const acc = accountById.get(c.account_id);
-              const active = c.id === p.selectedId;
+              const active = c.id === activeId;
               const unread = c.unread_count > 0;
               return (
-                <button key={c.id} onClick={() => nav({ c: c.id })} className={cn("flex w-full gap-3 border-b px-3 py-3 text-left transition-colors hover:bg-muted/40", active && "bg-muted/70")}>
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    setClicked({ id: c.id, from: p.selectedId });
+                    nav({ c: c.id });
+                  }}
+                  aria-current={active ? "true" : undefined}
+                  className={cn("flex w-full gap-3 border-b border-l-2 border-l-transparent px-3 py-3 text-left transition-colors hover:bg-muted/40", active && "border-l-brand bg-brand/10 hover:bg-brand/10")}
+                >
                   <div className="relative">
                     <PersonAvatar name={c.attendee_name} src={c.attendee_avatar_url} className="size-9" />
                     {c.is_new_connection && <span className="absolute -right-0.5 -bottom-0.5 grid size-4 place-items-center rounded-full bg-brand text-brand-foreground ring-2 ring-background"><Handshake className="size-2.5" /></span>}
@@ -151,7 +174,7 @@ export function Unibox(p: Props) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className={cn("truncate text-sm", unread ? "font-semibold" : "font-medium")}>{c.attendee_name ?? "LinkedIn member"}</span>
-                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{formatDistanceToNowStrict(new Date(c.last_activity_at), { addSuffix: false })}</span>
+                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{formatDistanceToNowStrict(new Date(c.last_message_at ?? c.last_activity_at), { addSuffix: false })}</span>
                     </div>
                     {c.is_new_connection && !c.last_message_at ? (
                       <p className="mt-0.5 text-xs font-medium text-brand">NEW CONNECTION · accepted your invitation</p>
@@ -163,6 +186,7 @@ export function Unibox(p: Props) {
                     <div className="mt-1 flex items-center gap-1.5">
                       <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
                       <span className="truncate text-[11px] text-muted-foreground">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
+                      {c.last_reply_intent && c.last_reply_intent !== "other" && <IntentPill intent={c.last_reply_intent} />}
                       {c.is_new_connection && c.last_message_at && <Pill tone="blue" dot={false} className="ml-auto px-1.5 py-0 text-[10px]">NEW</Pill>}
                       {unread && <span className="ml-auto size-2 rounded-full bg-brand" />}
                       {c.status === "needs_reply" && !unread && <span className="ml-auto text-[10px] font-medium text-warning">Needs reply</span>}
@@ -181,6 +205,7 @@ export function Unibox(p: Props) {
           key={selected.id}
           conversation={selected}
           account={accountById.get(selected.account_id)}
+          accounts={accountById}
           canReply={p.canReplyIn[selected.workspace_id] ?? false}
           campaigns={p.campaigns}
           onBack={() => nav({ c: null })}
@@ -200,10 +225,12 @@ type ContactInfo = {
   prospect: { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; email: string | null; linkedin_url_normalized: string } | null;
   enrollment: { status: CpStatus; connection_status: string; campaign: { id: string; name: string; audience: CampaignAudience | null } | null } | null;
   notes: { id: string; body: string; created_at: string }[];
+  /** Teammates' LinkedIn accounts this person is a 1st-degree connection of. */
+  network: { account_id: string; connected_at: string | null }[];
   tags: string[];
 };
 
-function Thread({ conversation: c, account, canReply, campaigns, onBack }: { conversation: Conversation; account?: Account; canReply: boolean; campaigns: { id: string; name: string }[]; onBack: () => void }) {
+function Thread({ conversation: c, account, accounts, canReply, campaigns, onBack }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; canReply: boolean; campaigns: { id: string; name: string }[]; onBack: () => void }) {
   const supabase = useMemo(() => createClient(), []);
   const router = useRouter();
   const [items, setItems] = useState<TimelineItem[] | null>(null);
@@ -211,6 +238,10 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
   const [text, setText] = useState("");
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
   const [sending, setSending] = useState(false);
+  const [draft, setDraft] = useState<DraftView | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyRequested = useRef(new Set<string>());
   const [, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -225,6 +256,12 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     setItems(timeline);
   }, [supabase, c.id]);
+
+  const loadDraft = useCallback(async () => {
+    const { data } = await supabase.from("ai_drafts").select("*").eq("conversation_id", c.id).eq("source", "reply").eq("status", "pending").order("created_at", { ascending: false }).limit(1);
+    const r = data?.[0];
+    setDraft(r ? { id: r.id, source: "reply", channel: "linkedin", action: r.action, subject: null, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model, created_at: r.created_at, error: r.error, prospectName: c.attendee_name ?? "Prospect", conversationId: c.id } : null);
+  }, [supabase, c.id, c.attendee_name]);
 
   const loadInfo = useCallback(async () => {
     let prospect: ContactInfo["prospect"] = null;
@@ -243,26 +280,46 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
     }
     let nq = supabase.from("internal_notes").select("id, body, created_at").order("created_at", { ascending: false }).limit(50);
     nq = c.prospect_id ? nq.or(`conversation_id.eq.${c.id},prospect_id.eq.${c.prospect_id}`) : nq.eq("conversation_id", c.id);
-    const { data: notes } = await nq;
-    setInfo({ prospect, enrollment, notes: (notes ?? []) as ContactInfo["notes"], tags });
-  }, [supabase, c.id, c.prospect_id, c.account_id]);
+    const [{ data: notes }, { data: rels }] = await Promise.all([
+      nq,
+      supabase.from("linkedin_relations").select("account_id, connected_at").eq("workspace_id", c.workspace_id).eq("provider_id", c.attendee_provider_id),
+    ]);
+    setInfo({ prospect, enrollment, notes: (notes ?? []) as ContactInfo["notes"], tags, network: (rels ?? []) as ContactInfo["network"] });
+  }, [supabase, c.id, c.prospect_id, c.account_id, c.workspace_id, c.attendee_provider_id]);
 
   useEffect(() => {
     // Fetch on open + subscribe to new messages; state is set after the awaits.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
     void loadInfo();
+    void loadDraft();
     if (c.unread_count > 0) void markRead({ conversationId: c.id });
+    // First open: pull in the earlier LinkedIn messages (the realtime channel below shows them as they land).
+    if (!c.history_loaded_at && canReply && !historyRequested.current.has(c.id)) {
+      historyRequested.current.add(c.id);
+      setLoadingHistory(true);
+      void loadEarlierMessages({ conversationId: c.id })
+        .then((r) => {
+          if (!r.ok) toast.error(`Couldn't load earlier LinkedIn messages: ${r.error}`);
+          return load();
+        })
+        .finally(() => setLoadingHistory(false));
+    }
     const ch = supabase
-      .channel(`thread-${c.id}`)
+      .channel(`thread-${c.id}-${crypto.randomUUID()}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${c.id}` }, () => void load())
+      .on("postgres_changes", { event: "*", schema: "public", table: "ai_drafts", filter: `conversation_id=eq.${c.id}` }, () => void loadDraft())
       .subscribe();
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [supabase, c.id, c.unread_count, load, loadInfo]);
+  }, [supabase, c.id, c.unread_count, c.history_loaded_at, canReply, load, loadInfo, loadDraft]);
 
-  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [items]);
+  // Braces matter: newer Chrome returns a Promise from scrollIntoView(), and an effect that returns
+  // anything but a function crashes React when the conversation closes.
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [items]);
 
   const send = async () => {
     if (!text.trim() || sending) return;
@@ -305,10 +362,16 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
         </header>
 
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto bg-muted/20 px-4 py-6">
-          {items === null ? (
-            <div className="flex justify-center py-10"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+          {items === null || (loadingHistory && items.length === 0) ? (
+            <div className="flex flex-col items-center gap-2 py-10 text-sm text-muted-foreground">
+              <Loader2 className="size-5 animate-spin" />
+              {loadingHistory && <p>Loading earlier LinkedIn messages…</p>}
+            </div>
           ) : (
             <>
+              {loadingHistory && (
+                <p className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" /> Loading earlier LinkedIn messages…</p>
+              )}
               {items.length === 0 && !c.is_new_connection && <p className="py-10 text-center text-sm text-muted-foreground">No messages yet.</p>}
               {items.map((it, i) => {
                 const prev = items[i - 1];
@@ -325,6 +388,10 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
                             <p className="text-xs text-muted-foreground">{fullName} accepted the invitation from {String(it.event.detail.account_name ?? account?.display_name ?? "your account")} · {format(new Date(it.at), "p")}</p>
                           </div>
                         </div>
+                      ) : it.event.kind === "reply_classified" ? (
+                        <ClassifiedEvent detail={it.event.detail} />
+                      ) : it.event.kind.startsWith("email_") ? (
+                        <EmailEvent kind={it.event.kind} detail={it.event.detail} at={it.at} />
                       ) : null
                     ) : (
                       <MessageBubble m={it.message} />
@@ -341,6 +408,11 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
           <div className="flex items-center gap-2 border-t bg-brand/5 px-4 py-2 text-xs">
             <Handshake className="size-3.5 text-brand" /><span className="flex-1">New connection. Say hello or let the campaign continue.</span>
             <Button variant="ghost" size="xs" onClick={() => start(async () => { await dismissNewConnection({ conversationId: c.id }); router.refresh(); })}><X /> Dismiss</Button>
+          </div>
+        )}
+        {canReply && accountOk && draft && (
+          <div className="border-t bg-brand/[0.03] p-3">
+            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
           </div>
         )}
         <footer className="border-t p-3">
@@ -360,14 +432,25 @@ function Thread({ conversation: c, account, canReply, campaigns, onBack }: { con
               />
               <div className="flex items-center justify-between px-3 pb-2">
                 <span className="text-[11px] text-muted-foreground">⌘/Ctrl + Enter to send · counts toward the account&apos;s daily message limit</span>
-                <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                <div className="flex items-center gap-1.5">
+                  {c.prospect_id && !draft && (
+                    <Button variant="ghost" size="sm" disabled={drafting} onClick={async () => {
+                      setDrafting(true);
+                      const r = await draftReplyNow({ conversationId: c.id });
+                      setDrafting(false);
+                      if (!r.ok) return void toast.error(r.error);
+                      void loadDraft();
+                    }}>{drafting ? <Loader2 className="animate-spin" /> : <Sparkles />} Draft with AI</Button>
+                  )}
+                  <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                </div>
               </div>
             </div>
           )}
         </footer>
       </section>
 
-      <ContactPanel conversation={c} account={account} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
+      <ContactPanel conversation={c} account={account} accounts={accounts} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
     </>
   );
 }
@@ -376,7 +459,7 @@ function MessageBubble({ m }: { m: Message }) {
   const out = m.direction === "outbound";
   return (
     <div className={cn("flex py-0.5", out ? "justify-end" : "justify-start")}>
-      <div className={cn("max-w-[75%] rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap shadow-xs", out ? "rounded-br-md bg-foreground text-background" : "rounded-bl-md border bg-card")}>
+      <div className={cn("max-w-[75%] rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap shadow-xs", out ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md border bg-card")}>
         {m.body || <span className="italic opacity-60">(attachment or unsupported content)</span>}
         <div className={cn("mt-1 flex items-center justify-end gap-1 text-[10px]", out ? "text-background/60" : "text-muted-foreground")}>
           {format(new Date(m.sent_at), "p")}
@@ -387,7 +470,24 @@ function MessageBubble({ m }: { m: Message }) {
   );
 }
 
-function ContactPanel({ conversation: c, account, info, canEdit, onNoteAdded }: { conversation: Conversation; account?: Account; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
+/** Connected through this conversation's account, through other teammates, invited, or not connected. */
+function ConnectionStatus({ conversation: c, info, accounts }: { conversation: Conversation; info: ContactInfo | null; accounts: Map<string, Account> }) {
+  const mine = info?.network.find((r) => r.account_id === c.account_id);
+  if (c.is_new_connection || info?.enrollment?.connection_status === "connected" || mine) {
+    const since = c.new_connection_at
+      ? ` ${formatDistanceToNowStrict(new Date(c.new_connection_at), { addSuffix: true })}`
+      : mine?.connected_at
+        ? ` since ${format(new Date(mine.connected_at), "MMM yyyy")}`
+        : "";
+    return <Pill tone="green">Connected{since}</Pill>;
+  }
+  if (info?.enrollment?.connection_status === "pending") return <Pill tone="violet">Invitation pending</Pill>;
+  const others = (info?.network ?? []).map((r) => accounts.get(r.account_id)?.display_name).filter(Boolean) as string[];
+  if (others.length) return <span className="text-right text-xs text-muted-foreground">Not on this account · connected to {others.join(", ")}</span>;
+  return <span className="text-muted-foreground">—</span>;
+}
+
+function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNoteAdded }: { conversation: Conversation; account?: Account; accounts: Map<string, Account>; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
   const [note, setNote] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [tags, setTags] = useState<string[] | null>(null);
@@ -413,7 +513,7 @@ function ContactPanel({ conversation: c, account, info, canEdit, onNoteAdded }: 
       <dl className="space-y-3 border-b px-5 py-4 text-sm">
         <Row label="LinkedIn sender"><span className="flex items-center gap-1.5"><PersonAvatar name={account?.display_name} src={account?.avatar_url} className="size-4" />{account?.display_name ?? "—"}</span></Row>
         <Row label="Connection">
-          {c.is_new_connection || info?.enrollment?.connection_status === "connected" ? <Pill tone="green">Connected{c.new_connection_at ? ` ${formatDistanceToNowStrict(new Date(c.new_connection_at), { addSuffix: true })}` : ""}</Pill> : info?.enrollment?.connection_status === "pending" ? <Pill tone="violet">Invitation pending</Pill> : <span className="text-muted-foreground">—</span>}
+          <ConnectionStatus conversation={c} info={info} accounts={accounts} />
         </Row>
         <Row label="Campaign">
           {info?.enrollment?.campaign ? <span className="flex flex-wrap items-center justify-end gap-1.5"><Link href={`/campaigns/${info.enrollment.campaign.id}`} className="hover:underline">{info.enrollment.campaign.name}</Link><AudienceBadge audience={info.enrollment.campaign.audience} /></span> : <span className="text-muted-foreground">Not in a campaign</span>}
@@ -569,6 +669,56 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     <div className="flex items-center justify-between gap-3">
       <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-right">{children}</dd>
+    </div>
+  );
+}
+
+/** Campaign email activity shown inline in the LinkedIn conversation timeline. */
+function EmailEvent({ kind, detail, at }: { kind: string; detail: Record<string, unknown>; at: string }) {
+  const str = (k: string) => (typeof detail[k] === "string" ? (detail[k] as string) : null);
+  const title = kind === "email_sent" ? (detail.simulated ? "EMAIL SIMULATED" : "EMAIL SENT") : kind === "email_received" ? "EMAIL REPLY" : "EMAIL BOUNCED";
+  const line =
+    kind === "email_sent" ? `To ${str("to") ?? "prospect"}${str("from") ? ` from ${str("from")}` : ""}`
+    : kind === "email_received" ? `From ${str("from") ?? "prospect"}${str("mailbox") ? ` to ${str("mailbox")}` : ""}`
+    : `To ${str("to") ?? "prospect"}${str("reason") ? ` · ${str("reason")}` : ""}`;
+  return (
+    <div className={`mx-auto my-3 flex max-w-md items-start gap-3 rounded-xl border px-4 py-3 ${kind === "email_bounced" ? "border-destructive/30 bg-destructive/5" : "bg-muted/40"}`}>
+      <div className="grid size-8 shrink-0 place-items-center rounded-full bg-background ring-1 ring-border"><AtSign className="size-4" /></div>
+      <div className="min-w-0 text-sm">
+        <p className="text-xs font-semibold tracking-wide">{title}</p>
+        {str("subject") && <p className="truncate font-medium">{str("subject")}</p>}
+        {str("snippet") && <p className="line-clamp-2 text-xs text-muted-foreground">{str("snippet")}</p>}
+        <p className="text-xs text-muted-foreground">{line} · {format(new Date(at), "p")}</p>
+      </div>
+    </div>
+  );
+}
+
+function IntentPill({ intent }: { intent: string }) {
+  const known = (REPLY_INTENTS as readonly string[]).includes(intent);
+  if (!known) return null;
+  const i = intent as ReplyIntent;
+  return <Pill tone={INTENT_TONE[i]} dot={false} className="px-1.5 py-0 text-[10px]">{INTENT_LABEL[i]}</Pill>;
+}
+
+const OUTCOME_TEXT: Record<string, string> = { branched: "follow-up steps started", stopped: "sequence stopped", snoozed: "sequence paused until they're back", recorded: "sequence continues" };
+
+/** The AI label on a reply, shown right under the message it describes. */
+function ClassifiedEvent({ detail }: { detail: Record<string, unknown> }) {
+  const intent = String(detail.intent ?? "");
+  if (!(REPLY_INTENTS as readonly string[]).includes(intent)) return null;
+  const outcomes = Array.isArray(detail.outcomes) ? [...new Set((detail.outcomes as string[]).map((o) => OUTCOME_TEXT[o]).filter(Boolean))] : [];
+  const confidence = typeof detail.confidence === "number" ? Math.round(detail.confidence * 100) : null;
+  return (
+    <div className="mx-auto my-2 flex max-w-md items-start gap-2 px-2 text-xs text-muted-foreground">
+      <Sparkles className="mt-0.5 size-3.5 shrink-0 text-brand" />
+      <p>
+        <IntentPill intent={intent} />
+        {confidence !== null && detail.model !== "mock" ? <span className="ml-1.5">{confidence}%</span> : null}
+        {typeof detail.summary === "string" && <span className="ml-1.5">{detail.summary}</span>}
+        {typeof detail.follow_up_on === "string" && <span> · Follow up on {detail.follow_up_on}</span>}
+        {outcomes.length > 0 && <span> · {outcomes.join(", ")}</span>}
+      </p>
     </div>
   );
 }

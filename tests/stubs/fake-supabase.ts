@@ -41,7 +41,18 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
     let orderBy: { col: string; asc: boolean } | null = null;
     let limitN: number | null = null;
 
-    const project = (r: Row) => (cols ? Object.fromEntries(cols.map((c) => [c, r[c] ?? null])) : { ...r });
+    // "*" keeps every column; an embed like "prospects(first_name, last_name)" returns the row's seeded "prospects" value.
+    const project = (r: Row) => {
+      if (!cols) return { ...r };
+      const out: Row = cols.includes("*") ? { ...r } : {};
+      for (const c of cols) {
+        if (c === "*") continue;
+        const embed = c.match(/^(?:\w+:)?(\w+)(?:!\w+)?\(/);
+        const key = embed ? embed[1] : c;
+        out[key] = r[key] ?? null;
+      }
+      return out;
+    };
 
     function run(): { data: unknown; error: { message: string; code?: string } | null; count?: number | null } {
       calls.push({ table, op });
@@ -86,7 +97,7 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
 
     const b = {
       select(c?: string, o: { count?: string; head?: boolean } = {}) {
-        cols = c && c !== "*" ? c.split(",").map((s) => s.trim()) : null;
+        cols = c && c !== "*" ? splitTopLevel(c) : null;
         countOpt = o;
         return b;
       },
@@ -96,6 +107,18 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
       },
       limit(n: number) {
         limitN = n;
+        return b;
+      },
+      lt(c: string, v: string) {
+        filters.push((r) => r[c] != null && String(r[c]) < v);
+        return b;
+      },
+      gt(c: string, v: string | number) {
+        filters.push((r) => r[c] != null && (typeof v === "number" ? Number(r[c]) > v : String(r[c]) > v));
+        return b;
+      },
+      not(c: string, op: string, v: unknown) {
+        if (op === "is" && v === null) filters.push((r) => r[c] != null);
         return b;
       },
       neq(c: string, v: unknown) {
@@ -172,4 +195,21 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
 
   const client = { from: (table: string) => builder(table) } as unknown as SupabaseClient;
   return { tables, calls, client };
+}
+
+/** Splits a select list on commas outside parentheses. */
+function splitTopLevel(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of s) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      out.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
 }

@@ -4,6 +4,7 @@ import { renderStep, CONNECTION_NOTE_MAX } from "@/lib/engine/render";
 import { validateSequence } from "@/lib/campaigns/sequence";
 import { minimizePayload } from "@/lib/sync/webhooks";
 import { classifyOutcome } from "@/lib/unipile/errors";
+import { CONNECTION_SYNC_RETRY_DELAYS_MINUTES, connectionSyncRetryDelay } from "@/lib/engine/connection-retry";
 
 const campaign = { missing_variable_policy: "skip" as const, variable_fallbacks: {} };
 const vars = { first_name: "Ana", last_name: "Lee", company: "Acme", job_title: "CTO", linkedin_url: "x", custom: {} };
@@ -76,5 +77,16 @@ describe("send outcome classification", () => {
     expect(classifyOutcome(504, "api/proxy_timeout")).toBe("unknown");
     expect(classifyOutcome(429, "api/too_many_requests")).toBe("not_sent");
     expect(classifyOutcome(400, "api/invalid_parameters")).toBe("not_sent");
+  });
+});
+
+describe("message step retries while LinkedIn catches up with an accepted invitation", () => {
+  it("retries a known connection with growing delays, then gives up", () => {
+    expect(connectionSyncRetryDelay({ attempt: 1, knownConnected: true })).toBe(CONNECTION_SYNC_RETRY_DELAYS_MINUTES[0]);
+    expect(connectionSyncRetryDelay({ attempt: 2, knownConnected: true })).toBe(CONNECTION_SYNC_RETRY_DELAYS_MINUTES[1]);
+    expect(connectionSyncRetryDelay({ attempt: CONNECTION_SYNC_RETRY_DELAYS_MINUTES.length + 1, knownConnected: true })).toBeNull();
+  });
+  it("never retries someone we have no evidence of being connected to", () => {
+    expect(connectionSyncRetryDelay({ attempt: 1, knownConnected: false })).toBeNull();
   });
 });

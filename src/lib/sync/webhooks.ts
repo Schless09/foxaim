@@ -13,6 +13,7 @@ import type { UnipileMessage, UnipileRelation, UnipileWebhookEvent } from "@/lib
 import { applyAccountStatus, completeHostedAuth, mapUnipileStatus } from "./accounts";
 import { ingestUnipileMessage } from "./inbox";
 import { detectAcceptanceFromMessage, recordNewConnection } from "./connections";
+import { loadEmailAccount, routeEmailAccountEvent } from "./email-accounts";
 
 const MAX_ATTEMPTS = 5;
 
@@ -33,6 +34,18 @@ export function minimizePayload(type: string, payload: unknown): Record<string, 
     const a = (p.account ?? {}) as Record<string, unknown>;
     return { state: p.state, account: { id: a.id, status: a.status, provider: a.provider, name: a.name, is_locked: a.is_locked } };
   }
+  if (type === "email.new") {
+    const e = (p.email ?? {}) as Record<string, unknown>;
+    const addr = (v: unknown) => (Array.isArray(v) ? v : v ? [v] : []).map((a) => ({ email: (a as { email?: unknown })?.email })).slice(0, 10);
+    return {
+      folder_id: p.folder_id,
+      email: { id: e.id, thread_id: e.thread_id, subject: typeof e.subject === "string" ? e.subject.slice(0, 300) : null, date: e.date, from: addr(e.from), to: addr(e.to), snippet: typeof e.snippet === "string" ? e.snippet.slice(0, 300) : null, folders: e.folders },
+    };
+  }
+  if (type === "email.new.bounce") {
+    const e = (p.email ?? {}) as Record<string, unknown>;
+    return { reason: p.reason, code: p.code, type: p.type, date: p.date, email: { id: e.id } };
+  }
   if (type.startsWith("message.receipt")) return { chat_id: p.chat_id, message_id: p.message_id, timestamp: p.timestamp };
   if (type.startsWith("account.")) return { timestamp: p.timestamp, product: p.product, reason: p.reason };
   if (type === "chat.update") return { id: p.id, unread_count: p.unread_count, is_archived: p.is_archived };
@@ -44,6 +57,10 @@ export async function ingestWebhookEvent(event: UnipileWebhookEvent): Promise<{ 
   const { data: account } = event.account_id
     ? await admin.from("linkedin_accounts").select("id, workspace_id").eq("unipile_account_id", event.account_id).maybeSingle()
     : { data: null };
+  // Mailbox events: tie them to the workspace (account_id references LinkedIn accounts only).
+  const { data: mailbox } = event.account_id && !account
+    ? await admin.from("email_accounts").select("workspace_id").eq("unipile_account_id", event.account_id).maybeSingle()
+    : { data: null };
   const dedupeKey = event.id ? `unipile:${event.id}` : `unipile:${event.type}:${event.account_id}:${event.created_at}`;
   const { data, error } = await admin
     .from("webhook_events")
@@ -52,7 +69,7 @@ export async function ingestWebhookEvent(event: UnipileWebhookEvent): Promise<{ 
         dedupe_key: dedupeKey,
         event_type: event.type,
         unipile_account_id: event.account_id ?? null,
-        workspace_id: account?.workspace_id ?? null,
+        workspace_id: account?.workspace_id ?? mailbox?.workspace_id ?? null,
         account_id: account?.id ?? null,
         payload: minimizePayload(event.type, event.payload),
       },
@@ -121,7 +138,12 @@ async function route(type: string, unipileAccountId: string | null, p: Record<st
   }
 
   const account = await loadAccount(unipileAccountId);
-  if (!account || account.deleted_at) return "ignored"; // not ours / removed
+  if (!account) {
+    const mailbox = await loadEmailAccount(unipileAccountId);
+    if (mailbox && !mailbox.deleted_at) return routeEmailAccountEvent(type, mailbox, p);
+    return "ignored"; // not ours
+  }
+  if (account.deleted_at) return "ignored"; // removed
 
   if (type.startsWith("account.status.")) {
     const status = mapUnipileStatus({ status: type.replace("account.status.", "") as never });
