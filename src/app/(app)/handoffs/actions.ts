@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
-import { clearHandoffNotifications, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
+import { clearHandoffNotifications, markHandoffsDecidedInSlack, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
 
 const ids = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) });
 
@@ -39,6 +39,7 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
   let replied = 0;
   const errors: string[] = [];
   const decided: string[] = [];
+  const toSlack: { id: string; status: "sent"; note: string }[] = [];
   for (const h of rows) {
     if (h.campaign_prospects?.replied_at) {
       replied++;
@@ -48,10 +49,12 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
     if (r.ok) {
       sent++;
       decided.push(h.id);
+      toSlack.push({ id: h.id, status: "sent", note: r.note });
     } else errors.push(r.error);
     await audit({ workspaceId: workspace.id, actorId: user.id, action: r.ok ? "handoff.sent" : "handoff.failed", entityType: "handoff", entityId: h.id, metadata: { target: h.target_campaign_id, ...(r.ok ? {} : { error: r.error }) } });
   }
   await clearHandoffNotifications(workspace.id, decided);
+  await markHandoffsDecidedInSlack(toSlack, user.id);
   refresh();
   return { sent, replied, errors: [...new Set(errors)] };
 });
@@ -66,6 +69,7 @@ export const dismissHandoffs = action(ids, async ({ ids: handoffIds }) => {
     .in("status", ["pending", "failed"]);
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "handoff.dismissed", entityType: "handoff", metadata: { ids: rows.map((r) => r.id) } });
   await clearHandoffNotifications(workspace.id, rows.map((r) => r.id));
+  await markHandoffsDecidedInSlack(rows.map((r) => ({ id: r.id, status: "dismissed" as const })), user.id);
   refresh();
   return { dismissed: rows.length };
 });

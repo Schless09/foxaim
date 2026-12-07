@@ -15,7 +15,7 @@ export function slackConfigured(): boolean {
 }
 
 /** Posts to the Unibox channel. `error` is Slack's reason when it refused (e.g. not_in_channel). */
-export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ ok: boolean; error?: string }> {
+export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ ok: boolean; error?: string; channel?: string; ts?: string }> {
   const e = env();
   try {
     if (e.SLACK_BOT_TOKEN) {
@@ -25,13 +25,13 @@ export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ 
         body: JSON.stringify({ channel: e.SLACK_UNIBOX_CHANNEL, unfurl_links: false, unfurl_media: false, ...msg }),
         signal: AbortSignal.timeout(10_000),
       });
-      const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; channel?: string; ts?: string } | null;
       if (!json?.ok) {
         // not_in_channel: invite the bot to the channel (/invite @bot). channel_not_found: use the channel ID.
         logger.warn("slack.post_failed", { status: res.status, error: json?.error ?? "unknown", channel: e.SLACK_UNIBOX_CHANNEL });
         return { ok: false, error: json?.error ?? `HTTP ${res.status}` };
       }
-      return { ok: true };
+      return { ok: true, channel: json.channel, ts: json.ts };
     }
     if (e.SLACK_UNIBOX_WEBHOOK_URL) {
       const res = await fetch(e.SLACK_UNIBOX_WEBHOOK_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(msg), signal: AbortSignal.timeout(10_000) });
@@ -47,6 +47,29 @@ export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ 
 
 export async function postToUniboxChannel(msg: SlackMessage): Promise<boolean> {
   return (await postToUniboxChannelDetailed(msg)).ok;
+}
+
+/** Edits a message the bot posted (chat.update). Needs the bot token; never throws. */
+export async function updateSlackMessage(channel: string, ts: string, msg: SlackMessage): Promise<{ ok: boolean; error?: string }> {
+  const e = env();
+  if (!e.SLACK_BOT_TOKEN) return { ok: false, error: "no_token" };
+  try {
+    const res = await fetch("https://slack.com/api/chat.update", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${e.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ channel, ts, ...msg }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    if (!json?.ok) {
+      logger.warn("slack.update_failed", { status: res.status, error: json?.error ?? "unknown" });
+      return { ok: false, error: json?.error ?? `HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    logger.warn("slack.update_error", { error: (err as Error).message });
+    return { ok: false, error: (err as Error).message };
+  }
 }
 
 /** Approve / Dismiss buttons in Slack need the bot token (to look up who clicked) and the signing secret. */

@@ -8,7 +8,7 @@ import { hasRole, type WorkspaceRole } from "@/lib/db/types";
 import { verifySlackSignature } from "@/lib/slack-signature";
 import { respondToSlack, slackUserEmail } from "@/lib/slack";
 import { decideHandoff } from "@/lib/handoffs";
-import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS } from "@/lib/handoffs/shared";
+import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS, handoffDecidedNote } from "@/lib/handoffs/shared";
 
 type SlackAction = { action_id?: string; value?: string };
 type BlockActions = {
@@ -91,7 +91,6 @@ async function handle(payload: BlockActions, handoffId: string, decision: "appro
   revalidatePath("/", "layout"); // the sidebar's hand-off count and the notification bell
 
   if (!r.ok) return tell(`Hand-off failed: ${r.error}. You can try again.`);
-  const note =
-    r.status === "sent" ? `:large_orange_circle: *Hand-off approved* by *${name}* (${r.note})` : r.status === "dismissed" ? `:no_entry_sign: Dismissed by *${name}*` : `:information_source: ${r.note}`;
+  const note = handoffDecidedNote({ status: r.status, by: name, note: r.note });
   await respondToSlack(responseUrl, { replace_original: true, text: payload.message?.text ?? "Hand-off", blocks: decidedSlackBlocks(payload.message?.blocks, note) });
 }

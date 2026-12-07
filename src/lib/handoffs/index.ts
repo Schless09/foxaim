@@ -6,11 +6,11 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { appUrl } from "@/lib/env";
-import { postToUniboxChannelDetailed, slackConfigured, slackInteractive } from "@/lib/slack";
+import { postToUniboxChannelDetailed, slackConfigured, slackInteractive, updateSlackMessage } from "@/lib/slack";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
-import { AIMFOX_API, AIMFOX_KEY_ENV_RE, aimfoxTargetsBody, handoffConfig, handoffSlackMessage, readAimfoxResponse } from "./shared";
+import { AIMFOX_API, AIMFOX_KEY_ENV_RE, aimfoxTargetsBody, decidedSlackBlocks, handoffConfig, handoffDecidedNote, handoffSlackMessage, readAimfoxResponse } from "./shared";
 
 export type HandoffRow = {
   id: string;
@@ -148,7 +148,43 @@ async function postHandoffToSlack(
     conversationUrl: conversationId ? appUrl(`/unibox?c=${conversationId}`) : null,
     handoffId: slackInteractive() ? handoffId : null,
   });
-  return postToUniboxChannelDetailed(msg);
+  const r = await postToUniboxChannelDetailed(msg);
+  // Remember the message, so a decision made in the app can replace its buttons too.
+  if (r.ok && handoffId && r.channel && r.ts) {
+    const { error } = await createAdminClient().from("handoffs").update({ slack_channel: r.channel, slack_ts: r.ts, slack_blocks: msg.blocks }).eq("id", handoffId);
+    if (error) logger.warn("handoff.slack_ref_not_saved", { handoff: handoffId, error: error.message });
+  }
+  return r;
+}
+
+/**
+ * A hand-off was decided in the app: replace its Slack message's Approve /
+ * Dismiss buttons with what happened, as a decision made in Slack does.
+ * Best effort: Slack being down never fails the decision.
+ */
+export async function markHandoffsDecidedInSlack(
+  decided: { id: string; status: "sent" | "dismissed"; note?: string }[],
+  userId: string,
+): Promise<void> {
+  if (!decided.length || !slackConfigured()) return;
+  try {
+    const admin = createAdminClient();
+    const [{ data: rows, error }, { data: profile }] = await Promise.all([
+      admin.from("handoffs").select("id, slack_channel, slack_ts, slack_blocks").in("id", decided.map((d) => d.id)).not("slack_ts", "is", null),
+      admin.from("profiles").select("full_name, email").eq("id", userId).maybeSingle(),
+    ]);
+    if (error) throw new Error(error.message);
+    const by = (profile as { full_name: string | null; email: string | null } | null)?.full_name || (profile as { email: string | null } | null)?.email || "a teammate";
+    const byId = new Map(decided.map((d) => [d.id, d]));
+    for (const row of (rows ?? []) as { id: string; slack_channel: string | null; slack_ts: string | null; slack_blocks: unknown[] | null }[]) {
+      const d = byId.get(row.id);
+      if (!d || !row.slack_channel || !row.slack_ts) continue;
+      const note = handoffDecidedNote({ status: d.status, by, note: d.note ?? "Added to the Aimfox campaign" });
+      await updateSlackMessage(row.slack_channel, row.slack_ts, { text: "Hand-off decided", blocks: decidedSlackBlocks(row.slack_blocks ?? [], note) });
+    }
+  } catch (e) {
+    logger.warn("handoff.slack_mark_failed", { error: (e as Error).message });
+  }
 }
 
 /**
