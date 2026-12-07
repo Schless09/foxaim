@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { formatDistanceToNowStrict } from "date-fns";
-import { Pencil } from "lucide-react";
+import { Clock, Pencil } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole, type Campaign, type CampaignStep, type LinkedInAccount } from "@/lib/db/types";
 import { Button } from "@/components/ui/button";
-import { CampaignStatusBadge } from "@/components/status";
+import { AudienceBadge, CampaignStatusBadge } from "@/components/status";
 import { PageBody, Section } from "@/components/shell/page";
 import { Pill } from "@/components/status";
 import { STEP_LABEL } from "@/lib/campaigns/sequence";
+import { PersonAvatar } from "@/components/person-avatar";
 import { INTENT_LABEL, INTENT_TONE, isTrackActive, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { STEP_TRACKS, stepsForTrack, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
 import { CampaignControls } from "./controls";
@@ -16,6 +18,8 @@ import { SendersPanel } from "./senders-panel";
 import { CampaignProspects } from "./prospects";
 import { FirstDegreeBanner } from "./first-degree-banner";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { findRecentContacts } from "@/lib/campaigns/recent-contact";
+import { describeContactors, summarizeRecentContacts } from "@/lib/campaigns/recent-contact-summary";
 import { describeTeammates, findTeamConnections, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
 import { countVerdicts, findPriorOutreach } from "@/lib/campaigns/prior-outreach";
 import { prospectDisplayName } from "@/lib/prospects/display-name";
@@ -33,12 +37,14 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   if (!c) notFound();
   const campaign = c as Campaign;
 
-  const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }] = await Promise.all([
+  const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }, { data: ownerRows }] = await Promise.all([
     supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position"),
     supabase.from("campaign_senders").select("account_id, is_paused, linkedin_accounts(*)").eq("campaign_id", id),
     supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, track, reply_intent, last_error, replied_at, connected_at, prospects(id, first_name, last_name, public_identifier, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
     supabase.from("sending_logs").select("id, account_id, action, outcome, message, created_at, detail, prospects(first_name, last_name)").eq("campaign_id", id).order("created_at", { ascending: false }).limit(40),
+    supabase.from("campaign_owners").select("linkedin_accounts(id, display_name, avatar_url)").eq("campaign_id", id).order("created_at"),
   ]);
+  const owners = (ownerRows ?? []).map((o) => o.linkedin_accounts as unknown as { id: string; display_name: string | null; avatar_url: string | null });
 
   const rows = (cps ?? []) as unknown as {
     id: string; status: string; connection_status: string; assigned_account_id: string | null; current_step: number; track: string; reply_intent: string | null; replied_at: string | null; last_error: string | null;
@@ -142,11 +148,34 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   const tabs = firstDegree ? (["overview", "prospects", "first-degree"] as const) : (["overview", "prospects"] as const);
   const TAB_LABEL = { overview: "Overview", prospects: "Prospects", "first-degree": `1st connections${firstDegree ? ` · ${firstDegree.count}` : ""}` } as const;
 
+  // Not-yet-contacted prospects another account reached within the contact
+  // cooldown: the send-time check will skip them unless they go to that account.
+  let recentlyContacted: string | null = null;
+  if (!["completed", "archived"].includes(campaign.status)) {
+    const fresh = rows.filter((r) => r.current_step === 0 && (r.status === "unassigned" || r.status === "pending")).slice(0, 2000);
+    if (fresh.length) {
+      const recent = await findRecentContacts(createAdminClient(), workspace.id, fresh.map((r) => r.prospects.id));
+      const senderIds = (senders ?? []).map((s) => s.account_id as string);
+      const blocked = new Map(
+        fresh
+          .filter((r) => {
+            const m = recent.matches.get(r.prospects.id);
+            return m && (r.assigned_account_id ? r.assigned_account_id !== m.accountId : !senderIds.includes(m.accountId));
+          })
+          .map((r) => [r.prospects.id, recent.matches.get(r.prospects.id)!]),
+      );
+      if (blocked.size) {
+        const s = summarizeRecentContacts(recent.days, blocked, []);
+        recentlyContacted = `${s.count === 1 ? "1 prospect was" : `${s.count.toLocaleString()} prospects were`} contacted in the last ${s.days} days by another of your accounts (${describeContactors(s)}). So nobody hears from two of your accounts, this campaign will skip them when it's their turn.`;
+      }
+    }
+  }
+
   return (
     <PageBody className="max-w-7xl">
       <div className="flex flex-wrap items-start justify-between gap-4 pb-6">
         <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2"><h1 className="truncate text-xl font-semibold tracking-tight">{campaign.name}</h1><CampaignStatusBadge status={campaign.status} /></div>
+          <div className="flex items-center gap-2"><h1 className="truncate text-xl font-semibold tracking-tight">{campaign.name}</h1><CampaignStatusBadge status={campaign.status} />{campaign.audience || !canManage || ["completed", "archived"].includes(campaign.status) ? <AudienceBadge audience={campaign.audience} /> : <Link href={`/campaigns/${id}/edit?step=1`} className="hover:opacity-80"><AudienceBadge audience={null} /></Link>}</div>
           <p className="text-sm text-muted-foreground">
             {campaign.description ?? "No description"}{campaign.launched_at ? ` · launched ${formatDistanceToNowStrict(new Date(campaign.launched_at), { addSuffix: true })}` : ""}
           </p>
@@ -160,13 +189,21 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
       </div>
 
       {firstDegree && tab !== "first-degree" && <FirstDegreeBanner campaignId={id} canManage={canManage} {...firstDegree} />}
+      {recentlyContacted && (
+        <Alert className="mb-6">
+          <Clock />
+          <AlertTitle>Some prospects were contacted recently by another account</AlertTitle>
+          <AlertDescription>{recentlyContacted}</AlertDescription>
+        </Alert>
+      )}
 
-      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-6">
         {([
           ["all", "Prospects", total, ""],
           ["invited", "Invited", invited, pct(invited, total)],
           ["connected", "Connected", connected, pct(connected, invited)],
           ["replied", "Replied", replied, pct(replied, total)],
+          ["handed_off", "Handed off", count((r) => r.status === "handed_off"), ""],
           ["awaiting", "Awaiting acceptance", count((r) => r.status === "waiting_connection"), ""],
         ] as const).map(([key, l, v, sub]) => {
           const active = tab === "prospects" && !intent && stage === key;
@@ -227,6 +264,17 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
             </Section>
           </div>
           <div className="space-y-6">
+            <Section title="Relationship owners">
+              {owners.length === 0 ? (
+                <p className="px-5 py-4 text-sm text-muted-foreground">None. Add owners in the campaign&apos;s Senders step to ask them to connect from the Unibox.</p>
+              ) : (
+                <ul className="divide-y">
+                  {owners.map((o) => (
+                    <li key={o.id} className="flex items-center gap-2 px-5 py-2.5 text-sm"><PersonAvatar name={o.display_name} src={o.avatar_url} className="size-6" />{o.display_name ?? "Account"}</li>
+                  ))}
+                </ul>
+              )}
+            </Section>
             {STEP_TRACKS.filter((t) => t === "main" || (isTrackActive(triggers, t) && stepsForTrack(allSteps, t).length > 0)).map((t) => (
               <Section key={t} title={TRACK_LABEL[t]} description={t === "main" ? undefined : triggerNote(t)}>
                 <ol className="divide-y">

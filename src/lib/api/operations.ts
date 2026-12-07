@@ -103,7 +103,7 @@ export const OPERATIONS: Operation[] = [
     name: "list_campaigns",
     title: "List campaigns",
     description:
-      "List the workspace's LinkedIn outreach campaigns, newest first. Archived campaigns are hidden unless include_archived is true. Use the returned id with get_campaign and add_prospects_to_campaign.",
+      "List the workspace's LinkedIn outreach campaigns, newest first. Archived campaigns are hidden unless include_archived is true. Each campaign has an audience: recruiting (candidates) or business_development (hiring managers and potential clients); filter with audience. Use the returned id with get_campaign and add_prospects_to_campaign.",
     method: "GET",
     path: "/campaigns",
     scope: "campaigns:read",
@@ -117,7 +117,7 @@ export const OPERATIONS: Operation[] = [
     name: "get_campaign",
     title: "Get campaign details",
     description:
-      "A campaign's status, sequence steps and the personalization variables prospects need. 'variables.required' lists variables every prospect should have (prospects missing one are skipped at send time); 'variables.custom' go in custom_fields. Call this before adding prospects.",
+      "A campaign's status, audience (recruiting or business_development), sequence steps and the personalization variables prospects need. 'variables.required' lists variables every prospect should have (prospects missing one are skipped at send time); 'variables.custom' go in custom_fields. Call this before adding prospects.",
     method: "GET",
     path: "/campaigns/{campaign_id}",
     scope: "campaigns:read",
@@ -130,7 +130,7 @@ export const OPERATIONS: Operation[] = [
   op({
     name: "add_prospects_to_campaign",
     title: "Add prospects to campaign",
-    description: `Add LinkedIn prospects to a campaign (up to ${MAX_INGEST_BATCH} per call). Prospects are deduplicated by LinkedIn URL and never enrolled twice, so retries are safe. Adding prospects never launches or resumes a campaign; once a campaign is active this leads to real LinkedIn outreach. With dry_run, nothing is saved and you get counts, invalid rows, duplicates, missing personalization variables and a preview of the first message. Every call also reports first_degree: which leads are already 1st-degree connections of someone on the team, and of whom. first_degree in the input decides what happens to them: keep them here, split them into a separate message-only draft campaign sent by the teammate who knows them, or skip them.`,
+    description: `Add LinkedIn prospects to a campaign (up to ${MAX_INGEST_BATCH} per call). Prospects are deduplicated by LinkedIn URL and never enrolled twice, so retries are safe. Adding prospects never launches or resumes a campaign; once a campaign is active this leads to real LinkedIn outreach. With dry_run, nothing is saved and you get counts, invalid rows, duplicates, missing personalization variables and a preview of the first message. Every call also reports first_degree: which leads are already 1st-degree connections of someone on the team, and of whom. first_degree in the input decides what happens to them: keep them here, split them into a separate message-only draft campaign sent by the teammate who knows them, or skip them. recently_contacted reports leads another sender account contacted within the workspace's contact cooldown: they go to that same account when it sends for this campaign, otherwise they're skipped at send time.`,
     method: "POST",
     path: "/campaigns/{campaign_id}/prospects",
     scope: "prospects:write",
@@ -141,7 +141,7 @@ export const OPERATIONS: Operation[] = [
     mcp: {
       defaults: { dry_run: true },
       guidance:
-        "dry_run defaults to true here. Show the user the summary and preview, and only call again with dry_run=false after they confirm. If first_degree.count > 0, tell the user how many leads are already 1st connections and with whom, and propose first_degree=split before adding.",
+        "dry_run defaults to true here. Show the user the summary and preview, and only call again with dry_run=false after they confirm. If first_degree.count > 0, tell the user how many leads are already 1st connections and with whom, and propose first_degree=split before adding. If recently_contacted.will_skip > 0, tell the user those leads will be skipped because another account contacted them recently.",
     },
     handler: (ctx, { campaign_id, ...body }) => addProspectsToCampaign(ctx, campaign_id, body),
   }),

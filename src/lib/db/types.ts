@@ -1,4 +1,5 @@
 /** Row types for the tables the app reads. Mirrors supabase/migrations. */
+import type { CampaignAudience } from "@/lib/campaigns/audience";
 
 export type WorkspaceRole = "viewer" | "member" | "manager" | "admin" | "owner";
 export type CompanyRole = "member" | "admin" | "owner";
@@ -111,6 +112,8 @@ export type Campaign = {
   name: string;
   description: string | null;
   status: CampaignStatus;
+  /** Null only on campaigns created before audiences existed; required to launch. */
+  audience: CampaignAudience | null;
   start_at: string | null;
   end_at: string | null;
   assignment_mode: "round_robin" | "manual";
@@ -119,6 +122,8 @@ export type Campaign = {
   window_start: string;
   window_end: string;
   stop_on_reply: boolean;
+  /** Note on relationship owners' connection requests (spintax and {{variables}}); empty sends none. */
+  owner_note: string;
   missing_variable_policy: "skip" | "fallback";
   variable_fallbacks: Record<string, string>;
   /** Mailbox that sends this campaign's email steps (null = no email steps possible). */
@@ -157,7 +162,7 @@ export type CampaignStep = {
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };
 
-export type CpStatus = "pending" | "in_progress" | "waiting_connection" | "completed" | "replied" | "failed" | "skipped" | "paused" | "unassigned";
+export type CpStatus = "pending" | "in_progress" | "waiting_connection" | "completed" | "replied" | "failed" | "skipped" | "paused" | "unassigned" | "handed_off";
 export type ConnectionState = "unknown" | "not_connected" | "pending" | "connected";
 
 export type CampaignProspect = {
@@ -178,6 +183,7 @@ export type CampaignProspect = {
   invite_withdrawn_at?: string | null;
   connected_at: string | null;
   replied_at: string | null;
+  handed_off_at: string | null;
   last_error: string | null;
 };
 
@@ -230,6 +236,8 @@ export type SendingJob = {
   last_error: string | null;
   result: Record<string, unknown> | null;
   created_by: string | null;
+  /** A relationship owner's connection request (no enrollment; survives campaign-level cancels). */
+  is_owner_request: boolean;
 };
 
 export type Conversation = {

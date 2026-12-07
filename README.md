@@ -145,6 +145,21 @@ scheduler ──creates──▶ sending_jobs ──▶ executor ──▶ engin
   working hours in the account's timezone, randomized pacing with cooldowns, and per-action plus total
   daily ceilings across **all** campaigns that share the account. Only then does it consume quota.
   Concurrency tests prove ceilings hold under parallel claims.
+- **Contact cooldown:** one person is never worked by two sender accounts at once. Before a campaign
+  job sends, the gate checks whether a different account in the workspace contacted the same person
+  (invite, message, InMail, manual reply, or a message sent from the LinkedIn app) within the
+  workspace's cooldown (default and maximum 45 days; 0 turns it off). If so, the job is cancelled and
+  the prospect is skipped with the reason. The check runs under a per-prospect lock, so concurrent
+  claims can't both pass. Same-account follow-ups, profile visits, manual replies and
+  relationship-owner requests are exempt. Adding prospects warns about people another account
+  contacted recently, and the scheduler assigns them to that same account when it's a sender.
+- **Atlas sync:** with Atlas connected (Settings, Atlas: API key plus the Atlas user to attribute
+  records to), the first reply from someone a campaign reached queues them for Atlas. The engine tick
+  finds them by LinkedIn URL or creates them (a candidate for recruiting campaigns, a contact for
+  business development ones), adds the conversation as a note, and optionally adds them to a list.
+  Failures retry with backoff (6 attempts). The key is encrypted with a key derived from
+  `APP_SECRET`, so changing `APP_SECRET` means reconnecting Atlas. In `UNIPILE_MODE=mock` no Atlas
+  calls are made.
 - Manual Unibox replies use the same gate. They skip hours and pacing but respect health, emergency
   stop, and the message ceiling.
 - Each job has an idempotency key (`cp:<enrollment>:step:<step>`) and stores the **template and the

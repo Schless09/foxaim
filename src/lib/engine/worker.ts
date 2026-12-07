@@ -5,6 +5,7 @@ import { executeJob } from "./executor";
 import { reconcileUnknownJobs } from "./reconcile";
 import { scheduleCampaigns } from "./scheduler";
 import { processPendingWebhooks } from "@/lib/sync/webhooks";
+import { processAtlasQueue } from "@/lib/atlas/sync";
 import { runDueBackfills } from "@/lib/sync/connections";
 
 /**
@@ -55,6 +56,8 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   });
   await Promise.all(workers);
   summary.executed = results;
+  // CRM sync after sending, with whatever time is left.
+  if (timeLeft() > 10_000) summary.atlas = await processAtlasQueue({ timeLeft }).catch((e) => ({ error: (e as Error).message }));
   // Connection import, at each account's own random minute (see runDueBackfills).
   if (timeLeft() > 15_000) summary.backfill = await runDueBackfills().catch((e) => ({ error: (e as Error).message }));
   summary.ms = Date.now() - started;

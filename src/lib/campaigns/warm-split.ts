@@ -153,6 +153,7 @@ export async function splitWarmLeads(
         .insert({
           workspace_id: workspaceId,
           name,
+          audience: source.audience,
           description: `Leads from “${source.name}” who are already 1st-degree connections of a teammate. Each is assigned to the teammate who knows them. Review the message, then launch.`,
           created_by: args.createdBy ?? null,
           status: "draft",

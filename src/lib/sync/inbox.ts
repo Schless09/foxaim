@@ -1,4 +1,5 @@
 import "server-only";
+import { queueAtlasOnReply } from "@/lib/atlas/queue";
 import { isRestricted, isTrackedContact } from "./contact-scope";
 import { processProspectReply } from "@/lib/campaigns/reply-intake";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -7,6 +8,7 @@ import { logger } from "@/lib/logger";
 import type { Conversation, LinkedInAccount } from "@/lib/db/types";
 import type { UnipileMessage, UnipileUser } from "@/lib/unipile/types";
 import { getUnipile } from "@/lib/unipile";
+import { handOffIfSentByPerson } from "@/lib/campaigns/handoff";
 
 type Attendee = {
   providerId: string;
@@ -260,8 +262,15 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
     status: msg.is_seen ? "seen" : msg.is_delivered ? "delivered" : "sent",
   });
 
+  // Someone wrote to the prospect straight from LinkedIn: automation stops.
+  // (Unibox replies are handed off by the executor; this catches the rest.)
+  if (inserted && outbound) {
+    await handOffIfSentByPerson(account, conversation, msg.text ?? "", msg.timestamp ?? new Date().toISOString());
+  }
+
   if (inserted && !outbound) {
     await handleReply(account, conversation, msg);
+    await queueAtlasOnReply({ workspaceId: account.workspace_id, accountId: account.id, prospectId: conversation.prospect_id, conversationId: conversation.id });
     const who = conversation.attendee_name ?? attendee.name ?? "A contact";
     await notifyWorkspace(account.workspace_id, {
       kind: "message_received",

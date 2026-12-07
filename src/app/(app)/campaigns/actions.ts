@@ -1,4 +1,5 @@
 "use server";
+import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { action, check, UserFacingError } from "@/lib/actions";
@@ -8,11 +9,15 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders, rebalanceUncontacted } from "@/lib/engine/scheduler";
 import { isAppendOnly, validateCampaign } from "@/lib/campaigns/sequence";
+import { validateSpintax } from "@/lib/spintax";
 import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
 import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
 import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
 import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
+import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
+
+const audience = z.enum(CAMPAIGN_AUDIENCES, { error: AUDIENCE_REQUIRED });
 
 async function loadCampaign(id: string) {
   const ctx = await requireWorkspace("manager");
@@ -26,11 +31,11 @@ const refresh = (id?: string) => {
   if (id) revalidatePath(`/campaigns/${id}`, "layout");
 };
 
-export const createCampaign = action(z.object({ name: z.string().trim().min(1, "Give your campaign a name").max(120) }), async ({ name }) => {
+export const createCampaign = action(z.object({ name: z.string().trim().min(1, "Give your campaign a name").max(120), audience }), async ({ name, audience }) => {
   const { supabase, workspace, user } = await requireWorkspace("manager");
   const { data: ws } = await supabase.from("workspace_settings").select("default_timezone").eq("workspace_id", workspace.id).single();
   const data = check(
-    await supabase.from("campaigns").insert({ workspace_id: workspace.id, name, created_by: user.id, timezone: ws?.default_timezone ?? "UTC" }).select("id").single(),
+    await supabase.from("campaigns").insert({ workspace_id: workspace.id, name, audience, created_by: user.id, timezone: ws?.default_timezone ?? "UTC" }).select("id").single(),
   ) as { id: string };
   await supabase.from("campaign_steps").insert([
     { workspace_id: workspace.id, campaign_id: data.id, position: 0, action: "connection_request", delay_minutes: 0, body: "{SPIN}Hi|Hey{ENDSPIN} {{first_name}}, I came across your profile and would love to connect." },
@@ -47,6 +52,7 @@ export const saveCampaignDetails = action(
     .object({
       id: z.string().uuid(),
       name: z.string().trim().min(1).max(120),
+      audience,
       description: z.string().max(1000).nullable().optional(),
       ai_brief: z.string().max(20000, "Keep the campaign context under 20,000 characters").optional(),
       start_at: z.string().datetime({ offset: true }).nullable(),
@@ -92,6 +98,36 @@ export const setCampaignSenders = action(z.object({ id: z.string().uuid(), accou
   refresh(id);
   return { ok: true };
 });
+
+/**
+ * Relationship owners: accounts (e.g. the founders) that send their own
+ * connection request when asked from the Unibox, round robin. Allowed on any
+ * campaign that isn't archived, including completed ones, because owners are
+ * usually asked after the junior's outreach is done.
+ */
+export const setCampaignOwners = action(
+  z.object({ id: z.string().uuid(), accountIds: z.array(z.string().uuid()).max(10), owner_note: z.string().max(1000) }),
+  async ({ id, accountIds, owner_note }) => {
+    const { supabase, campaign, workspace, user } = await loadCampaign(id);
+    if (campaign.status === "archived") throw new UserFacingError("This campaign is archived");
+    const spin = validateSpintax(owner_note);
+    if (!spin.valid) throw new UserFacingError(`Owner note: ${spin.errors[0].message}`);
+    if (accountIds.length) {
+      const { data: valid } = await supabase.from("linkedin_accounts").select("id").eq("workspace_id", workspace.id).is("deleted_at", null).in("id", accountIds);
+      if ((valid ?? []).length !== new Set(accountIds).size) throw new UserFacingError("One or more accounts are not available in this workspace");
+    }
+    const { data: current } = await supabase.from("campaign_owners").select("account_id").eq("campaign_id", id);
+    const currentIds = new Set((current ?? []).map((c) => c.account_id as string));
+    const toAdd = [...new Set(accountIds)].filter((a) => !currentIds.has(a));
+    const toRemove = [...currentIds].filter((a) => !accountIds.includes(a));
+    if (toAdd.length) check(await supabase.from("campaign_owners").insert(toAdd.map((account_id) => ({ workspace_id: workspace.id, campaign_id: id, account_id }))));
+    if (toRemove.length) check(await supabase.from("campaign_owners").delete().eq("campaign_id", id).in("account_id", toRemove));
+    if (owner_note !== campaign.owner_note) check(await supabase.from("campaigns").update({ owner_note }).eq("id", id).eq("workspace_id", workspace.id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.owners_updated", entityType: "campaign", entityId: id, metadata: { added: toAdd, removed: toRemove } });
+    refresh(id);
+    return { ok: true };
+  },
+);
 
 async function removeSenderInternal(campaign: Campaign, accountId: string, reassign: boolean) {
   const admin = createAdminClient();
@@ -262,6 +298,7 @@ export const removeCampaignProspects = action(z.object({ id: z.string().uuid(), 
 export const launchCampaign = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
   const { supabase, campaign, workspace, user } = await loadCampaign(id);
   if (!["draft", "paused"].includes(campaign.status)) throw new UserFacingError("Only draft or paused campaigns can be launched");
+  if (!campaign.audience) throw new UserFacingError(AUDIENCE_REQUIRED);
   const { data: steps } = await supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position");
   const errors = validateCampaign((steps ?? []) as never, triggersOf(campaign), { anySenderCanInmail: true, hasEmailAccount: Boolean(campaign.email_account_id) }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(`Fix the sequence first: ${errors[0].message}`);
@@ -332,7 +369,8 @@ export const addExistingProspects = action(z.object({ id: z.string().uuid(), tag
   }
   if (campaign.status === "active") await assignUnassigned(campaign);
   refresh(id);
-  return { added, skipped: ids.length - added };
+  const recentlyContacted = (await findRecentContacts(createAdminClient(), workspace.id, ids)).matches.size;
+  return { added, skipped: ids.length - added, recentlyContacted };
 });
 
 /**

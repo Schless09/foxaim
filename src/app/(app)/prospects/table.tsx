@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { EmptyState } from "@/components/shell/page";
 import { PersonAvatar } from "@/components/person-avatar";
 import type { Prospect } from "@/lib/db/types";
+import type { RecentContactSummary } from "@/lib/campaigns/recent-contact-summary";
 import { addProspectsToCampaign, checkFirstDegree, deleteProspects } from "./actions";
 
 type Row = Prospect & { tags: string[]; campaigns: { name: string; status: string }[] };
@@ -24,7 +25,14 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [q, setQ] = useState(p.q);
   const [pending, start] = useTransition();
-  const [warm, setWarm] = useState<{ campaignId: string; count: number; teammates: { name: string; count: number }[]; stillSyncing: string[] } | null>(null);
+  const [confirm, setConfirm] = useState<{
+    campaignId: string;
+    warm: { count: number; teammates: { name: string; count: number }[]; stillSyncing: string[] } | null;
+    recent: RecentContactSummary | null;
+  } | null>(null);
+  const [skipRecent, setSkipRecent] = useState(true);
+  const warm = confirm?.warm ?? null;
+  const recent = confirm?.recent ?? null;
   const pages = Math.max(1, Math.ceil(p.total / p.pageSize));
 
   const nav = (patch: Record<string, string | null>) => {
@@ -38,15 +46,16 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allOnPage = p.rows.length > 0 && p.rows.every((r) => selected.has(r.id));
 
-  const add = (campaignId: string, firstDegree: "keep" | "split" | "skip") => start(async () => {
-    const r = await addProspectsToCampaign({ ids: [...selected], campaignId, firstDegree });
-    setWarm(null);
+  const add = (campaignId: string, firstDegree: "keep" | "split" | "skip", skipRecentlyContacted = false) => start(async () => {
+    const r = await addProspectsToCampaign({ ids: [...selected], campaignId, firstDegree, skipRecentlyContacted });
+    setConfirm(null);
     if (!r.ok) {
       toast.error(r.error);
       return;
     }
     const parts = [`Added ${r.data.added} to campaign`];
     if (r.data.skippedFirstDegree) parts.push(`${r.data.skippedFirstDegree} 1st connections left out`);
+    if (r.data.skippedRecent) parts.push(`${r.data.skippedRecent} recently contacted left out`);
     if (r.data.skipped > 0) parts.push(`${r.data.skipped} already there`);
     if (r.data.split) {
       const s = r.data.split;
@@ -59,11 +68,17 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
     router.refresh();
   });
 
-  // Before adding, check whether teammates already know some of these leads.
+  // Before adding, check whether teammates already know some of these leads and
+  // whether another account contacted any of them recently.
   const pickCampaign = (campaignId: string) => start(async () => {
     const c = await checkFirstDegree({ ids: [...selected], campaignId });
-    if (c.ok && c.data.count > 0 && c.data.campaignSendsInvites) {
-      setWarm({ campaignId, count: c.data.count, teammates: c.data.by_teammate, stillSyncing: c.data.still_syncing.map((a) => a.name) });
+    const warmLeads = c.ok && c.data.count > 0 && c.data.campaignSendsInvites
+      ? { count: c.data.count, teammates: c.data.by_teammate, stillSyncing: c.data.still_syncing.map((a) => a.name) }
+      : null;
+    const recentLeads = c.ok && c.data.recentlyContacted.will_skip > 0 ? c.data.recentlyContacted : null;
+    if (warmLeads || recentLeads) {
+      setSkipRecent(true);
+      setConfirm({ campaignId, warm: warmLeads, recent: recentLeads });
       return;
     }
     add(campaignId, "keep");
@@ -104,24 +119,56 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
         </div>
       )}
 
-      <Dialog open={!!warm} onOpenChange={(o) => { if (!o && !pending) setWarm(null); }}>
+      <Dialog open={!!confirm} onOpenChange={(o) => { if (!o && !pending) setConfirm(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{warm?.count === 1 ? "1 lead is" : `${warm?.count} leads are`} already 1st connections</DialogTitle>
-            <DialogDescription>
-              Your team already knows {warm?.count === 1 ? "this person" : "these people"}, so a connection request isn&apos;t needed. Put them in a separate message campaign and each gets a direct message from the teammate who knows them.
-            </DialogDescription>
+            <DialogTitle>
+              {warm
+                ? `${warm.count === 1 ? "1 lead is" : `${warm.count} leads are`} already 1st connections`
+                : `${recent?.will_skip === 1 ? "1 lead was" : `${recent?.will_skip} leads were`} contacted recently`}
+            </DialogTitle>
+            {warm && (
+              <DialogDescription>
+                Your team already knows {warm.count === 1 ? "this person" : "these people"}, so a connection request isn&apos;t needed. Put them in a separate message campaign and each gets a direct message from the teammate who knows them.
+              </DialogDescription>
+            )}
           </DialogHeader>
-          <ul className="space-y-1 text-sm">
-            {warm?.teammates.map((t) => <li key={t.name} className="flex justify-between rounded-md bg-muted/50 px-3 py-1.5"><span>{t.name}</span><span className="tabular-nums text-muted-foreground">{t.count}</span></li>)}
-          </ul>
-          {!!warm?.stillSyncing.length && <p className="text-xs text-muted-foreground">Still importing connections for {warm.stillSyncing.join(", ")}, so there may be more.</p>}
-          <DialogFooter className="gap-2 sm:justify-between">
-            <div className="flex gap-2">
-              <Button variant="ghost" disabled={pending} onClick={() => warm && add(warm.campaignId, "skip")}>Leave them out</Button>
-              <Button variant="outline" disabled={pending} onClick={() => warm && add(warm.campaignId, "keep")}>Add all here</Button>
+          {warm && (
+            <>
+              <ul className="space-y-1 text-sm">
+                {warm.teammates.map((t) => <li key={t.name} className="flex justify-between rounded-md bg-muted/50 px-3 py-1.5"><span>{t.name}</span><span className="tabular-nums text-muted-foreground">{t.count}</span></li>)}
+              </ul>
+              {!!warm.stillSyncing.length && <p className="text-xs text-muted-foreground">Still importing connections for {warm.stillSyncing.join(", ")}, so there may be more.</p>}
+            </>
+          )}
+          {recent && (
+            <div className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">
+              <p>
+                {recent.will_skip === 1 ? "1 person was" : `${recent.will_skip} people were`} contacted in the last {recent.days} days by an account that doesn&apos;t send for this campaign
+                {" "}({recent.by_account.filter((a) => !a.is_campaign_sender).map((a) => `${a.count} by ${a.name}`).join(", ")}).
+                {" "}So nobody hears from two of your accounts, the campaign would skip them when it&apos;s their turn.
+              </p>
+              <label className="flex items-center gap-2 font-medium">
+                <Checkbox checked={skipRecent} onCheckedChange={(v) => setSkipRecent(v === true)} />
+                Leave them out, so they can be added again after {recent.days} days
+              </label>
             </div>
-            <Button disabled={pending} onClick={() => warm && add(warm.campaignId, "split")}>Create message campaign</Button>
+          )}
+          <DialogFooter className="gap-2 sm:justify-between">
+            {warm ? (
+              <>
+                <div className="flex gap-2">
+                  <Button variant="ghost" disabled={pending} onClick={() => confirm && add(confirm.campaignId, "skip", skipRecent)}>Leave them out</Button>
+                  <Button variant="outline" disabled={pending} onClick={() => confirm && add(confirm.campaignId, "keep", skipRecent)}>Add all here</Button>
+                </div>
+                <Button disabled={pending} onClick={() => confirm && add(confirm.campaignId, "split", skipRecent)}>Create message campaign</Button>
+              </>
+            ) : (
+              <>
+                <Button variant="ghost" disabled={pending} onClick={() => setConfirm(null)}>Cancel</Button>
+                <Button disabled={pending} onClick={() => confirm && add(confirm.campaignId, "keep", skipRecent)}>Add to campaign</Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import type { AccountStatus, CampaignStatus, CpStatus } from "@/lib/db/types";
+import { AUDIENCE_LABEL, type CampaignAudience } from "@/lib/campaigns/audience";
 
 type Tone = "green" | "amber" | "red" | "gray" | "blue" | "violet";
 const tones: Record<Tone, string> = {
@@ -49,6 +50,11 @@ export function CampaignStatusBadge({ status }: { status: CampaignStatus }) {
   return <Pill tone={tone}>{label}</Pill>;
 }
 
+export function AudienceBadge({ audience }: { audience: CampaignAudience | null }) {
+  if (!audience) return <Pill tone="amber" dot={false}>Audience not set</Pill>;
+  return <Pill tone={audience === "recruiting" ? "blue" : "violet"} dot={false}>{AUDIENCE_LABEL[audience]}</Pill>;
+}
+
 const cpMap: Record<CpStatus, [Tone, string]> = {
   pending: ["gray", "Queued"],
   in_progress: ["blue", "In sequence"],
@@ -59,6 +65,7 @@ const cpMap: Record<CpStatus, [Tone, string]> = {
   skipped: ["amber", "Skipped"],
   paused: ["amber", "Paused"],
   unassigned: ["gray", "Unassigned"],
+  handed_off: ["green", "Handed off"],
 };
 export function ProspectStatusBadge({ status }: { status: CpStatus }) {
   const [tone, label] = cpMap[status];

@@ -10,6 +10,7 @@ import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
+import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { rebalanceLeads } from "@/lib/campaigns/rebalance";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
 import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
@@ -73,7 +74,7 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
   if (!senders.some((s) => s.eligible)) return 0;
   const { data: unassigned } = await admin
     .from("campaign_prospects")
-    .select("id, prospects(provider_id, public_identifier)")
+    .select("id, prospect_id, prospects(provider_id, public_identifier)")
     .eq("campaign_id", campaign.id)
     .is("assigned_account_id", null)
     .in("status", ["pending", "unassigned"])
@@ -105,6 +106,18 @@ export async function assignUnassigned(campaign: Pick<Campaign, "id" | "workspac
     primaryAccountId = tc.primaryAccountId;
   } catch (e) {
     logger.warn("scheduler.team_connections_failed", { campaign: campaign.id, error: (e as Error).message });
+  }
+  // A person another sender contacted within the cooldown goes to that same
+  // sender; any other account would be blocked by the contact check.
+  try {
+    const recent = await findRecentContacts(admin, campaign.workspace_id, unassigned.map((u) => u.prospect_id as string));
+    const eligible = new Set(senders.filter((s) => s.eligible).map((s) => s.accountId));
+    for (const u of unassigned) {
+      const r = recent.matches.get(u.prospect_id as string);
+      if (r && eligible.has(r.accountId)) connectedTo.set(u.id as string, [r.accountId]);
+    }
+  } catch (e) {
+    logger.warn("scheduler.recent_contacts_failed", { campaign: campaign.id, error: (e as Error).message });
   }
   const assignment = roundRobinAssign(
     unassigned.map((u) => u.id as string),

@@ -10,6 +10,8 @@ import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Pill } from "@/components/status";
 import { AiKnowledgeForm, EmergencyStop, ProfileForm, WorkspaceSettingsForm } from "./client";
 import { WorkspaceLogoForm } from "./workspace-logo";
+import { AtlasSettings, type AtlasConnectionView, type AtlasQueueView } from "./atlas";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -30,6 +32,37 @@ export default async function SettingsPage() {
     isAdmin ? supabase.from("webhook_events").select("id, event_type, status, error, attempts, received_at").eq("workspace_id", ws).gte("received_at", since).order("received_at", { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
     isAdmin ? supabase.from("webhook_events").select("received_at").eq("workspace_id", ws).order("received_at", { ascending: false }).limit(1) : Promise.resolve({ data: [] }),
   ]);
+  // Atlas: the key itself never leaves the server.
+  const canSeeAtlas = hasRole(workspace.role, "manager");
+  let atlasConnection: AtlasConnectionView = null;
+  let atlasQueue: AtlasQueueView = { counts: { pending: 0, synced: 0, failed: 0, skipped: 0 }, problems: [] };
+  if (canSeeAtlas) {
+    const admin = createAdminClient();
+    const { data: conn } = await admin.from("atlas_connections").select("key_hint, atlas_user_email, enabled, candidate_list_id, contact_list_id, last_success_at, last_error").eq("workspace_id", ws).maybeSingle();
+    if (conn) {
+      atlasConnection = {
+        keyHint: conn.key_hint as string, atlasUserEmail: conn.atlas_user_email as string, enabled: conn.enabled as boolean,
+        candidateListId: conn.candidate_list_id as string | null, contactListId: conn.contact_list_id as string | null,
+        lastSuccessAt: conn.last_success_at as string | null, lastError: conn.last_error as string | null,
+      };
+      const statuses = ["pending", "synced", "failed", "skipped"] as const;
+      const counts = await Promise.all(statuses.map((st) => supabase.from("atlas_sync_items").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("status", st)));
+      const { data: problems } = await supabase
+        .from("atlas_sync_items")
+        .select("id, status, last_error, updated_at, prospects(first_name, last_name)")
+        .eq("workspace_id", ws)
+        .in("status", ["failed", "skipped"])
+        .order("updated_at", { ascending: false })
+        .limit(10);
+      atlasQueue = {
+        counts: Object.fromEntries(statuses.map((st, i) => [st, counts[i].count ?? 0])) as AtlasQueueView["counts"],
+        problems: (problems ?? []).map((p) => {
+          const pr = p.prospects as unknown as { first_name: string | null; last_name: string | null } | null;
+          return { id: p.id as string, name: [pr?.first_name, pr?.last_name].filter(Boolean).join(" ") || "Prospect", status: p.status as string, error: p.last_error as string | null, at: p.updated_at as string };
+        }),
+      };
+    }
+  }
   const e = env();
   const wh = webhooks ?? [];
   const byStatus = (s: string) => wh.filter((w) => w.status === s).length;
@@ -42,7 +75,7 @@ export default async function SettingsPage() {
 
         <Section title="Workspace" description="Applies to everyone in this workspace">
           <div className="p-5">
-            <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14, default_contact_scope: settings?.default_contact_scope === "campaign_and_list" ? "campaign_and_list" : "all" }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
+            <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14, default_contact_scope: settings?.default_contact_scope === "campaign_and_list" ? "campaign_and_list" : "all", contact_cooldown_days: settings?.contact_cooldown_days ?? 45 }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
           </div>
         </Section>
 
@@ -75,6 +108,12 @@ export default async function SettingsPage() {
               Create an API key, then connect it over MCP at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/mcp")}</code> or use the REST API at <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{appUrl("/api/v1")}</code>. See the{" "}
               <Link href="/docs" target="_blank" className="font-medium text-foreground underline underline-offset-4">developer docs</Link>.
             </p>
+          </Section>
+        )}
+
+        {canSeeAtlas && (
+          <Section title="Atlas" description="When someone replies to outreach, add them to Atlas: recruiting replies as candidates, business development replies as contacts, with the conversation as a note">
+            <AtlasSettings connection={atlasConnection} queue={atlasQueue} isAdmin={isAdmin} canRetry={canSeeAtlas} />
           </Section>
         )}
 

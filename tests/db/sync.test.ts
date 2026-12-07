@@ -103,6 +103,95 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     expect(mine.rows[0].n).toBe(3);
   });
 
+  it("hand-off ends the prospect's active enrollments in every campaign and cancels their scheduled jobs", async () => {
+    const p = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'h','h') returning id", [ws])).rows[0].id;
+    const acc2 = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_h2','running') returning id", [ws])).rows[0].id;
+    const c2 = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'C2','active') returning id", [ws])).rows[0].id;
+    const c3 = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'C3','active') returning id", [ws])).rows[0].id;
+    const enroll = "insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status, next_action_at) values ($1,$2,$3,$4,$5, now()) returning id";
+    const waiting = (await pool.query(enroll, [ws, campaign, p, account, "waiting_connection"])).rows[0].id;
+    const otherSender = (await pool.query(enroll, [ws, c2, p, acc2, "in_progress"])).rows[0].id;
+    const replied = (await pool.query(enroll, [ws, c3, p, account, "replied"])).rows[0].id;
+    const job = "insert into sending_jobs (workspace_id, account_id, action, idempotency_key, campaign_id, campaign_prospect_id, rendered_message, status) values ($1,$2,'message',$3,$4,$5,'Following up','scheduled')";
+    await pool.query(job, [ws, acc2, "cp:h:1", c2, otherSender]);
+    await pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key, conversation_id, rendered_message) values ($1,$2,'manual_message','manual:h',$3,'Hi')", [ws, account, conv]);
+
+    expect((await pool.query("select engine_hand_off($1, $2) as n", [ws, p])).rows[0].n).toBe(2);
+
+    const rows = (await pool.query("select id, status, next_action_at, handed_off_at from campaign_prospects where prospect_id = $1", [p])).rows;
+    const by = new Map(rows.map((r) => [r.id, r]));
+    for (const id of [waiting, otherSender]) {
+      expect(by.get(id).status).toBe("handed_off");
+      expect(by.get(id).next_action_at).toBeNull();
+      expect(by.get(id).handed_off_at).not.toBeNull();
+    }
+    expect(by.get(replied).status).toBe("replied"); // already finished: left alone
+    expect((await pool.query("select status, last_error from sending_jobs where idempotency_key = 'cp:h:1'")).rows[0]).toEqual({ status: "cancelled", last_error: "handed_off" });
+    expect((await pool.query("select status from sending_jobs where idempotency_key = 'manual:h'")).rows[0].status).toBe("scheduled");
+
+    // Idempotent, and the cancelled job is never revived by the scheduler's revive path
+    // (it only revives jobs for pending/in_progress enrollments).
+    expect((await pool.query("select engine_hand_off($1, $2) as n", [ws, p])).rows[0].n).toBe(0);
+  });
+
+  it("hand-off ignores enrollments created after the message was sent", async () => {
+    const p = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'h2','h2') returning id", [ws])).rows[0].id;
+    const cpNew = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'pending') returning id", [ws, campaign, p, account])).rows[0].id;
+    expect((await pool.query("select engine_hand_off($1, $2, now() - interval '1 day') as n", [ws, p])).rows[0].n).toBe(0);
+    expect((await pool.query("select status from campaign_prospects where id = $1", [cpNew])).rows[0].status).toBe("pending");
+  });
+
+  it("hand-off stays inside the workspace and is not callable by signed-in users", async () => {
+    const u3 = await createUser(pool, "h@x.com");
+    const ws3 = (await asUser(pool, u3, (c) => c.query("select create_company('H') as r"))).rows[0].r.workspace_id;
+    const p = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'h3','h3') returning id", [ws])).rows[0].id;
+    await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'pending')", [ws, campaign, p, account]);
+    expect((await pool.query("select engine_hand_off($1, $2) as n", [ws3, p])).rows[0].n).toBe(0);
+    await expect(asUser(pool, u3, (c) => c.query("select engine_hand_off($1, $2)", [ws, p]))).rejects.toThrow(/permission denied/);
+  });
+
+  it("campaigns have an optional audience limited to recruiting or business development", async () => {
+    const c = (await pool.query("insert into campaigns (workspace_id, name, audience) values ($1,'Aud','recruiting') returning audience", [ws])).rows[0];
+    expect(c.audience).toBe("recruiting");
+    expect((await pool.query("select audience from campaigns where id = $1", [campaign])).rows[0].audience).toBeNull();
+    await expect(pool.query("insert into campaigns (workspace_id, name, audience) values ($1,'Bad','sales')", [ws])).rejects.toThrow(/invalid input value/);
+  });
+
+  it("owner requests survive campaign pause, completion and hand-off, but not account-level stops", async () => {
+    const p = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'o1','o1') returning id", [ws])).rows[0].id;
+    const owner = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_owner','running') returning id", [ws])).rows[0].id;
+    const c = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'Junior','completed') returning id", [ws])).rows[0].id;
+    await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'in_progress')", [ws, c, p, account]);
+    const ownerJob = "insert into sending_jobs (workspace_id, account_id, action, idempotency_key, campaign_id, prospect_id, is_owner_request) values ($1,$2,'connection_request',$3,$4,$5,true)";
+    await pool.query(ownerJob, [ws, owner, `owner:${c}:${p}`, c, p]);
+    const status = async () => (await pool.query("select status from sending_jobs where idempotency_key = $1", [`owner:${c}:${p}`])).rows[0].status;
+
+    await pool.query("select engine_cancel_jobs(null, $1, 'campaign_completed')", [c]);
+    await pool.query("select engine_cancel_jobs($1, $2, 'sender_removed')", [owner, c]);
+    await pool.query("select engine_hand_off($1, $2)", [ws, p]);
+    expect(await status()).toBe("scheduled");
+
+    await pool.query("select engine_cancel_account_jobs($1, 'emergency_stop')", [owner]);
+    expect(await status()).toBe("cancelled");
+  });
+
+  it("campaign owners are readable by viewers, managed by managers, and stay inside the workspace", async () => {
+    const owner = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_owner2','running') returning id", [ws])).rows[0].id;
+    const mgr = (await pool.query("select user_id from workspace_members where workspace_id = $1 limit 1", [ws])).rows[0].user_id;
+    await asUser(pool, mgr, (cl) => cl.query("insert into campaign_owners (workspace_id, campaign_id, account_id) values ($1,$2,$3)", [ws, campaign, owner]));
+    const viewer = await createUser(pool, "ov@x.com");
+    await pool.query("insert into workspace_members (workspace_id, user_id, role) values ($1,$2,'viewer')", [ws, viewer]);
+    expect((await asUser(pool, viewer, (cl) => cl.query("select count(*)::int as n from campaign_owners where campaign_id = $1", [campaign]))).rows[0].n).toBe(1);
+    await expect(asUser(pool, viewer, (cl) => cl.query("delete from campaign_owners where campaign_id = $1 returning 1", [campaign])).then((r) => r.rowCount)).resolves.toBe(0);
+
+    const u4 = await createUser(pool, "ow@x.com");
+    const ws4 = (await asUser(pool, u4, (cl) => cl.query("select create_company('O') as r"))).rows[0].r.workspace_id;
+    expect((await asUser(pool, u4, (cl) => cl.query("select count(*)::int as n from campaign_owners"))).rows[0].n).toBe(0);
+    // Another workspace's account can never be an owner here (composite foreign key).
+    const foreign = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_foreign_owner') returning id", [ws4])).rows[0].id;
+    await expect(pool.query("insert into campaign_owners (workspace_id, campaign_id, account_id) values ($1,$2,$3)", [ws, campaign, foreign])).rejects.toThrow(/foreign key/);
+  });
+
   it("account settings are created automatically with the workspace timezone", async () => {
     await pool.query("update workspace_settings set default_timezone = 'Europe/Paris' where workspace_id = $1", [ws]);
     const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id) values ($1,'acc_tz') returning id", [ws])).rows[0].id;

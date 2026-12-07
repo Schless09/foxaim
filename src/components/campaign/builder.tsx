@@ -16,6 +16,8 @@ import { AccountStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { ImportWizard } from "@/components/import-wizard";
 import { SequenceBuilder } from "./sequence-builder";
+import { AudiencePicker } from "./audience-picker";
+import { AUDIENCE_LABEL, AUDIENCE_REQUIRED } from "@/lib/campaigns/audience";
 import { TriggersPanel } from "./triggers-panel";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
 import { issueLabel, validateCampaign, STEP_LABEL, type StepInput } from "@/lib/campaigns/sequence";
@@ -24,7 +26,8 @@ import { describeTriggers, STEP_TRACKS, stepsForTrack, trackOf, triggersOf, TRAC
 import { estimateWorkload } from "@/lib/campaigns/assignment";
 import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIABLES, type ProspectVariables } from "@/lib/personalization";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
-import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignEmailAccount, setCampaignSenders } from "@/app/(app)/campaigns/actions";
+import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignEmailAccount, setCampaignOwners, setCampaignSenders } from "@/app/(app)/campaigns/actions";
+import { SpintaxEditor } from "@/components/spintax-editor";
 
 const STEPS = ["Details", "Senders", "Prospects", "Sequence", "Review & launch"];
 
@@ -35,6 +38,7 @@ type Props = {
   campaign: Campaign;
   steps: CampaignStep[];
   senderIds: string[];
+  ownerIds: string[];
   accounts: LinkedInAccount[];
   emailAccounts: EmailAccount[];
   settings: AccountSettings[];
@@ -58,6 +62,7 @@ export function CampaignBuilder(p: Props) {
 
   const [details, setDetails] = useState({
     name: p.campaign.name,
+    audience: p.campaign.audience,
     description: p.campaign.description ?? "",
     ai_brief: p.campaign.ai_brief ?? "",
     start_at: toLocalInput(p.campaign.start_at),
@@ -71,6 +76,8 @@ export function CampaignBuilder(p: Props) {
     variable_fallbacks: p.campaign.variable_fallbacks ?? {},
   });
   const [senders, setSenders] = useState<string[]>(p.senderIds);
+  const [owners, setOwners] = useState<string[]>(p.ownerIds);
+  const [ownerNote, setOwnerNote] = useState(p.campaign.owner_note ?? "");
   const [emailAccountId, setEmailAccountId] = useState<string | null>(p.campaign.email_account_id ?? null);
   const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s), ai_mode: s.ai_mode ?? null })));
   const [triggers, setTriggers] = useState<CampaignTriggers>(triggersOf(p.campaign));
@@ -101,10 +108,15 @@ export function CampaignBuilder(p: Props) {
     setError(null);
     let r: { ok: boolean; error?: string } = { ok: true };
     if (which === 1 || which === 2) {
-      r = await saveCampaignDetails({ id: p.campaign.id, ...details, description: details.description || null, start_at: fromLocalInput(details.start_at), end_at: fromLocalInput(details.end_at) });
+      if (!details.audience) {
+        setError(AUDIENCE_REQUIRED);
+        return false;
+      }
+      r = await saveCampaignDetails({ id: p.campaign.id, ...details, audience: details.audience, description: details.description || null, start_at: fromLocalInput(details.start_at), end_at: fromLocalInput(details.end_at) });
     }
     if (r.ok && which === 2) {
       r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
+      if (r.ok) r = await setCampaignOwners({ id: p.campaign.id, accountIds: owners, owner_note: ownerNote });
       if (r.ok) r = await setCampaignEmailAccount({ id: p.campaign.id, emailAccountId });
     } else if (which === 4) {
       r = await saveSteps({ id: p.campaign.id, steps: steps.map((s) => ({ ...s, track: trackOf(s) })), triggers });
@@ -195,6 +207,7 @@ export function CampaignBuilder(p: Props) {
         {step === 1 && (
           <div className="grid gap-5">
             <Field label="Campaign name"><Input value={details.name} onChange={(e) => setDetails({ ...details, name: e.target.value })} /></Field>
+            <Field label="Who is this campaign for?"><AudiencePicker value={details.audience} onChange={(audience) => setDetails({ ...details, audience })} /></Field>
             <Field label="Description"><Textarea rows={2} value={details.description} onChange={(e) => setDetails({ ...details, description: e.target.value })} placeholder="Who you're targeting and why" /></Field>
             <Field
               label="Campaign context for AI (optional)"
@@ -292,6 +305,31 @@ export function CampaignBuilder(p: Props) {
               ))}
             </div>
             <p className="text-xs text-muted-foreground">If a sender is later paused or disconnected, its prospects are not moved to other accounts automatically.</p>
+            {p.accounts.length > 0 && (
+              <div className="space-y-3 rounded-xl border p-4">
+                <div>
+                  <h2 className="text-sm font-medium">Relationship owners <span className="font-normal text-muted-foreground">(optional)</span></h2>
+                  <p className="text-sm text-muted-foreground">People who should own the relationship. From the Unibox you can ask an owner to send their own connection request to someone this campaign reached. With several owners, requests rotate between them.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {p.accounts.map((a) => {
+                    const on = owners.includes(a.id);
+                    return (
+                      <label key={a.id} className={cn("flex cursor-pointer items-center gap-2 rounded-full border py-1 pr-3 pl-1.5 text-sm hover:bg-muted/30", on && "border-brand bg-brand/5")}>
+                        <Checkbox checked={on} onCheckedChange={() => setOwners(on ? owners.filter((x) => x !== a.id) : [...owners, a.id])} />
+                        <PersonAvatar name={a.display_name} src={a.avatar_url} className="size-5" />
+                        <span className="truncate">{a.display_name ?? a.unipile_account_id}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {owners.length > 0 && (
+                  <Field label="Owner's connection note" hint="Optional. Leave empty to send the request without a note.">
+                    <SpintaxEditor value={ownerNote} onChange={setOwnerNote} customFields={p.customFields} maxLength={300} rows={3} placeholder="Optional note…" sample={firstSample} />
+                  </Field>
+                )}
+              </div>
+            )}
 
             <div className="space-y-3 rounded-xl border p-4">
               <div className="flex items-start gap-3">
@@ -347,7 +385,9 @@ export function CampaignBuilder(p: Props) {
                 <Button variant="outline" disabled={pending} onClick={() => start(async () => {
                   const r = await addExistingProspects({ id: p.campaign.id, tagId: existingTag === "all" ? null : existingTag });
                   if (!r.ok) return void toast.error(r.error);
-                  toast.success(`Added ${r.data.added} prospects${r.data.skipped ? ` · ${r.data.skipped} were already in the campaign` : ""}`);
+                  toast.success(`Added ${r.data.added} prospects${r.data.skipped ? ` · ${r.data.skipped} were already in the campaign` : ""}`, {
+                    description: r.data.recentlyContacted ? `${r.data.recentlyContacted} were contacted by one of your accounts recently. They go to that same account if it sends for this campaign, otherwise they're skipped.` : undefined,
+                  });
                   router.refresh();
                 })}>Add</Button>
               </div>
@@ -450,9 +490,9 @@ export function CampaignBuilder(p: Props) {
               </ul>
             </div>
             <div className="rounded-xl border px-4 py-3 text-sm">
-              <p className="font-medium">Schedule</p>
+              <p className="font-medium">Audience and schedule</p>
               <p className="text-muted-foreground">
-                {details.working_days.map((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).join(", ")} · {details.window_start}–{details.window_end} ({details.timezone}) · {details.assignment_mode === "round_robin" ? "round robin" : "manual assignment"}
+                {details.audience ? AUDIENCE_LABEL[details.audience] : <span className="text-destructive">Audience not set</span>} · {details.working_days.map((d) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d - 1]).join(", ")} · {details.window_start}–{details.window_end} ({details.timezone}) · {details.assignment_mode === "round_robin" ? "round robin" : "manual assignment"}
               </p>
             </div>
             {(warnings.length > 0 || blocking.length > 0) && (

@@ -10,8 +10,11 @@ import { trackOf, triggersOf, type CampaignTriggers } from "@/lib/campaigns/trig
 import { audit } from "@/lib/audit";
 import { extractVariables, normalizeVariableKey, STANDARD_VARIABLES } from "@/lib/personalization";
 import { buildImportPlan, type ColumnMapping } from "@/lib/prospects/csv-import";
+import { findRecentContactsByUrl } from "@/lib/campaigns/recent-contact";
+import { recentContactSentence, summarizeRecentContacts } from "@/lib/campaigns/recent-contact-summary";
 import { enrollProspects, IngestError, ingestProspects, MAX_INGEST_BATCH, type IngestResult } from "@/lib/prospects/ingest";
 import { describeTeammates, findTeamConnections, leadsForCandidates, summarizeTeamConnections } from "@/lib/campaigns/team-connections";
+import { CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
 import { splitWarmLeads, warmCampaignName, type WarmSplitResult } from "@/lib/campaigns/warm-split";
 import { prospectVariables, renderStep } from "@/lib/engine/render";
 import type { Campaign, CampaignStatus, CampaignStep, Prospect, StepAction } from "@/lib/db/types";
@@ -50,6 +53,7 @@ function sendingNote(status: CampaignStatus): string {
 
 export const listCampaignsQuery = z.object({
   status: z.enum(CAMPAIGN_STATUSES).optional().describe("Only return campaigns with this status"),
+  audience: z.enum(CAMPAIGN_AUDIENCES).optional().describe("Only return recruiting campaigns (candidates) or business_development campaigns (hiring managers and potential clients)"),
   include_archived: z.boolean().optional().describe("Include archived campaigns (default false)"),
   limit: z.number().int().min(1).max(200).optional().describe("Maximum number of campaigns (default 100)"),
 });
@@ -57,14 +61,15 @@ export const listCampaignsQuery = z.object({
 export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaignsQuery>) {
   let q = ctx.db
     .from("campaigns")
-    .select("id, name, description, status, created_at, launched_at")
+    .select("id, name, description, status, audience, created_at, launched_at")
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null);
+  if (query.audience) q = q.eq("audience", query.audience);
   if (query.status) q = q.eq("status", query.status);
   else if (!query.include_archived) q = q.neq("status", "archived");
   const { data, error } = await q.order("created_at", { ascending: false }).limit(query.limit ?? 100);
   dbError(error);
-  const rows = (data ?? []) as Pick<Campaign, "id" | "name" | "description" | "status" | "created_at" | "launched_at">[];
+  const rows = (data ?? []) as Pick<Campaign, "id" | "name" | "description" | "status" | "audience" | "created_at" | "launched_at">[];
   return {
     campaigns: rows.map((c) => ({ ...c, accepts_prospects: !CLOSED.includes(c.status) })),
   };
@@ -77,7 +82,7 @@ export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaign
 type StepRow = Pick<CampaignStep, "id" | "position" | "action" | "delay_minutes" | "body" | "subject"> & { track?: string | null };
 type CampaignRow = Pick<
   Campaign,
-  | "id" | "name" | "description" | "status" | "timezone" | "working_days" | "window_start" | "window_end"
+  | "id" | "name" | "description" | "status" | "audience" | "timezone" | "working_days" | "window_start" | "window_end"
   | "stop_on_reply" | "missing_variable_policy" | "variable_fallbacks" | "created_at" | "launched_at"
 > & Partial<CampaignTriggers>;
 
@@ -85,7 +90,7 @@ async function loadCampaign(ctx: Ctx, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const { data, error } = await ctx.db
     .from("campaigns")
-    .select("id, name, description, status, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, withdraw_on_timeout, on_linkedin_reply, on_email_reply, reply_routes")
+    .select("id, name, description, status, audience, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, withdraw_on_timeout, on_linkedin_reply, on_email_reply, reply_routes")
     .eq("id", id)
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null)
@@ -147,6 +152,7 @@ export async function getCampaign(ctx: Ctx, id: string) {
       name: campaign.name,
       description: campaign.description,
       status: campaign.status,
+      audience: campaign.audience,
       accepts_prospects: !CLOSED.includes(campaign.status),
       sending: sendingNote(campaign.status),
       schedule: {
@@ -260,6 +266,9 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
   const campaignSenders = (senderRows.data ?? []).map((r) => r.account_id as string);
   const tc = await findTeamConnections(ctx.db, ctx.workspaceId, await leadsForCandidates(ctx.db, ctx.workspaceId, plan.valid));
   const firstDegree = summarizeTeamConnections(tc, campaignSenders);
+  // Contact cooldown: leads another sender account reached recently.
+  const recent = await findRecentContactsByUrl(ctx.db, ctx.workspaceId, plan.valid.map((c) => c.linkedin_url_normalized));
+  const recentSummary = summarizeRecentContacts(recent.days, recent.matches, campaignSenders);
   const mode = input.first_degree ?? "keep";
   const warm = mode === "keep" ? [] : plan.valid.filter((c) => tc.matches.has(c.linkedin_url_normalized));
   const warmUrls = new Set(warm.map((c) => c.linkedin_url_normalized));
@@ -332,6 +341,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     already_in_campaign: result.alreadyInCampaign,
     missing_variables: missing.length,
     first_degree: firstDegree.count,
+    recently_contacted: recentSummary.count,
   };
 
   const viaOthers = firstDegree.count - firstDegree.connected_to_campaign_sender;
@@ -374,6 +384,11 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     campaign: { id: campaign.id, name: campaign.name, status: campaign.status, sending: sendingNote(campaign.status) },
     summary,
     first_degree: firstDegreeReport,
+    recently_contacted: {
+      ...recentSummary,
+      prospects: [...recent.matches].slice(0, 100).map(([url, m]) => ({ linkedin_url: url, contacted_by: m.name, at: m.at, is_campaign_sender: campaignSenders.includes(m.accountId) })),
+      suggestion: recentContactSentence(recentSummary),
+    },
     ...(split ? { split } : {}),
     errors,
     duplicates,
