@@ -134,6 +134,39 @@ describe.skipIf(!dbEnabled)("sync & cancellation invariants", () => {
     expect(await consume(3)).toBe(0);
   });
 
+  it("new accounts default to 9-17 minute spacing and a two-week warm-up", async () => {
+    const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_new_defaults','running') returning id", [ws])).rows[0].id;
+    const s = (await pool.query("select min_interval_seconds, max_interval_seconds, round(extract(epoch from warmup_until - now()) / 86400) as days from account_settings where account_id = $1", [a])).rows[0];
+    expect(s).toEqual({ min_interval_seconds: 540, max_interval_seconds: 1020, days: "14" });
+  });
+
+  it("a warming-up account sends 8 requests a day in week one, 14 in week two, then its own limit", async () => {
+    const a = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_warm','running') returning id", [ws])).rows[0].id;
+    await pool.query(
+      "update account_settings set timezone = 'UTC', working_days = '{1,2,3,4,5,6,7}', window_start = '00:00', window_end = '23:59', min_interval_seconds = 60, max_interval_seconds = 60, cooldown_after_actions = 0, daily_invite_limit = 20, daily_action_limit = 80, warmup_until = '2026-12-21T00:00:00Z' where account_id = $1",
+      [a],
+    );
+    let n = 0;
+    const sendDay = async (day: string) => {
+      let sent = 0;
+      for (let i = 0; i < 25; i++) {
+        const job = (await pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key) values ($1,$2,'connection_request',$3) returning id", [ws, a, `warm:${n++}`])).rows[0].id;
+        const now = new Date(Date.parse(`${day}T01:00:00Z`) + i * 120_000).toISOString();
+        const r = (await pool.query("select engine_claim_job($1, $2) as r", [job, now])).rows[0].r;
+        if (r.ok) sent++;
+        else expect(r.reason).toBe("daily_invite_limit");
+      }
+      return sent;
+    };
+    expect(await sendDay("2026-12-08")).toBe(8);
+    expect(await sendDay("2026-12-15")).toBe(14);
+    expect(await sendDay("2026-12-22")).toBe(20);
+
+    // The account's own limit still wins when it is lower than the warm-up's.
+    await pool.query("update account_settings set daily_invite_limit = 5, warmup_until = '2027-01-31T00:00:00Z' where account_id = $1", [a]);
+    expect(await sendDay("2026-12-23")).toBe(5);
+  });
+
   it("only the service role can spend profile reads", async () => {
     const owner = (await pool.query("select user_id from workspace_members where workspace_id = $1 limit 1", [ws])).rows[0].user_id;
     await expect(asUser(pool, owner, (c) => c.query("select engine_consume_profile_reads($1, 1)", [account]))).rejects.toThrow(/permission denied/);

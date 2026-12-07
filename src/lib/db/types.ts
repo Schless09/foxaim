@@ -64,6 +64,8 @@ export type AccountSettings = {
   max_interval_seconds: number;
   cooldown_after_actions: number;
   cooldown_minutes: number;
+  /** Until then the account sends fewer connection requests a day (see src/lib/engine/warmup.ts). Null: no warm-up. */
+  warmup_until?: string | null;
 };
 
 export type DailyUsage = {
