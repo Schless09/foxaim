@@ -10,7 +10,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
-import { classifyReply, type ReplyClassification } from "@/lib/ai/reply-classifier";
+import { classifyReply, HISTORY_MESSAGES, type ReplyClassification, type ThreadMessage } from "@/lib/ai/reply-classifier";
 import { stripQuotedReply } from "@/lib/ai/reply-text";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import { normalizeEmail } from "@/lib/email/address";
@@ -52,6 +52,7 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
     reply: stripQuotedReply(r.text),
     channel: r.channel,
     lastOutbound: await lastOutbound(r.workspaceId, r.prospectId),
+    history: r.conversationId ? await threadHistory(r.workspaceId, r.conversationId, r.sourceRef ?? null) : null,
     prospect: { name, company: prospect.company as string | null, title: prospect.job_title as string | null },
     today: r.at.slice(0, 10),
   });
@@ -124,6 +125,29 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
   }
   await recordActivity({ workspaceId: r.workspaceId, kind: "reply_classified", title: `${who}: ${INTENT_LABEL[classification.intent]}. ${classification.summary}`.slice(0, 300), prospectId: r.prospectId, conversationId: r.conversationId ?? null });
   return { classification, outcomes };
+}
+
+/** The conversation before this reply (oldest first), so a short reply is read in context. */
+export async function threadHistory(workspaceId: string, conversationId: string, sourceRef: string | null): Promise<ThreadMessage[]> {
+  try {
+    const { data, error } = await createAdminClient()
+      .from("messages")
+      .select("direction, body, sent_at, unipile_message_id")
+      .eq("workspace_id", workspaceId)
+      .eq("conversation_id", conversationId)
+      .order("sent_at", { ascending: false })
+      .limit(HISTORY_MESSAGES + 1);
+    if (error) throw new Error(error.message);
+    return (data ?? [])
+      .filter((m) => !sourceRef || m.unipile_message_id !== sourceRef) // the reply itself goes in <reply>
+      .slice(0, HISTORY_MESSAGES)
+      .reverse()
+      .map((m) => ({ from: m.direction === "outbound" ? "us" : "them", text: stripQuotedReply(String(m.body ?? "")), at: (m.sent_at as string) ?? null }));
+  } catch (e) {
+    // Context only: without it the reply is still classified.
+    logger.warn("reply_intake.history_failed", { error: (e as Error).message });
+    return [];
+  }
 }
 
 /** Our most recent message to this prospect (any channel), for the classifier's context. */

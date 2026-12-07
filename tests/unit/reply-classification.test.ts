@@ -201,6 +201,57 @@ describe("Claude classifier", () => {
   });
 });
 
+describe("classifier context: the whole conversation", () => {
+  // A real mislabel: a friendly sign-off after we declined their request was marked Interested.
+  const history = [
+    { from: "us" as const, text: "Hey Nicholas, thought you could be a fit for a fullstack eng opportunity I'm recruiting for at Procense. Looking for your next challenge?", at: "2026-12-04T17:19:00Z" },
+    { from: "them" as const, text: "Hey Drew! Sounds awesome, are they open to fractional / contract work? Currently happy with my role but money is good, especially in the bay. Glad to connect though!", at: "2026-12-04T17:21:00Z" },
+    { from: "us" as const, text: "Hey Nicholas, glad to connect! No, sorry they're solely targeting fulltime hires at the moment. Let's stay in touch tho!", at: "2026-12-07T10:36:00Z" },
+  ];
+  const input = { reply: "Sounds good to me! Have. A great week 🙏", channel: "linkedin" as const, today: "2026-12-07", lastOutbound: history[2].text, history };
+
+  it("sends the earlier messages, oldest first, before the reply", () => {
+    const m = buildUserMessage(input);
+    expect(m).toContain("<earlier_conversation>");
+    expect(m.indexOf("Looking for your next challenge")).toBeLessThan(m.indexOf("Currently happy with my role"));
+    expect(m.indexOf("Currently happy with my role")).toBeLessThan(m.indexOf("solely targeting fulltime"));
+    expect(m).toContain("PROSPECT (2026-12-04): Hey Drew!");
+    expect(m.endsWith("<reply>\nSounds good to me! Have. A great week 🙏\n</reply>")).toBe(true);
+    // our last message is already in the thread, so it isn't repeated
+    expect(m).not.toContain("<our_last_message>");
+  });
+
+  it("still adds our last message when the thread doesn't have it (e.g. an email step)", () => {
+    const m = buildUserMessage({ ...input, lastOutbound: "Subject: Procense\n\nQuick follow-up by email" });
+    expect(m).toContain("<our_last_message>\nSubject: Procense");
+  });
+
+  it("keeps only the most recent messages", () => {
+    const long = Array.from({ length: 20 }, (_, i) => ({ from: "them" as const, text: `msg ${i}` }));
+    const m = buildUserMessage({ ...input, history: long });
+    expect(m).not.toContain("msg 11\n");
+    expect(m).toContain("msg 19");
+    expect(m.match(/PROSPECT: msg/g)).toHaveLength(8);
+  });
+
+  it("the prompt tells the model a sign-off is not interest", () => {
+    expect(SYSTEM_PROMPT).toMatch(/Pleasantries and agreement are not interest/);
+    expect(SYSTEM_PROMPT).toMatch(/already declined their request/);
+    expect(SYSTEM_PROMPT).toMatch(/recruiting/);
+  });
+
+  it("sends that context to the model", async () => {
+    envState.ANTHROPIC_API_KEY = "sk-test";
+    delete envState.GEMINI_API_KEY;
+    delete envState.FOXAIM_REPLY_CLASSIFIER;
+    const parse = vi.fn(async () => ({ stop_reason: "end_turn", model: "claude-opus-5-5", parsed_output: { intent: "other", confidence: 0.9, summary: "Friendly sign-off after we said contract work isn't an option.", follow_up_on: null, referral: null } }));
+    __setAnthropicClient({ beta: { messages: { parse } } } as never);
+    expect(await classifyReply(input)).toMatchObject({ intent: "other" });
+    const req = (parse.mock.calls[0] as unknown as [{ messages: { content: string }[] }])[0];
+    expect(req.messages[0].content).toContain("Currently happy with my role");
+  });
+});
+
 describe("applyReply with a classification", () => {
   const AT = "2026-12-02T10:00:00.000Z";
   beforeEach(() => {
