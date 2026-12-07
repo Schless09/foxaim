@@ -1,6 +1,6 @@
 "use client";
 import { useState, useTransition } from "react";
-import { formatDistanceToNowStrict } from "date-fns";
+import { format, formatDistanceToNowStrict } from "date-fns";
 import { ChevronRight, CircleAlert, ExternalLink, Filter, FilterX, MoreHorizontal, Pause, Play, Settings2, Star, StarOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { AccountStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { cn } from "@/lib/utils";
+import { effectiveInviteLimit, isWarmingUp, WARMUP_FIRST_WEEK_INVITES, WARMUP_SECOND_WEEK_INVITES } from "@/lib/engine/warmup";
 import type { AccountSettings, DailyUsage, LinkedInAccount } from "@/lib/db/types";
 import { ConnectAccountButton } from "./connect-button";
 import { AccountSettingsDialog } from "./settings-dialog";
@@ -107,7 +108,14 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
           </div>
         </TableCell>
         <TableCell><AccountStatusBadge status={a.status} paused={a.is_paused} locked={a.is_locked} /></TableCell>
-        <TableCell><UsageCell used={u?.invites ?? 0} limit={s?.daily_invite_limit ?? 0} /></TableCell>
+        <TableCell>
+          {s && isWarmingUp(s) ? (
+            <Tooltip>
+              <TooltipTrigger className="text-left"><UsageCell used={u?.invites ?? 0} limit={effectiveInviteLimit(s)} note="Warming up" /></TooltipTrigger>
+              <TooltipContent className="max-w-64">Warm-up is on: at most {WARMUP_FIRST_WEEK_INVITES} invitations a day in its first week and {WARMUP_SECOND_WEEK_INVITES} in its second. From {format(new Date(s.warmup_until!), "MMM d")} it uses its own limit of {s.daily_invite_limit}.</TooltipContent>
+            </Tooltip>
+          ) : <UsageCell used={u?.invites ?? 0} limit={s?.daily_invite_limit ?? 0} />}
+        </TableCell>
         <TableCell><UsageCell used={u?.messages ?? 0} limit={s?.daily_message_limit ?? 0} /></TableCell>
         <TableCell><UsageCell used={u?.total_actions ?? 0} limit={s?.daily_action_limit ?? 0} /></TableCell>
         <TableCell className={cn("text-sm", !healthy && "text-warning")}>{health}</TableCell>
@@ -249,13 +257,14 @@ export function AccountsTable({ views, canManage, canAdmin, primaryId }: { views
   );
 }
 
-function UsageCell({ used, limit }: { used: number; limit: number }) {
+function UsageCell({ used, limit, note }: { used: number; limit: number; note?: string }) {
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
   const tone = pct >= 100 ? "bg-destructive" : pct >= 80 ? "bg-warning" : "bg-brand";
   return (
     <div className="w-24 space-y-1">
       <p className="text-sm tabular-nums"><span className="font-medium">{used}</span><span className="text-muted-foreground"> / {limit}</span></p>
       <div className="h-1 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} /></div>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
     </div>
   );
 }

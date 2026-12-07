@@ -9,6 +9,7 @@ import { forgetAccountConnections } from "@/lib/sync/connections";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
+import { nextWarmupUntil } from "@/lib/engine/warmup";
 import { holdEmailJobs } from "@/lib/campaigns/email-hold";
 import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, revokeConnectLink } from "@/lib/accounts/connect-links";
 
@@ -114,11 +115,18 @@ export const updateAccountSettings = action(
       max_interval_seconds: z.number().int().min(60).max(14400),
       cooldown_after_actions: z.number().int().min(0).max(100),
       cooldown_minutes: z.number().int().min(0).max(600),
+      /** Two-week warm-up for a new account: fewer connection requests a day. Left out: unchanged. */
+      warmup: z.boolean().optional(),
     })
     .refine((v) => v.max_interval_seconds >= v.min_interval_seconds, { message: "Max interval must be ≥ min interval", path: ["max_interval_seconds"] })
     .refine((v) => v.window_end > v.window_start, { message: "End must be after start", path: ["window_end"] }),
-  async ({ accountId, ...settings }) => {
+  async ({ accountId, warmup, ...rest }) => {
     const { supabase, workspace, user } = await loadAccount(accountId, "manager");
+    let settings: typeof rest & { warmup_until?: string | null } = rest;
+    if (warmup !== undefined) {
+      const { data: current } = await supabase.from("account_settings").select("warmup_until").eq("account_id", accountId).eq("workspace_id", workspace.id).single();
+      settings = { ...rest, warmup_until: nextWarmupUntil((current?.warmup_until as string | null) ?? null, warmup) };
+    }
     check(await supabase.from("account_settings").update(settings).eq("account_id", accountId).eq("workspace_id", workspace.id));
     await audit({ workspaceId: workspace.id, actorId: user.id, action: "linkedin_account.settings_updated", entityType: "linkedin_account", entityId: accountId, metadata: settings });
     revalidatePath("/accounts");
