@@ -6,7 +6,7 @@ import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
 import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
 import { draftReplyNow } from "@/app/(app)/drafts/actions";
-import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -15,10 +15,12 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PersonAvatar } from "@/components/person-avatar";
-import { Pill, ProspectStatusBadge } from "@/components/status";
+import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
+import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { dismissNewConnection, loadEarlierMessages, markRead, sendReply, setConversationStatus } from "./actions";
+import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, markRead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
+import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
 
 type Account = { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string };
@@ -31,7 +33,7 @@ type Props = {
   accounts: Account[];
   campaigns: { id: string; name: string }[];
   newConnections: number;
-  filters: { f: string; account: string; campaign: string; ws: string };
+  filters: { f: string; account: string; campaign: string; audience: string; ws: string };
   selectedId: string | null;
   multiWorkspace: boolean;
 };
@@ -119,7 +121,14 @@ export function Unibox(p: Props) {
               </button>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
+            <Select value={p.filters.audience || "all"} onValueChange={(v) => nav({ aud: v === "all" ? null : v, c: null })}>
+              <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All audiences" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All audiences</SelectItem>
+                {CAMPAIGN_AUDIENCES.map((a) => <SelectItem key={a} value={a}>{AUDIENCE_LABEL[a]}</SelectItem>)}
+              </SelectContent>
+            </Select>
             <Select value={p.filters.account || "all"} onValueChange={(v) => nav({ account: v === "all" ? null : v, c: null })}>
               <SelectTrigger size="sm" className="w-full text-xs"><SelectValue placeholder="All accounts" /></SelectTrigger>
               <SelectContent>
@@ -214,7 +223,7 @@ type TimelineItem =
 
 type ContactInfo = {
   prospect: { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; email: string | null; linkedin_url_normalized: string } | null;
-  enrollment: { status: CpStatus; connection_status: string; campaign: { id: string; name: string } | null } | null;
+  enrollment: { status: CpStatus; connection_status: string; campaign: { id: string; name: string; audience: CampaignAudience | null } | null } | null;
   notes: { id: string; body: string; created_at: string }[];
   /** Teammates' LinkedIn accounts this person is a 1st-degree connection of. */
   network: { account_id: string; connected_at: string | null }[];
@@ -261,12 +270,12 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
     if (c.prospect_id) {
       const [{ data: pr }, { data: cp }, { data: tg }] = await Promise.all([
         supabase.from("prospects").select("id, first_name, last_name, company, job_title, email, linkedin_url_normalized").eq("id", c.prospect_id).maybeSingle(),
-        supabase.from("campaign_prospects").select("status, connection_status, campaigns(id, name)").eq("prospect_id", c.prospect_id).eq("assigned_account_id", c.account_id).order("created_at", { ascending: false }).limit(1),
+        supabase.from("campaign_prospects").select("status, connection_status, campaigns(id, name, audience)").eq("prospect_id", c.prospect_id).eq("assigned_account_id", c.account_id).order("created_at", { ascending: false }).limit(1),
         supabase.from("prospect_tags").select("tags(name)").eq("prospect_id", c.prospect_id),
       ]);
       prospect = pr as ContactInfo["prospect"];
       const e = cp?.[0];
-      enrollment = e ? { status: e.status as CpStatus, connection_status: e.connection_status as string, campaign: e.campaigns as unknown as { id: string; name: string } } : null;
+      enrollment = e ? { status: e.status as CpStatus, connection_status: e.connection_status as string, campaign: e.campaigns as unknown as { id: string; name: string; audience: CampaignAudience | null } } : null;
       tags = (tg ?? []).map((t) => (t.tags as unknown as { name: string }).name);
     }
     let nq = supabase.from("internal_notes").select("id, body, created_at").order("created_at", { ascending: false }).limit(50);
@@ -507,9 +516,11 @@ function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNot
           <ConnectionStatus conversation={c} info={info} accounts={accounts} />
         </Row>
         <Row label="Campaign">
-          {info?.enrollment?.campaign ? <Link href={`/campaigns/${info.enrollment.campaign.id}`} className="hover:underline">{info.enrollment.campaign.name}</Link> : <span className="text-muted-foreground">Not in a campaign</span>}
+          {info?.enrollment?.campaign ? <span className="flex flex-wrap items-center justify-end gap-1.5"><Link href={`/campaigns/${info.enrollment.campaign.id}`} className="hover:underline">{info.enrollment.campaign.name}</Link><AudienceBadge audience={info.enrollment.campaign.audience} /></span> : <span className="text-muted-foreground">Not in a campaign</span>}
         </Row>
         {info?.enrollment && <Row label="Sequence status"><ProspectStatusBadge status={info.enrollment.status} /></Row>}
+        {info?.enrollment?.campaign && c.prospect_id && <OwnerRow conversationId={c.id} campaignId={info.enrollment.campaign.id} canEdit={canEdit} />}
+        {c.prospect_id && <AtlasRow conversationId={c.id} canEdit={canEdit} />}
         {p?.email && <Row label="Email"><a href={`mailto:${p.email}`} className="truncate hover:underline">{p.email}</a></Row>}
       </dl>
       {p && (
@@ -555,6 +566,101 @@ function ContactPanel({ conversation: c, account, accounts, info, canEdit, onNot
         ))}
       </div>
     </aside>
+  );
+}
+
+const OWNER_JOB_LABEL: Record<string, string> = {
+  scheduled: "queued",
+  executing: "sending",
+  succeeded: "sent",
+  unknown: "being confirmed",
+  failed: "failed",
+  dead: "failed",
+  cancelled: "cancelled",
+};
+
+/** Ask one of the campaign's relationship owners to send their own connection request. */
+function OwnerRow({ conversationId, campaignId, canEdit }: { conversationId: string; campaignId: string; canEdit: boolean }) {
+  // Keyed by conversation + campaign so switching conversations never shows a stale status.
+  const key = `${conversationId}:${campaignId}`;
+  const [loaded, setLoaded] = useState<{ key: string; data: OwnerStatus } | null>(null);
+  const status = loaded?.key === key ? loaded.data : null;
+  const setStatus = (data: OwnerStatus) => setLoaded({ key, data });
+  const [pending, start] = useTransition();
+  useEffect(() => {
+    let live = true;
+    void getOwnerRequestStatus({ conversationId, campaignId }).then((r) => live && r.ok && setLoaded({ key: `${conversationId}:${campaignId}`, data: r.data }));
+    return () => { live = false; };
+  }, [conversationId, campaignId]);
+  if (!status || status.owners.length === 0) return null;
+  const r = status.request;
+  const names = status.owners.map((o) => o.name.split(" ")[0]).join(" or ");
+  const ask = () => start(async () => {
+    const res = await askOwnerToConnect({ conversationId, campaignId });
+    if (!res.ok) return void toast.error(res.error);
+    setStatus(res.data);
+    const q = res.data.request;
+    if (q.state === "requested") toast.success(`${q.owner} will send a connection request`);
+    else if (q.state === "already_connected") toast.info(`${q.owner} is already connected`);
+  });
+  const retryable = r.state === "requested" && ["failed", "dead", "cancelled"].includes(r.jobStatus);
+  return (
+    <Row label="Owner">
+      {r.state === "already_connected" ? (
+        <Pill tone="green">Connected to {r.owner}</Pill>
+      ) : r.state === "requested" && !retryable ? (
+        <span title={r.error ?? undefined}><Pill tone={r.jobStatus === "succeeded" ? "violet" : "gray"}>{r.owner}&apos;s request {OWNER_JOB_LABEL[r.jobStatus] ?? r.jobStatus}</Pill></span>
+      ) : canEdit ? (
+        <Button size="xs" variant="outline" disabled={pending} onClick={ask} title={retryable ? r.error ?? undefined : undefined}>
+          <UserPlus /> {retryable ? `Retry ${r.owner}'s request` : `Ask ${names} to connect`}
+        </Button>
+      ) : (
+        <span className="text-muted-foreground">{retryable ? `${r.owner}'s request ${OWNER_JOB_LABEL[r.jobStatus]}` : "Not requested"}</span>
+      )}
+    </Row>
+  );
+}
+
+/** Atlas sync state for this person, with a button to send them now. */
+function AtlasRow({ conversationId, canEdit }: { conversationId: string; canEdit: boolean }) {
+  const [loaded, setLoaded] = useState<{ key: string; data: AtlasStatus | null } | null>(null);
+  const status = loaded?.key === conversationId ? loaded.data : null;
+  const [pending, start] = useTransition();
+  useEffect(() => {
+    let live = true;
+    void getAtlasStatus({ conversationId }).then((r) => live && r.ok && setLoaded({ key: conversationId, data: r.data }));
+    return () => { live = false; };
+  }, [conversationId]);
+  if (!status?.connected) return null;
+  const item = status.item;
+  const send = (audience: CampaignAudience) => start(async () => {
+    const r = await sendToAtlas({ conversationId, audience });
+    if (!r.ok) return void toast.error(r.error);
+    setLoaded({ key: conversationId, data: r.data });
+    toast.success(`Sending to Atlas as a ${audience === "recruiting" ? "candidate" : "contact"}`);
+  });
+  const kind = (a: CampaignAudience | null) => (a === "business_development" ? "contact" : "candidate");
+  const buttons = (label: string) =>
+    !canEdit ? null : status.suggested && label !== "Retry" ? (
+      <Button size="xs" variant="outline" disabled={pending} onClick={() => send(status.suggested!)}>{label} as {kind(status.suggested)}</Button>
+    ) : (
+      <span className="flex gap-1">
+        <Button size="xs" variant="outline" disabled={pending} onClick={() => send("recruiting")}>Candidate</Button>
+        <Button size="xs" variant="outline" disabled={pending} onClick={() => send("business_development")}>Contact</Button>
+      </span>
+    );
+  return (
+    <Row label="Atlas">
+      {item?.status === "synced" ? (
+        <span title={item.syncedAt ? `Synced ${formatDistanceToNowStrict(new Date(item.syncedAt), { addSuffix: true })}` : undefined}><Pill tone="green">In Atlas as {kind(item.audience)}</Pill></span>
+      ) : item?.status === "pending" ? (
+        <span title={item.error ?? undefined}><Pill tone="gray">{item.error ? "Retrying" : "Sending"}</Pill></span>
+      ) : item ? (
+        <span className="flex items-center gap-1.5" title={item.error ?? undefined}><Pill tone="red">Not synced</Pill>{buttons("Retry")}</span>
+      ) : (
+        buttons("Add")
+      )}
+    </Row>
   );
 }
 

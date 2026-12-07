@@ -1,6 +1,6 @@
 // The stat cards at the top of a campaign double as filters for its prospects.
 // Each stage matches the same rows its card counts.
-export const PROSPECT_STAGES = ["all", "invited", "connected", "replied", "awaiting"] as const;
+export const PROSPECT_STAGES = ["all", "invited", "connected", "replied", "handed_off", "awaiting"] as const;
 export type ProspectStage = (typeof PROSPECT_STAGES)[number];
 
 export const STAGE_LABEL: Record<ProspectStage, string> = {
@@ -8,6 +8,7 @@ export const STAGE_LABEL: Record<ProspectStage, string> = {
   invited: "Invited",
   connected: "Connected",
   replied: "Replied",
+  handed_off: "Handed off",
   awaiting: "Awaiting acceptance",
 };
 
@@ -19,6 +20,7 @@ export function inStage(r: StageRow, stage: ProspectStage): boolean {
     case "invited": return r.connection === "pending" || r.connection === "connected";
     case "connected": return r.connection === "connected";
     case "replied": return r.replied;
+    case "handed_off": return r.status === "handed_off";
     case "awaiting": return r.status === "waiting_connection";
   }
 }
