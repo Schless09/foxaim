@@ -117,4 +117,11 @@ export function decidedSlackBlocks(original: unknown[] | undefined, note: string
   return [...kept, { type: "context", elements: [{ type: "mrkdwn", text: note }] }];
 }
 
+/** The line that replaces a decided hand-off's buttons in Slack. */
+export function handoffDecidedNote(d: { status: "sent" | "dismissed" | "skipped"; by: string; note: string }) {
+  if (d.status === "sent") return `:large_orange_circle: *Hand-off approved* by *${esc(d.by)}* (${d.note})`;
+  if (d.status === "dismissed") return `:no_entry_sign: Dismissed by *${esc(d.by)}*`;
+  return `:information_source: ${d.note}`;
+}
+
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
