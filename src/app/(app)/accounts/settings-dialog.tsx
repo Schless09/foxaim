@@ -9,12 +9,17 @@ import { Field, FormError } from "@/components/forms";
 import { DayPicker } from "@/components/day-picker";
 import type { AccountSettings } from "@/lib/db/types";
 import { COMMON_TIMEZONES } from "@/lib/engine/window";
+import { isWarmingUp, WARMUP_FIRST_WEEK_INVITES, WARMUP_SECOND_WEEK_INVITES } from "@/lib/engine/warmup";
+import { Switch } from "@/components/ui/switch";
+import { format } from "date-fns";
 import { updateAccountSettings } from "./actions";
 
 type NumKey = "daily_invite_limit" | "daily_message_limit" | "daily_inmail_limit" | "daily_profile_visit_limit" | "daily_action_limit" | "min_interval_seconds" | "max_interval_seconds" | "cooldown_after_actions" | "cooldown_minutes";
 
 export function AccountSettingsDialog({ open, onOpenChange, accountName, settings }: { open: boolean; onOpenChange: (o: boolean) => void; accountName: string; settings: AccountSettings }) {
   const [v, setV] = useState({ ...settings, window_start: settings.window_start.slice(0, 5), window_end: settings.window_end.slice(0, 5) });
+  const warming = isWarmingUp(settings);
+  const [warmup, setWarmup] = useState(warming);
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -41,6 +46,16 @@ export function AccountSettingsDialog({ open, onOpenChange, accountName, setting
               {num("daily_action_limit", "All actions")}
               {num("daily_profile_visit_limit", "Profile visits")}
               {num("daily_inmail_limit", "InMails")}
+            </div>
+            <div className="flex items-start justify-between gap-4 rounded-md border p-3">
+              <div className="space-y-0.5">
+                <label htmlFor="warmup" className="text-sm font-medium">Warm up this account</label>
+                <p className="text-xs text-muted-foreground">
+                  For a new or rarely used LinkedIn profile: at most {WARMUP_FIRST_WEEK_INVITES} invitations a day for a week, then {WARMUP_SECOND_WEEK_INVITES} for a week, then the limit above.
+                  {warming && settings.warmup_until && ` Warming up until ${format(new Date(settings.warmup_until), "MMM d")}.`}
+                </p>
+              </div>
+              <Switch id="warmup" checked={warmup} onCheckedChange={setWarmup} />
             </div>
           </fieldset>
           <fieldset className="space-y-3">
@@ -75,10 +90,11 @@ export function AccountSettingsDialog({ open, onOpenChange, accountName, setting
             onClick={() =>
               start(async () => {
                 setError(null);
-                const { account_id, workspace_id, ...rest } = v as AccountSettings & { updated_at?: string };
+                const { account_id, workspace_id, warmup_until, ...rest } = v as AccountSettings & { updated_at?: string };
                 void workspace_id;
+                void warmup_until;
                 delete (rest as { updated_at?: string }).updated_at;
-                const r = await updateAccountSettings({ accountId: account_id, ...rest });
+                const r = await updateAccountSettings({ accountId: account_id, ...rest, ...(warmup !== warming ? { warmup } : {}) });
                 if (!r.ok) {
                   setErrors(r.fieldErrors ?? {});
                   return setError(r.error);
