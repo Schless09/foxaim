@@ -14,6 +14,7 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
   const campaign = typeof sp.campaign === "string" ? sp.campaign : "";
   const audience = sp.aud === "recruiting" || sp.aud === "business_development" ? sp.aud : "";
   const allWorkspaces = sp.ws === "all";
+  const search = typeof sp.q === "string" ? sp.q.trim().slice(0, 100) : "";
   const workspaces = await getWorkspaces();
 
   let q = supabase.from("conversations").select("*").order("last_activity_at", { ascending: false }).limit(200);
@@ -32,6 +33,11 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
     const { data: msgs } = await mq;
     // The list shows 200 at most; keeping the id list short keeps the request URL short.
     q = q.in("id", [...new Set((msgs ?? []).map((m) => m.conversation_id as string))].slice(0, 200));
+  }
+  if (search) {
+    // Escape PostgREST/LIKE metacharacters in user input.
+    const safe = search.replace(/[%_\\,()*"]/g, " ").trim();
+    if (safe) q = q.or(`attendee_name.ilike.*${safe}*,lead_email.ilike.*${safe}*`);
   }
   if (account) q = q.eq("account_id", account);
   if (campaign) q = q.eq("campaign_id", campaign);
@@ -69,7 +75,7 @@ export default async function UniboxPage({ searchParams }: PageProps<"/unibox">)
       campaigns={(campaigns ?? []) as { id: string; name: string }[]}
       newConnections={newCount.count ?? 0}
       draftConversationIds={[...new Set((draftRows ?? []).map((r) => r.conversation_id as string))]}
-      filters={{ f: filter, account, campaign, audience, ws: allWorkspaces ? "all" : "" }}
+      filters={{ f: filter, account, campaign, audience, ws: allWorkspaces ? "all" : "", q: search }}
       selectedId={selectedId}
       multiWorkspace={workspaces.length > 1}
     />
