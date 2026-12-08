@@ -89,7 +89,7 @@ export function NetworkTable(p: {
     <div className="space-y-3">
       {p.importing.length > 0 && (
         <p className="rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-          Still importing connections for {p.importing.join(", ")}. About 1,500 connections per account are added each day, at a pace that keeps each LinkedIn account safe, so large networks take a few days to fill in.
+          Still importing connections for {p.importing.join(", ")}. Connections are read in small batches of 50, spread at random times through the day: about 30 lookups and 1,500 connections per account daily, well within LinkedIn&apos;s safe limits. This only reads your existing connections and sends nothing, so large networks just take a few days to fill in.
         </p>
       )}
       {p.matchStats.length > 0 && <MatchCoverage stats={p.matchStats} />}
