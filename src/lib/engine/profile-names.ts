@@ -35,3 +35,17 @@ export function cleanProfileName(raw: string | null | undefined): string | null 
   s = s.replace(/\s+/g, " ").trim().replace(/^[.'’\-]+|[.'’\-]+$/g, "").trim();
   return s.length >= 1 && s.length <= 60 ? s : null;
 }
+
+/**
+ * For the pre-launch review: is a missing {{first_name}} / {{last_name}} filled
+ * from the LinkedIn profile at send time? True when the variable is a name and
+ * every written (non-AI) step that uses it is sent through LinkedIn.
+ */
+export function nameFilledFromProfile(
+  variable: string,
+  steps: { action: StepAction; body: string; subject?: string | null; ai_mode?: unknown }[],
+): boolean {
+  if (!(NAME_VARS as readonly string[]).includes(variable)) return false;
+  const using = steps.filter((s) => !s.ai_mode && extractVariables(`${s.body} ${s.subject ?? ""}`).includes(variable));
+  return using.length > 0 && using.every((s) => LINKEDIN_ACTIONS.includes(s.action));
+}

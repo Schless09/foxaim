@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanProfileName, needsProfileNames } from "@/lib/engine/profile-names";
+import { cleanProfileName, nameFilledFromProfile, needsProfileNames } from "@/lib/engine/profile-names";
 
 const none = { first_name: null, last_name: null };
 
@@ -33,5 +33,20 @@ describe("cleanProfileName", () => {
     expect(cleanProfileName(null)).toBeNull();
     expect(cleanProfileName("🚀🚀")).toBeNull();
     expect(cleanProfileName("  ")).toBeNull();
+  });
+});
+
+describe("nameFilledFromProfile", () => {
+  const cr = { action: "connection_request" as const, body: "Hey {{first_name}}" };
+  const email = { action: "email" as const, body: "Hi", subject: "For {{first_name}}" };
+  it("is true when only LinkedIn steps use the name", () => {
+    expect(nameFilledFromProfile("first_name", [cr, { action: "message", body: "Thanks" }])).toBe(true);
+  });
+  it("is false when an email step uses the name, or the variable isn't a name", () => {
+    expect(nameFilledFromProfile("first_name", [cr, email])).toBe(false);
+    expect(nameFilledFromProfile("company", [{ action: "connection_request", body: "At {{company}}" }])).toBe(false);
+  });
+  it("ignores AI-written steps", () => {
+    expect(nameFilledFromProfile("first_name", [cr, { ...email, ai_mode: "review" }])).toBe(true);
   });
 });

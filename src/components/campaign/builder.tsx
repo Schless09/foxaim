@@ -28,6 +28,7 @@ import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIAB
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
 import { addExistingProspects, launchCampaign, loadReviewSample, saveCampaignDetails, saveSteps, setCampaignEmailAccount, setCampaignOwners, setCampaignSenders } from "@/app/(app)/campaigns/actions";
 import { SpintaxEditor } from "@/components/spintax-editor";
+import { nameFilledFromProfile } from "@/lib/engine/profile-names";
 
 const STEPS = ["Details", "Senders", "Prospects", "Sequence", "Review & launch"];
 
@@ -229,7 +230,7 @@ export function CampaignBuilder(p: Props) {
   const sampleSize = sample?.length ?? 0;
   const noEmail = (sample ?? []).filter((x) => !x.email?.trim()).length;
   if (hasEmailStep && noEmail > 0) warnings.push(`${noEmail} of ${sampleSize} sampled prospects have no email address: they skip the email step (unless their LinkedIn profile shares one) and continue the sequence.`);
-  missingStats.forEach((m) => warnings.push(`{{${m.v}}} is empty for ${m.missing} of ${sampleSize} sampled prospects: they will be ${details.missing_variable_policy === "fallback" && details.variable_fallbacks[m.v] ? `sent the fallback “${details.variable_fallbacks[m.v]}”` : "skipped"}.`));
+  missingStats.forEach((m) => warnings.push(nameFilledFromProfile(m.v, steps) ? `{{${m.v}}} is empty for ${m.missing} of ${sampleSize} sampled prospects: it will be filled from their LinkedIn profile when the step is sent.` : `{{${m.v}}} is empty for ${m.missing} of ${sampleSize} sampled prospects: they will be ${details.missing_variable_policy === "fallback" && details.variable_fallbacks[m.v] ? `sent the fallback “${details.variable_fallbacks[m.v]}”` : "skipped"}.`));
   const blocking = issues.filter((i) => i.level === "error");
   const canLaunch = blocking.length === 0 && selectedAccounts.some((a) => a.status === "running" && !a.is_paused) && totalProspects > 0;
 
