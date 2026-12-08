@@ -16,7 +16,7 @@ import { STEP_TRACKS, stepsForTrack, TRACK_LABEL, triggersOf, type StepTrack } f
 import { describeSenderRule } from "@/lib/campaigns/step-senders";
 import { CampaignControls } from "./controls";
 import { SendersPanel } from "./senders-panel";
-import { CampaignProspects } from "./prospects";
+import { CampaignProspects, type Invite } from "./prospects";
 import { FirstDegreeBanner } from "./first-degree-banner";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { findRecentContacts } from "@/lib/campaigns/recent-contact";
@@ -38,13 +38,20 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   if (!c) notFound();
   const campaign = c as Campaign;
 
-  const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }, { data: ownerRows }] = await Promise.all([
+  const [{ data: steps }, { data: senders }, { data: cps }, { data: logs }, { data: ownerRows }, { data: inviteJobs }] = await Promise.all([
     supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position"),
     supabase.from("campaign_senders").select("account_id, is_paused, linkedin_accounts(*)").eq("campaign_id", id),
     supabase.from("campaign_prospects").select("id, status, connection_status, assigned_account_id, current_step, track, reply_intent, last_error, replied_at, connected_at, prospects(id, first_name, last_name, public_identifier, company, job_title, avatar_url, linkedin_url_normalized)").eq("campaign_id", id).order("created_at").limit(5000),
     supabase.from("sending_logs").select("id, account_id, action, outcome, message, created_at, detail, prospects(first_name, last_name)").eq("campaign_id", id).order("created_at", { ascending: false }).limit(40),
     supabase.from("campaign_owners").select("linkedin_accounts(id, display_name, avatar_url)").eq("campaign_id", id).order("created_at"),
+    // The connection request each prospect got (or is about to get), with the note as sent.
+    supabase.from("sending_jobs").select("campaign_prospect_id, status, rendered_message, completed_at, scheduled_at").eq("campaign_id", id).eq("workspace_id", workspace.id).eq("action", "connection_request").neq("status", "cancelled").order("created_at").limit(5000),
   ]);
+  const invites = new Map<string, Invite>();
+  for (const j of inviteJobs ?? []) {
+    if (!j.campaign_prospect_id) continue;
+    invites.set(j.campaign_prospect_id as string, { status: j.status as string, note: (j.rendered_message as string | null) ?? null, at: (j.completed_at as string | null) ?? (j.scheduled_at as string) });
+  }
   const owners = (ownerRows ?? []).map((o) => o.linkedin_accounts as unknown as { id: string; display_name: string | null; avatar_url: string | null });
 
   const rows = (cps ?? []) as unknown as {
@@ -312,7 +319,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
           campaignId={id}
           stage={stage}
           intent={intent ? { value: intent, label: INTENT_LABEL[intent] } : null}
-          rows={rows.map((r) => ({ id: r.id, status: r.status, connection: r.connection_status, replied: Boolean(r.replied_at), intent: r.reply_intent, assigned: r.assigned_account_id, step: r.current_step, error: r.last_error, prospect: r.prospects }))}
+          rows={rows.map((r) => ({ id: r.id, status: r.status, connection: r.connection_status, replied: Boolean(r.replied_at), intent: r.reply_intent, assigned: r.assigned_account_id, step: r.current_step, error: r.last_error, invite: invites.get(r.id) ?? null, prospect: r.prospects }))}
           senders={senderViews.map((s) => ({ id: s.account.id, name: s.account.display_name ?? "Account" }))}
           canManage={canManage}
         />
