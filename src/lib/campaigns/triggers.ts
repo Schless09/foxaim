@@ -135,8 +135,9 @@ export function decideReply(args: { rule: ReplyRule; track: StepTrack; status: s
  * waiting for the connection continues the main sequence). A late acceptance
  * after the "not accepted" path still starts the accepted steps.
  */
-export function decideAccept(args: { rule: CampaignTriggers["on_accept"]; track: StepTrack; status: string; acceptedSteps: number }): "branch" | "resume" | "none" {
-  const eligible = (args.track === "main" || args.track === "not_accepted") && (OPEN.includes(args.status) || args.status === "completed");
+export function decideAccept(args: { rule: CampaignTriggers["on_accept"]; track: StepTrack; status: string; acceptedSteps: number; replied?: boolean }): "branch" | "resume" | "none" {
+  // Someone who already answered (e.g. the Instantly email) isn't started on the accept steps.
+  const eligible = !args.replied && (args.track === "main" || args.track === "not_accepted") && (OPEN.includes(args.status) || args.status === "completed");
   if (args.rule === "branch" && args.acceptedSteps > 0 && eligible) return "branch";
   return args.status === "waiting_connection" ? "resume" : "none";
 }

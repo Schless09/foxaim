@@ -6,12 +6,14 @@ import { reconcileUnknownJobs } from "./reconcile";
 import { scheduleCampaigns } from "./scheduler";
 import { processPendingWebhooks } from "@/lib/sync/webhooks";
 import { processPendingInstantlyEvents } from "@/lib/instantly/inbox";
+import { processInstantlyRemovals } from "@/lib/instantly/cross-stop";
 import { processAtlasQueue } from "@/lib/atlas/sync";
 import { runDueBackfills } from "@/lib/sync/connections";
 
 /**
  * One engine tick (run every minute by cron). Order matters:
  *  1. process webhook backlog (connection acceptances unblock steps)
+ *     (and Instantly removals for leads who engaged on LinkedIn)
  *  2. reconcile unknown outcomes (before anything could resend)
  *  3. schedule campaign steps into jobs
  *  4. execute due jobs — at most one per account (LinkedIn or mailbox) per tick
@@ -24,6 +26,8 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
 
   summary.webhooks = await processPendingWebhooks(50).catch((e) => ({ error: (e as Error).message }));
   summary.instantly = await processPendingInstantlyEvents(10).catch((e) => ({ error: (e as Error).message }));
+  // Leads who engaged on LinkedIn leave their Instantly campaigns (even while the campaign is paused).
+  summary.instantlyRemovals = await processInstantlyRemovals(8).catch((e) => ({ error: (e as Error).message }));
   summary.reconcile = await reconcileUnknownJobs(10).catch((e) => ({ error: (e as Error).message }));
   summary.schedule = await scheduleCampaigns().catch((e) => ({ error: (e as Error).message }));
 

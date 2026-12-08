@@ -12,9 +12,12 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import type { Conversation, LinkedInAccount } from "@/lib/db/types";
 import { isEngineMessage } from "./handoff-match";
+import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
 
 /** Ends the prospect's active enrollments and cancels their scheduled jobs. Returns how many enrollments ended. */
 export async function handOffProspect(workspaceId: string, prospectId: string, sentAt: string = new Date().toISOString()): Promise<number> {
+  // The conversation is on LinkedIn now: no Instantly emails alongside it.
+  await requestInstantlyRemoval(workspaceId, prospectId, "messaged_on_linkedin");
   const { data, error } = await createAdminClient().rpc("engine_hand_off", { p_workspace_id: workspaceId, p_prospect_id: prospectId, p_sent_at: sentAt });
   if (error) {
     logger.error("handoff.failed", { prospect: prospectId, error: error.message });

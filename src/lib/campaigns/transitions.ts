@@ -14,6 +14,7 @@ import { decideAccept, decideTimeout, stepsForTrack, triggersOf, withdrawDays, t
 import { branchStart, INTENT_LABEL, resolveReplyAction, snoozeUntil, type ReplyRoutes } from "./intents";
 import type { ReplyClassification } from "@/lib/ai/reply-classifier";
 import { supersede } from "./drafts";
+import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
 
 type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string };
 const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at";
@@ -86,6 +87,8 @@ export async function applyReply(cpId: string, channel: ReplyChannel, at: string
     stepCount: (track) => stepsForTrack(allSteps, track).length,
   });
   const replied = { replied_at: cp.replied_at ?? at, replied_via: channel, ...(intent ? { reply_intent: intent } : {}) };
+  // A real LinkedIn reply (not an auto-reply) takes them out of any Instantly campaign we put them in.
+  if (channel === "linkedin" && intent !== "out_of_office") await requestInstantlyRemoval(c.workspace_id, cp.prospect_id, "replied_on_linkedin");
 
   switch (action.kind) {
     case "branch": {
@@ -127,8 +130,10 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   const c = await loadCampaign(cp.campaign_id);
   if (!c) return "none";
   const t = triggersOf(c);
+  // They're on LinkedIn now: stop any Instantly emails an "Add to Instantly" step started.
+  await requestInstantlyRemoval(c.workspace_id, cp.prospect_id, "accepted_on_linkedin");
   const accepted = t.on_accept === "branch" ? await trackSteps(c.id, "accepted") : [];
-  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: accepted.length });
+  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: accepted.length, replied: Boolean(cp.replied_at) });
 
   if (decision === "branch") {
     await enterTrack(cp, "accepted", accepted, at);
