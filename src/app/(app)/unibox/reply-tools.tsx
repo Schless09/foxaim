@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { addToDover, composeReply, draftConversationWithAi, getComposerOptions, getDoverStatus, updateCampaignReplySettings, updateInstantlyCampaign, type ComposerOptions } from "./actions";
-import type { DoverStatus } from "@/lib/inbox/dover-sync";
+import type { DoverStatus } from "@/lib/inbox/dover-log";
 
 /** Loads the composer options for a conversation (null while loading). `reload` re-fetches. */
 export function useComposerOptions(conversationId: string): { options: ComposerOptions | null; reload: () => void } {
@@ -122,7 +122,7 @@ export function ReplySettings({ options, canEdit, onSaved }: { options: Composer
   );
 }
 
-/** Dover status for workspaces with a Dover key: added, or a button to add (or retry). */
+/** Dover for workspaces that connected it: the candidate link, or a button to add them (or retry). */
 export function DoverRow({ conversationId, canEdit }: { conversationId: string; canEdit: boolean }) {
   const [loaded, setLoaded] = useState<{ key: string; data: DoverStatus } | null>(null);
   const [pending, start] = useTransition();
@@ -132,28 +132,30 @@ export function DoverRow({ conversationId, canEdit }: { conversationId: string; 
     return () => { live = false; };
   }, [conversationId]);
   const s = loaded?.key === conversationId ? loaded.data : null;
-  if (!s?.enabled) return null;
+  if (!s?.connected) return null;
   const add = () =>
     start(async () => {
       const r = await addToDover({ conversationId });
       if (!r.ok) return void toast.error(r.error);
       setLoaded({ key: conversationId, data: r.data });
-      if (r.data.status === "added") toast.success("Added to Dover");
+      if (r.data.status === "added") toast.success("Added to Dover with the conversation");
+      else if (r.data.status === "found") toast.success("Found in Dover; the conversation was added as a note");
       else if (r.data.error) toast.error(r.data.error);
     });
+  const inDover = s.status === "added" || s.status === "found";
   return (
     <div className="flex items-center justify-between gap-3 border-b px-5 py-3 text-sm">
       <span className="text-xs text-muted-foreground">Dover</span>
-      {s.status === "added" ? (
-        <span className="text-xs text-emerald-600">Added to the job</span>
+      {inDover ? (
+        s.candidateUrl ? <a href={s.candidateUrl} target="_blank" rel="noreferrer" className="text-xs text-brand hover:underline">View candidate · notes logged</a> : <span className="text-xs text-emerald-600">In Dover · notes logged</span>
       ) : s.status === "pending" ? (
         <span className="text-xs text-muted-foreground">Adding…</span>
       ) : canEdit ? (
-        <Button variant="outline" size="xs" disabled={pending} onClick={add} title={s.error ?? "Adds them to the Dover job in the campaign's job link, with this conversation"}>
+        <Button variant="outline" size="xs" disabled={pending} onClick={add} title={s.error ?? "Finds them in Dover or adds them to the job in the campaign's job link, then logs every message as a note"}>
           {pending && <Loader2 className="animate-spin" />} {s.status ? "Retry Dover" : "Add to Dover"}
         </Button>
       ) : (
-        <span className="text-xs text-muted-foreground" title={s.error ?? undefined}>{s.status ? "Not added" : "Not yet"}</span>
+        <span className="text-xs text-muted-foreground" title={s.error ?? undefined}>Not in Dover</span>
       )}
     </div>
   );

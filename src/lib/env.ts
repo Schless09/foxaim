@@ -67,8 +67,8 @@ const schema = z.object({
    * mailboxes to a workspace, because the API keys are shared by the whole deployment.
    */
   FOXAIM_OPERATOR_EMAILS: z.string().optional(),
-  // Ashby and Dover API keys are read by name from workspace settings (any *ASHBY_API_KEY or
-  // *DOVER_API_KEY variable), see lib/ashby and lib/dover.
+  // Ashby API keys are read by name from workspace settings (any *ASHBY_API_KEY variable),
+  // see lib/ashby. Dover connects per workspace over OAuth (lib/dover/oauth.ts).
 });
 
 let cached: z.infer<typeof schema> | null = null;

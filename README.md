@@ -331,11 +331,13 @@ as email threads next to LinkedIn chats.
 - **Ashby.** With an `*ASHBY_API_KEY` chosen in Settings → Replies, every inbound
   reply and every answer (LinkedIn and email) becomes a note on the Ashby candidate,
   created when missing.
-- **Dover.** With a `*DOVER_API_KEY` chosen there, someone who replies interested is
-  added once to the Dover job in their campaign's job link
-  (`jobs.dover.com/<company>/<job id>`), with the conversation in the comments.
-  Dover's public API can't add notes to an existing candidate, so later messages
-  aren't logged there. The Unibox side panel has "Add to Dover" for anyone else.
+- **Dover.** An admin connects Dover in Settings → Replies (OAuth to Dover's MCP
+  server; tokens stored encrypted, refreshed automatically). When someone replies
+  interested, they're found in Dover by email (or by name, confirmed by LinkedIn)
+  or added to the job in their campaign's job link (`jobs.dover.com/<company>/<job id>`)
+  in its "Responded" stage, as Sourced. The first note carries the conversation so
+  far; every later reply and answer becomes its own note. People who never reply
+  interested stay out of Dover unless someone clicks "Add to Dover" in the Unibox.
 
 ## Unipile v2 integration notes and limitations
 

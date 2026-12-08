@@ -8,7 +8,7 @@ import "server-only";
  * workspace's CC list; test mode simulates it and the emergency stop blocks it.
  *
  * Either way the working draft and any AI suggestion are cleared, the Slack
- * message shows it was answered, and Ashby gets the outbound note.
+ * message shows it was answered, and the ATS (Ashby, Dover) gets the outbound note.
  */
 import { after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -24,7 +24,7 @@ import { replySubject } from "@/lib/instantly/payload";
 import { refreshConversation } from "@/lib/instantly/inbox";
 import { clearDraft } from "./templates";
 import { refreshReplyAlert } from "./slack-alert";
-import { logReplyToAshby } from "./ashby-log";
+import { logReplyToAts } from "./ats-log";
 
 export type SendOutcome = { outcome: "succeeded" | "simulated" | "duplicate" } | { outcome: "unknown"; message: string };
 
@@ -46,7 +46,7 @@ export async function sendConversationReply(a: { conversationId: string; userId:
   await audit({ workspaceId: conv.workspace_id as string, actorId: a.userId, action: "conversation.replied", entityType: "conversation", entityId: conv.id as string, metadata: { channel: conv.channel, via: a.via, outcome: r.outcome } });
   // LinkedIn: the message comes back through the webhook, which logs it (once, by its LinkedIn id).
   if (r.outcome !== "simulated" && conv.channel === "instantly") {
-    await logReplyToAshby({ conversationId: conv.id as string, direction: "outbound", messageKey: `sent:${a.nonce}`, text, at: now }).catch((e) => logger.warn("inbox.ashby_outbound_failed", { error: (e as Error).message }));
+    await logReplyToAts({ conversationId: conv.id as string, direction: "outbound", messageKey: `sent:${a.nonce}`, text, at: now });
   }
   await refreshReplyAlert(conv.id as string, "sent", `${a.userName ?? "someone"}${a.via === "slack" ? " in Slack" : ""}${r.outcome === "simulated" ? " (test mode, not sent)" : ""}`).catch(() => undefined);
   return r;

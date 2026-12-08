@@ -4,7 +4,8 @@ import { ccList, replyHtml, replyText, signatureToText } from "@/lib/instantly/f
 import { candidateIdFromResults, normalizeLinkedIn } from "@/lib/ashby/match";
 import { SOFT_REJECT_DEFAULT, greetingName } from "@/lib/inbox/soft-reject";
 import { alertBlocks, editModal, parseActionValue, parseEditSubmission, sendValue, INBOX_ACTIONS, type AlertView } from "@/lib/inbox/slack-blocks";
-import { doverComments, doverJobIdFromLink, splitName } from "@/lib/dover/match";
+import { addedCandidateId, doverComments, doverJobIdFromLink, doverNote, pickCandidate, responseStageId, splitName } from "@/lib/dover/match";
+import { toolJson } from "@/lib/dover/mcp";
 
 const CONV = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const A = "11111111-1111-4111-8111-111111111111";
@@ -176,5 +177,44 @@ describe("Dover", () => {
     expect(c).toContain("Campaign: Procense AE");
     expect(c).toContain("message 39");
     expect(c).not.toContain("message 0 ");
+  });
+
+  const JOB = "daccd58d-3763-4f51-9cec-63ae2bd9fb05";
+  it("prefers the candidate on the campaign's job, with the same email", () => {
+    const found = { candidates: [
+      { id: "a", email: "jane@acme.com", job: { id: "other" } },
+      { id: "b", email: "jane@acme.com", job: { id: JOB } },
+      { id: "c", email: "someone@else.com", job: { id: JOB } },
+    ] };
+    expect(pickCandidate(found, { email: "jane@acme.com", jobId: JOB })?.id).toBe("b");
+    expect(pickCandidate(found, { email: "jane@acme.com", jobId: "x" })?.id).toBe("a");
+    expect(pickCandidate(found, { email: "nobody@x.com", jobId: JOB })).toBeNull();
+    expect(pickCandidate(null, { email: null, jobId: null })).toBeNull();
+  });
+
+  it("starts new candidates in Responded, else the job's default stage", () => {
+    const prep = { jobs: [
+      { id: JOB, stages: [{ id: "s1", name: "New Lead" }, { id: "s3", name: "Responded" }], default_pipeline_stage_id: "s5" },
+      { id: "j2", stages: [{ id: "t1", name: "New Lead" }], default_pipeline_stage_id: "t9" },
+    ] };
+    expect(responseStageId(prep, JOB)).toBe("s3");
+    expect(responseStageId(prep, "j2")).toBe("t9");
+    expect(responseStageId(prep, "missing")).toBeNull();
+  });
+
+  it("reads Dover tool results", () => {
+    expect(addedCandidateId({ candidate_id: "x" })).toBe("x");
+    expect(addedCandidateId({ candidate: { id: "y" } })).toBe("y");
+    expect(addedCandidateId({ success: true })).toBeNull();
+    expect(toolJson({ content: [{ type: "text", text: '{"candidates":[]}' }] })).toEqual({ candidates: [] });
+    expect(toolJson({ structuredContent: { ok: 1 } })).toEqual({ ok: 1 });
+    expect(toolJson({ content: [{ type: "text", text: "Note added" }] })).toEqual({ text: "Note added" });
+    expect(() => toolJson({ isError: true, content: [{ type: "text", text: "Not allowed" }] })).toThrow("Not allowed");
+  });
+
+  it("formats one message as a note", () => {
+    const n = doverNote({ direction: "inbound", channel: "linkedin", campaign: "Procense AE", via: "Nirat", at: "2026-12-08T10:15:00Z", text: "Sure, let's talk" });
+    expect(n).toBe("**Reply received · LinkedIn**\nCampaign: Procense AE · Via: Nirat · 2026-12-08 10:15 UTC\n\nSure, let's talk");
+    expect(n).not.toContain("\u2014");
   });
 });

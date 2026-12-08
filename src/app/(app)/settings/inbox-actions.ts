@@ -6,8 +6,8 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit } from "@/lib/audit";
 import { isOperator, keyEnvNames } from "@/lib/operators";
+import { disconnectDover } from "@/lib/dover/oauth";
 import { ASHBY_KEY_ENV_RE } from "@/lib/ashby/client";
-import { DOVER_KEY_ENV_RE } from "@/lib/dover/client";
 import { INSTANTLY_KEY_ENV_RE, currentOrgId, instantlyKeyEnvs, listMailboxes } from "@/lib/instantly/client";
 import { normalizeEmail } from "@/lib/email/address";
 
@@ -23,7 +23,6 @@ export const updateInboxSettings = action(
     slack_channel: z.string().trim().max(80).nullable(),
     reply_cc: z.string().trim().max(500).nullable(),
     ashby_key_env: keyName(ASHBY_KEY_ENV_RE, "Ashby"),
-    dover_key_env: keyName(DOVER_KEY_ENV_RE, "Dover"),
   }),
   async (input) => {
     const { workspace, user } = await requireWorkspace("admin");
@@ -34,7 +33,7 @@ export const updateInboxSettings = action(
     if (cc.some((e) => !e)) throw new UserFacingError("One of the CC addresses isn't a valid email");
     const channel = input.slack_channel?.replace(/^#/, "").trim() || null;
     if (channel && !/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(channel)) throw new UserFacingError("Use a Slack channel name like unibox or a channel id");
-    const patch = { slack_channel: channel, reply_cc: cc.length ? cc.join(", ") : null, ashby_key_env: input.ashby_key_env, dover_key_env: input.dover_key_env };
+    const patch = { slack_channel: channel, reply_cc: cc.length ? cc.join(", ") : null, ashby_key_env: input.ashby_key_env };
     check(await createAdminClient().from("workspace_settings").update(patch).eq("workspace_id", workspace.id));
     await audit({ workspaceId: workspace.id, actorId: user.id, action: "workspace.inbox_settings_updated", metadata: patch });
     revalidatePath("/settings");
@@ -100,6 +99,14 @@ export const removeInstantlyRoute = action(z.object({ id: z.string().uuid() }), 
   if (!r) throw new UserFacingError("Route not found");
   check(await admin.from("instantly_routes").delete().eq("id", id));
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "instantly.route_removed", metadata: { mailbox: r.mailbox, orgId: r.org_id } });
+  revalidatePath("/settings");
+  return { ok: true };
+});
+
+export const disconnectDoverAction = action(z.object({}), async () => {
+  const { workspace, user } = await requireWorkspace("admin");
+  await disconnectDover(workspace.id);
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "dover.disconnected" });
   revalidatePath("/settings");
   return { ok: true };
 });

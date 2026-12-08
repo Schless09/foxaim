@@ -10,7 +10,7 @@ import type { UnipileMessage, UnipileUser } from "@/lib/unipile/types";
 import { getUnipile } from "@/lib/unipile";
 import { handOffIfSentByPerson } from "@/lib/campaigns/handoff";
 import { afterInboundReply } from "@/lib/inbox/after-reply";
-import { logReplyToAshby } from "@/lib/inbox/ashby-log";
+import { logReplyToAts } from "@/lib/inbox/ats-log";
 
 type Attendee = {
   providerId: string;
@@ -268,12 +268,10 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
   // (Unibox replies are handed off by the executor; this catches the rest.)
   if (inserted && outbound) {
     await handOffIfSentByPerson(account, conversation, msg.text ?? "", msg.timestamp ?? new Date().toISOString());
-    // An answer in a conversation they replied in (from LinkedIn itself or a campaign step) goes to Ashby too.
+    // An answer in a conversation they replied in (from LinkedIn itself or a campaign step) goes to the ATS too.
     const { count: inboundCount } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", conversation.id).eq("direction", "inbound");
     if ((inboundCount ?? 0) > 0) {
-      await logReplyToAshby({ conversationId: conversation.id, direction: "outbound", messageKey: msg.id, text: msg.text ?? "", at: msg.timestamp ?? new Date().toISOString() }).catch((e) =>
-        logger.warn("inbox.ashby_outbound_failed", { error: (e as Error).message }),
-      );
+      await logReplyToAts({ conversationId: conversation.id, direction: "outbound", messageKey: msg.id, text: msg.text ?? "", at: msg.timestamp ?? new Date().toISOString() });
     }
   }
 

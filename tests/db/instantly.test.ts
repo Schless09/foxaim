@@ -57,7 +57,14 @@ describe.skipIf(!dbEnabled)("Instantly email threads schema", () => {
     expect(await seen(outsider, "dover_candidate_syncs")).toBe(0);
     expect(await seen(member, "instantly_routes")).toBe(1);
     await expect(seen(member, "instantly_events")).rejects.toThrow(/permission/);
-    await expect(pool.query("update workspace_settings set dover_key_env = 'NOPE' where workspace_id = $1", [ws])).rejects.toThrow();
-    await pool.query("update workspace_settings set dover_key_env = 'PROCENSE_DOVER_API_KEY', ashby_key_env = 'HEALTHLEAP_ASHBY_API_KEY' where workspace_id = $1", [ws]);
+    await expect(pool.query("update workspace_settings set ashby_key_env = 'NOPE' where workspace_id = $1", [ws])).rejects.toThrow();
+    await pool.query("update workspace_settings set ashby_key_env = 'HEALTHLEAP_ASHBY_API_KEY' where workspace_id = $1", [ws]);
+    // Dover tokens are service-role only; note logs are readable by members.
+    await pool.query("insert into dover_reply_logs (workspace_id, conversation_id, event_key) values ($1,$2,'inbound:m1')", [ws, conv]);
+    await expect(pool.query("insert into dover_reply_logs (workspace_id, conversation_id, event_key) values ($1,$2,'inbound:m1')", [ws, conv])).rejects.toThrow(/duplicate/);
+    expect(await seen(member, "dover_reply_logs")).toBe(1);
+    expect(await seen(outsider, "dover_reply_logs")).toBe(0);
+    await expect(seen(member, "dover_connections")).rejects.toThrow(/permission/);
+    await expect(seen(member, "dover_oauth_states")).rejects.toThrow(/permission/);
   });
 });

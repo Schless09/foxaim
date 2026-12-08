@@ -1,16 +1,15 @@
 import "server-only";
 /**
  * What happens after a new reply lands in any conversation (LinkedIn or
- * email), once it's stored and classified: the Slack alert, the Ashby log and,
- * for an interested reply, the Dover add.
+ * email), once it's stored and classified: the Slack alert and the ATS log
+ * (Ashby notes; Dover notes, adding the person when they reply interested).
  * Never throws: an outage here must not lose the reply.
  */
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { QUIET_INTENTS, postReplyAlert } from "./slack-alert";
-import { logReplyToAshby } from "./ashby-log";
+import { logReplyToAts } from "./ats-log";
 import { saveDraft } from "./templates";
-import { addConversationToDover } from "./dover-sync";
 import type { ReplyIntent } from "@/lib/campaigns/intents";
 
 export async function afterInboundReply(r: { conversationId: string; intent?: string | null; messageId: string; text: string; at: string }): Promise<void> {
@@ -32,10 +31,5 @@ export async function afterInboundReply(r: { conversationId: string; intent?: st
     const { data } = await admin.from("conversations").select("last_reply_intent").eq("id", r.conversationId).maybeSingle();
     intent = (data?.last_reply_intent as string | null) ?? null;
   }
-  if (intent === "interested") {
-    await addConversationToDover(r.conversationId, "interested").catch((e) => logger.warn("inbox.after_reply_dover_failed", { conversationId: r.conversationId, error: (e as Error).message }));
-  }
-  await logReplyToAshby({ conversationId: r.conversationId, direction: "inbound", messageKey: r.messageId, text: r.text, at: r.at }).catch((e) =>
-    logger.warn("inbox.after_reply_ashby_failed", { conversationId: r.conversationId, error: (e as Error).message }),
-  );
+  await logReplyToAts({ conversationId: r.conversationId, direction: "inbound", messageKey: r.messageId, text: r.text, at: r.at, intent });
 }

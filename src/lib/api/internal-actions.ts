@@ -135,6 +135,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   dismissHandoffs: { reason: "Part of the human review of hand-offs." },
   draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
   dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },
+  disconnectDoverAction: { reason: "Integration credentials: connecting and disconnecting stays a human action in Settings." },
   updateInboxSettings: { reason: "Slack channel, email CC and ATS keys: admin settings." },
   loadInstantlyMailboxes: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },
   routeInstantlyMailboxes: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },

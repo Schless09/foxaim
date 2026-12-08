@@ -16,7 +16,7 @@ import { clearDraft, composeSoftReject, composeTemplate, conversationContext, qu
 import { aiBlockedReason, draftWithAi } from "@/lib/inbox/ai-draft";
 import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
 import { refreshConversation } from "@/lib/instantly/inbox";
-import { addConversationToDover, doverStatus } from "@/lib/inbox/dover-sync";
+import { addConversationToDover, doverStatus } from "@/lib/inbox/dover-log";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -163,12 +163,12 @@ export const getDoverStatus = action(z.object({ conversationId: z.string().uuid(
   return doverStatus(conv.id as string);
 });
 
-/** Adds the person to the Dover job in their campaign's job link (or retries a failed add). */
+/** Finds or adds the person in Dover (the job in their campaign's job link), with the conversation as a note. */
 export const addToDover = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
   const { conv, user, workspace } = await loadConversation(conversationId, "member");
   await enforceRateLimit(`dover:${user.id}`, 10, 60);
-  const r = await addConversationToDover(conv.id as string, "manual");
-  if (!r.enabled) throw new UserFacingError("Dover isn't set up for this workspace");
+  const r = await addConversationToDover(conv.id as string);
+  if (!r.connected) throw new UserFacingError("Dover isn't connected for this workspace (Settings → Replies)");
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "conversation.dover_add", entityType: "conversation", entityId: conv.id as string, metadata: { status: r.status } });
   return r;
 });

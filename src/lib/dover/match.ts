@@ -48,3 +48,42 @@ export function doverComments(a: { campaign: string | null; channel: "linkedin" 
   }
   return (head + lines.reverse().join("\n")).slice(0, 5000);
 }
+
+export type DoverCandidateRow = { id: string; url?: string | null; email?: string | null; name?: string | null; job?: { id?: string | null } | null; status?: string | null };
+
+const rows = (v: unknown): DoverCandidateRow[] => (Array.isArray(v) ? v : []).filter((r): r is DoverCandidateRow => !!r && typeof r === "object" && typeof (r as DoverCandidateRow).id === "string");
+
+/** From find_candidate results: the one on this job, else the most recent other one with the same email. */
+export function pickCandidate(result: unknown, a: { email: string | null; jobId: string | null }): DoverCandidateRow | null {
+  const list = rows((result as { candidates?: unknown } | null)?.candidates);
+  const same = a.email ? list.filter((r) => (r.email ?? "").toLowerCase() === a.email) : list;
+  if (!same.length) return null;
+  return (a.jobId && same.find((r) => r.job?.id === a.jobId)) || same[0];
+}
+
+/** The stage new candidates start in: "Responded" when the job has one, else the job's default. */
+export function responseStageId(prepare: unknown, jobId: string): string | null {
+  const jobs = (prepare as { jobs?: unknown } | null)?.jobs;
+  const job = (Array.isArray(jobs) ? jobs : []).find((j) => (j as { id?: string })?.id === jobId) as { stages?: { id: string; name: string }[]; default_pipeline_stage_id?: string | null } | undefined;
+  if (!job) return null;
+  return job.stages?.find((s) => /^responded$/i.test(s.name.trim()))?.id ?? job.default_pipeline_stage_id ?? job.stages?.[0]?.id ?? null;
+}
+
+/** The candidate id in add_candidate's answer, wherever Dover puts it. */
+export function addedCandidateId(result: unknown): string | null {
+  const r = (result ?? {}) as Record<string, unknown>;
+  for (const v of [r.candidate_id, r.id, (r.candidate as Record<string, unknown> | undefined)?.id, (r.data as Record<string, unknown> | undefined)?.candidate_id]) {
+    if (typeof v === "string" && v) return v;
+  }
+  return null;
+}
+
+/** One message as a Dover note (plain text; Dover keeps **bold**). */
+export function doverNote(a: { direction: "inbound" | "outbound"; channel: "linkedin" | "instantly"; campaign: string | null; via: string | null; at: string; text: string }): string {
+  return [
+    `**${a.direction === "inbound" ? "Reply received" : "Reply sent"} · ${a.channel === "instantly" ? "email" : "LinkedIn"}**`,
+    [a.campaign ? `Campaign: ${a.campaign}` : null, a.via ? `Via: ${a.via}` : null, a.at.slice(0, 16).replace("T", " ") + " UTC"].filter(Boolean).join(" · "),
+    "",
+    a.text.trim(),
+  ].join("\n");
+}

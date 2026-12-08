@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { loadInstantlyMailboxes, removeInstantlyRoute, routeInstantlyMailboxes, updateInboxSettings, type InstantlyMailboxes } from "./inbox-actions";
+import { disconnectDoverAction, loadInstantlyMailboxes, removeInstantlyRoute, routeInstantlyMailboxes, updateInboxSettings, type InstantlyMailboxes } from "./inbox-actions";
 
-type InboxSettings = { slack_channel: string | null; reply_cc: string | null; ashby_key_env: string | null; dover_key_env: string | null };
+type InboxSettings = { slack_channel: string | null; reply_cc: string | null; ashby_key_env: string | null };
+export type DoverConnectionView = { connectedBy: string | null; connectedAt: string; lastSuccessAt: string | null; lastError: string | null } | null;
 
 function KeySelect({ value, options, onChange, disabled, none }: { value: string | null; options: string[]; onChange: (v: string | null) => void; disabled: boolean; none: string }) {
   return (
@@ -24,7 +25,7 @@ function KeySelect({ value, options, onChange, disabled, none }: { value: string
 }
 
 /** Reply alerts (Slack channel), email CC, and the ATS each reply is logged to. */
-export function InboxSettingsForm({ initial, canEdit, ashbyKeys, doverKeys }: { initial: InboxSettings; canEdit: boolean; ashbyKeys: string[]; doverKeys: string[] }) {
+export function InboxSettingsForm({ initial, canEdit, ashbyKeys, dover }: { initial: InboxSettings; canEdit: boolean; ashbyKeys: string[]; dover: DoverConnectionView }) {
   const [v, setV] = useState(initial);
   const [pending, start] = useTransition();
   const router = useRouter();
@@ -53,14 +54,39 @@ export function InboxSettingsForm({ initial, canEdit, ashbyKeys, doverKeys }: { 
         <p className="text-xs text-muted-foreground">Every reply and answer becomes a note on the Ashby candidate (created if missing).</p>
       </div>
       <div className="space-y-1.5">
-        <Label>Add interested candidates to Dover</Label>
-        <KeySelect value={v.dover_key_env} options={doverKeys} onChange={(x) => setV({ ...v, dover_key_env: x })} disabled={!canEdit} none="Off" />
-        <p className="text-xs text-muted-foreground">Added once to the Dover job in the campaign&apos;s job link, with the conversation.</p>
+        <Label>Log to Dover</Label>
+        <DoverConnect dover={dover} canEdit={canEdit} />
+        <p className="text-xs text-muted-foreground">Interested replies are found or added on the job in the campaign&apos;s job link (stage Responded), then every reply and answer is a candidate note.</p>
       </div>
       {canEdit && (
         <div className="sm:col-span-2">
           <Button onClick={save} disabled={pending}>{pending && <Loader2 className="animate-spin" />} Save</Button>
         </div>
+      )}
+    </div>
+  );
+}
+
+function DoverConnect({ dover, canEdit }: { dover: DoverConnectionView; canEdit: boolean }) {
+  const [pending, start] = useTransition();
+  const router = useRouter();
+  if (!dover) {
+    return canEdit ? (
+      <Button variant="outline" asChild><a href="/api/integrations/dover/start">Connect Dover</a></Button>
+    ) : (
+      <p className="text-sm text-muted-foreground">Not connected</p>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className={dover.lastError ? "text-destructive" : "text-emerald-600"} title={dover.lastError ?? undefined}>
+        {dover.lastError ? "Connected, last call failed" : "Connected"}{dover.connectedBy ? ` by ${dover.connectedBy}` : ""}
+      </span>
+      {canEdit && (
+        <>
+          <Button variant="ghost" size="sm" asChild><a href="/api/integrations/dover/start">Reconnect</a></Button>
+          <Button variant="ghost" size="sm" disabled={pending} onClick={() => start(async () => { const r = await disconnectDoverAction({}); if (!r.ok) return void toast.error(r.error); router.refresh(); })}>Disconnect</Button>
+        </>
       )}
     </div>
   );
