@@ -36,7 +36,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
   const canManage = hasRole(workspace.role, "manager");
 
   return (
-    <PageBody>
+    <PageBody className="max-w-none">
       <PageHeader
         title="Campaigns"
         description="Sequences that run on the LinkedIn accounts you choose."
@@ -52,7 +52,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
         <EmptyState icon={Send} title={showArchived ? "No archived campaigns" : onlyActive ? "No active campaigns" : "No campaigns yet"} description="Create a campaign, pick sender accounts, import prospects and build your sequence." action={canManage && !showArchived && <Button asChild><Link href="/campaigns/new"><Plus /> New campaign</Link></Button>} />
       ) : (
         <div className="overflow-hidden rounded-xl border bg-card">
-          <div className="hidden grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))_120px] gap-4 border-b px-5 py-2.5 text-xs font-medium text-muted-foreground md:grid">
+          <div className="hidden grid-cols-[minmax(0,3fr)_repeat(4,minmax(0,1fr))_160px] gap-4 border-b px-5 py-2.5 text-xs font-medium text-muted-foreground md:grid">
             <span>Campaign</span><span className="text-right">Prospects</span><span className="text-right">Invited</span><span className="text-right">Connected</span><span className="text-right">Replied</span><span>Senders</span>
           </div>
           {(campaigns as Campaign[]).map((c) => {
@@ -60,9 +60,9 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
             const accs = (senders ?? []).filter((x) => x.campaign_id === c.id).map((x) => x.linkedin_accounts as unknown as { display_name: string | null; avatar_url: string | null });
             const pct = (n: number) => (s.total ? `${Math.round((n / s.total) * 100)}%` : "—");
             return (
-              <Link key={c.id} href={c.status === "draft" ? `/campaigns/${c.id}/edit` : `/campaigns/${c.id}`} className="grid grid-cols-2 items-center gap-4 border-b px-5 py-3.5 last:border-0 hover:bg-muted/30 md:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))_120px]">
+              <Link key={c.id} href={c.status === "draft" ? `/campaigns/${c.id}/edit` : `/campaigns/${c.id}`} className="grid grid-cols-2 items-center gap-4 border-b px-5 py-3.5 last:border-0 hover:bg-muted/30 md:grid-cols-[minmax(0,3fr)_repeat(4,minmax(0,1fr))_160px]">
                 <div className="col-span-2 min-w-0 md:col-span-1">
-                  <div className="flex items-center gap-2"><span className="truncate font-medium">{c.name}</span><CampaignStatusBadge status={c.status} /><AudienceBadge audience={c.audience} /></div>
+                  <div className="flex items-center gap-2"><span className="truncate font-medium" title={c.name}>{c.name}</span><CampaignStatusBadge status={c.status} /><AudienceBadge audience={c.audience} /></div>
                   <p className="text-xs text-muted-foreground">Created {formatDistanceToNowStrict(new Date(c.created_at), { addSuffix: true })}</p>
                 </div>
                 <Metric label="Prospects" value={s.total.toLocaleString()} />
