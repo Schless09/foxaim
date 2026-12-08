@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { ShieldCheck, Lock, EyeOff, Puzzle, ExternalLink } from "lucide-react";
+import { ShieldCheck, Lock, Puzzle, ExternalLink } from "lucide-react";
 import { lookupConnectLink, STATE_MESSAGES } from "@/lib/accounts/connect-links";
 import { ConnectShell, WorkspaceBrand } from "../branding";
 import { StartConnectButton } from "./start-button";
@@ -44,7 +44,6 @@ export default async function ConnectLinkPage({ params }: PageProps<"/connect/[t
           </div>
           <ul className="space-y-3 text-sm">
             <li className="flex gap-3"><Lock className="mt-0.5 size-4 shrink-0 text-primary" /><span>You sign in on a secure LinkedIn login page run by Unipile, our LinkedIn partner. Your password is never shared with {who} or Recruitcha GTM.</span></li>
-            <li className="flex gap-3"><EyeOff className="mt-0.5 size-4 shrink-0 text-primary" /><span>This doesn&apos;t give you access to {who}&apos;s workspace, and no account is created for you.</span></li>
             <li className="flex gap-3"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" /><span>Daily limits and pacing protect your account. Ask {who} to disconnect it at any time.</span></li>
           </ul>
           <ol className="space-y-4">
