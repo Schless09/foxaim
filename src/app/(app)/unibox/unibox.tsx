@@ -6,7 +6,7 @@ import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
 import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
 import { draftReplyNow } from "@/app/(app)/drafts/actions";
-import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Mail, Send, Sparkles, UserPlus, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Mail, Search, Send, Sparkles, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ type Props = {
   campaigns: { id: string; name: string }[];
   newConnections: number;
   draftConversationIds: string[];
-  filters: { f: string; account: string; campaign: string; audience: string; ws: string };
+  filters: { f: string; account: string; campaign: string; audience: string; ws: string; q: string };
   selectedId: string | null;
   multiWorkspace: boolean;
 };
@@ -74,6 +74,27 @@ export function Unibox(p: Props) {
     router.replace(`/unibox?${sp.toString()}`, { scroll: false });
   };
 
+  // Name search: typed locally, applied to the URL (and so the server query) after a pause.
+  const [search, setSearch] = useState(p.filters.q);
+  const lastApplied = useRef(p.filters.q);
+  useEffect(() => {
+    // Back/forward or a cleared filter changed the URL: show what it holds.
+    if (p.filters.q !== lastApplied.current) {
+      lastApplied.current = p.filters.q;
+      setSearch(p.filters.q);
+    }
+  }, [p.filters.q]);
+  useEffect(() => {
+    const next = search.trim();
+    if (next === lastApplied.current) return;
+    const t = setTimeout(() => {
+      lastApplied.current = next;
+      nav({ q: next || null, c: null });
+    }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- nav reads the latest params; re-running on it would re-navigate
+  }, [search]);
+
   // Realtime: refresh the list when conversations change in visible workspaces.
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -107,6 +128,23 @@ export function Unibox(p: Props) {
             {p.multiWorkspace && (
               <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => nav({ ws: p.filters.ws === "all" ? null : "all", c: null })}>
                 {p.filters.ws === "all" ? "All workspaces ✓" : "This workspace"}
+              </button>
+            )}
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape") setSearch(""); }}
+              placeholder="Search by name or email"
+              aria-label="Search conversations by name or email"
+              className="h-8 pr-7 pl-8 text-xs"
+            />
+            {search && (
+              <button onClick={() => setSearch("")} className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="Clear search">
+                <X className="size-3.5" />
               </button>
             )}
           </div>
@@ -160,8 +198,8 @@ export function Unibox(p: Props) {
           {p.conversations.length === 0 ? (
             <div className="flex flex-col items-center px-6 py-16 text-center">
               <Inbox className="mb-2 size-6 text-muted-foreground" />
-              <p className="text-sm font-medium">Nothing here</p>
-              <p className="text-xs text-muted-foreground">{p.accounts.length === 0 ? "Connect a LinkedIn account to sync conversations." : "New messages and accepted connections appear here in real time."}</p>
+              <p className="text-sm font-medium">{p.filters.q ? `No one matches “${p.filters.q}”` : "Nothing here"}</p>
+              <p className="text-xs text-muted-foreground">{p.filters.q ? (p.filters.f === "all" ? "Archived chats aren't searched. Try the Archived filter." : "Try another name, or clear the other filters.") : p.accounts.length === 0 ? "Connect a LinkedIn account to sync conversations." : "New messages and accepted connections appear here in real time."}</p>
             </div>
           ) : (
             p.conversations.map((c) => {
