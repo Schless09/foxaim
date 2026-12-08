@@ -77,7 +77,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
             </Button>
           )}
         </TableCell>
-        <TableCell className="max-w-80">
+        <TableCell className="max-w-72">
           <div className="flex items-center gap-3">
             {linkedinUrl ? (
               <a href={linkedinUrl} target="_blank" rel="noreferrer" tabIndex={-1} aria-hidden className="shrink-0"><PersonAvatar name={a.display_name} src={a.avatar_url} className="size-8" /></a>
@@ -119,7 +119,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
         <TableCell><UsageCell used={u?.messages ?? 0} limit={s?.daily_message_limit ?? 0} /></TableCell>
         <TableCell><UsageCell used={u?.total_actions ?? 0} limit={s?.daily_action_limit ?? 0} /></TableCell>
         <TableCell className={cn("text-sm", !healthy && "text-warning")}>{health}</TableCell>
-        <TableCell className="text-sm text-muted-foreground">{ago(a.last_success_at)}</TableCell>
+        <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{ago(a.last_success_at)}</TableCell>
         <TableCell className="text-sm tabular-nums">
           {view.activeCampaigns.length > 0 ? (
             <Tooltip>
@@ -131,8 +131,8 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
         <TableCell>
           {s ? (
             <div className="text-sm">
-              <span className="tabular-nums">{s.window_start.slice(0, 5)}–{s.window_end.slice(0, 5)}</span>
-              <p className="text-xs text-muted-foreground">{dayRange(s.working_days)} · {s.timezone}</p>
+              <span className="whitespace-nowrap tabular-nums">{s.window_start.slice(0, 5)}–{s.window_end.slice(0, 5)}</span>
+              <p className="whitespace-nowrap text-xs text-muted-foreground" title={s.timezone}>{dayRange(s.working_days)} · {shortZone(s.timezone)}</p>
             </div>
           ) : <span className="text-muted-foreground">—</span>}
         </TableCell>
@@ -235,11 +235,11 @@ export function AccountsTable({ views, canManage, canAdmin, primaryId }: { views
     <div className="overflow-x-auto rounded-xl border bg-card">
       <Table>
         <TableHeader>
-          <TableRow className="text-xs hover:bg-transparent [&>th]:font-normal [&>th]:text-muted-foreground">
+          <TableRow className="text-xs hover:bg-transparent [&>th]:font-normal [&>th]:whitespace-nowrap [&>th]:text-muted-foreground">
             <TableHead />
             <TableHead>Account</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead>Invitations today</TableHead>
+            <TableHead>Invites today</TableHead>
             <TableHead>Messages today</TableHead>
             <TableHead>All actions</TableHead>
             <TableHead>Health</TableHead>
@@ -261,12 +261,17 @@ function UsageCell({ used, limit, note }: { used: number; limit: number; note?: 
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 100;
   const tone = pct >= 100 ? "bg-destructive" : pct >= 80 ? "bg-warning" : "bg-brand";
   return (
-    <div className="w-24 space-y-1">
+    <div className="w-20 space-y-1">
       <p className="text-sm tabular-nums"><span className="font-medium">{used}</span><span className="text-muted-foreground"> / {limit}</span></p>
       <div className="h-1 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} /></div>
       {note && <p className="text-xs text-muted-foreground">{note}</p>}
     </div>
   );
+}
+
+// "Los Angeles" for "America/Los_Angeles" (the full zone is in the tooltip).
+function shortZone(tz: string) {
+  return (tz.split("/").pop() ?? tz).replace(/_/g, " ");
 }
 
 // "Mon–Fri" for a contiguous run, otherwise the short names.
