@@ -79,7 +79,7 @@ export async function listCampaigns(ctx: Ctx, query: z.infer<typeof listCampaign
 // GET /campaigns/:id
 // ---------------------------------------------------------------------------
 
-type StepRow = Pick<CampaignStep, "id" | "position" | "action" | "delay_minutes" | "body" | "subject"> & { track?: string | null };
+type StepRow = Pick<CampaignStep, "id" | "position" | "action" | "delay_minutes" | "body" | "subject"> & { track?: string | null; sender_mode?: "only" | "except" | null; sender_ids?: string[] | null };
 type CampaignRow = Pick<
   Campaign,
   | "id" | "name" | "description" | "status" | "audience" | "timezone" | "working_days" | "window_start" | "window_end"
@@ -101,7 +101,7 @@ async function loadCampaign(ctx: Ctx, id: string) {
 
   const steps = await ctx.db
     .from("campaign_steps")
-    .select("id, position, action, delay_minutes, body, subject, track")
+    .select("id, position, action, delay_minutes, body, subject, track, sender_mode, sender_ids")
     .eq("workspace_id", ctx.workspaceId)
     .eq("campaign_id", id)
     .order("position", { ascending: true });
@@ -176,6 +176,8 @@ export async function getCampaign(ctx: Ctx, id: string) {
       delay_minutes: s.delay_minutes,
       subject: s.subject,
       body: s.body,
+      // Null: the step runs for every sender. Otherwise only for (or for all but) these LinkedIn accounts.
+      senders: s.sender_mode && s.sender_ids?.length ? { mode: s.sender_mode, account_ids: s.sender_ids } : null,
     })),
   };
 }

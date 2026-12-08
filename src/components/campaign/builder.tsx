@@ -15,7 +15,7 @@ import { DayPicker } from "@/components/day-picker";
 import { AccountStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { ImportWizard } from "@/components/import-wizard";
-import { SequenceBuilder } from "./sequence-builder";
+import { SequenceBuilder, StepSendersContext } from "./sequence-builder";
 import { AudiencePicker } from "./audience-picker";
 import { AUDIENCE_LABEL, AUDIENCE_REQUIRED } from "@/lib/campaigns/audience";
 import { TriggersPanel } from "./triggers-panel";
@@ -84,7 +84,7 @@ export function CampaignBuilder(p: Props) {
   const [owners, setOwners] = useState<string[]>(p.ownerIds);
   const [ownerNote, setOwnerNote] = useState(p.campaign.owner_note ?? "");
   const [emailAccountId, setEmailAccountId] = useState<string | null>(p.campaign.email_account_id ?? null);
-  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s), ai_mode: s.ai_mode ?? null })));
+  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s), ai_mode: s.ai_mode ?? null, sender_mode: s.sender_mode ?? null, sender_ids: s.sender_ids ?? [] })));
   const [triggers, setTriggers] = useState<CampaignTriggers>(triggersOf(p.campaign));
   const stepsFor = (t: StepTrack) => stepsForTrack(steps, t);
   const setStepsFor = (t: StepTrack, list: StepInput[]) => setSteps(STEP_TRACKS.flatMap((x) => (x === t ? list.map((s) => ({ ...s, track: t })) : stepsForTrack(steps, x))));
@@ -93,7 +93,8 @@ export function CampaignBuilder(p: Props) {
 
   const selectedAccounts = p.accounts.filter((a) => senders.includes(a.id));
   const anyInmail = selectedAccounts.some((a) => a.can_send_inmail);
-  const issues = validateCampaign(steps, triggers, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId), aiDrafting: p.draftMode !== "off" });
+  const stepSenders = selectedAccounts.map((a) => ({ id: a.id, name: a.display_name ?? "Account" }));
+  const issues = validateCampaign(steps, triggers, { anySenderCanInmail: anyInmail, hasEmailAccount: Boolean(emailAccountId), aiDrafting: p.draftMode !== "off", senderNames: Object.fromEntries(stepSenders.map((x) => [x.id, x.name])) });
   const hasEmailStep = steps.some((s) => s.action === "email" && (trackOf(s) === "main" || isTrackActive(triggers, trackOf(s))));
   const mailbox = p.emailAccounts.find((m) => m.id === emailAccountId) ?? null;
   const live = p.campaign.status !== "draft";
@@ -470,6 +471,7 @@ export function CampaignBuilder(p: Props) {
               emailSender={mailbox?.email_address ?? null}
               acceptBranch={triggers.on_accept === "branch"}
             />
+            <StepSendersContext.Provider value={stepSenders}>
             <TriggersPanel
               triggers={triggers}
               onTriggersChange={setTriggers}
@@ -487,6 +489,7 @@ export function CampaignBuilder(p: Props) {
               emailSender={mailbox?.email_address ?? null}
               aiMode={p.aiMode}
             />
+            </StepSendersContext.Provider>
           </div>
         )}
 

@@ -4,11 +4,12 @@ import { handoffIssues } from "@/lib/handoffs/shared";
 import { instantlyStepIssues } from "@/lib/instantly/step";
 import type { StepAction } from "@/lib/db/types";
 import { isTrackActive } from "./intents";
+import { sendersWithoutSteps, type SenderMode } from "./step-senders";
 import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
 
 /** AI-written steps are always reviewed by a person before sending. */
 export type AiMode = "review";
-export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null };
+export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null; sender_mode?: SenderMode | null; sender_ids?: string[] };
 /** Step types the AI can write. */
 export const AI_WRITABLE: readonly StepAction[] = ["message", "inmail", "email"];
 export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string; track?: StepTrack };
@@ -25,7 +26,11 @@ export const STEP_LABEL: Record<StepAction, string> = {
 
 export const EMAIL_SUBJECT_MAX = 200;
 
-type ValidateOpts = { anySenderCanInmail?: boolean; hasEmailAccount?: boolean; track?: StepTrack; acceptBranch?: boolean; aiDrafting?: boolean };
+type ValidateOpts = {
+  anySenderCanInmail?: boolean; hasEmailAccount?: boolean; track?: StepTrack; acceptBranch?: boolean; aiDrafting?: boolean;
+  /** The campaign's senders by account id (display names). When given, trigger steps limited to some senders are checked against them. */
+  senderNames?: Record<string, string>;
+};
 
 /** Validates ONE track's steps. `track` adapts connection-related checks to what's known about the prospect there. */
 export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): SequenceIssue[] {
@@ -38,6 +43,15 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
 
   steps.forEach((s, i) => {
     const n = i + 1;
+    if (s.sender_mode) {
+      const ids = s.sender_ids ?? [];
+      if (track === "main") issues.push({ step: n, level: "error", message: "Only steps that run after a trigger (accept, timeout, reply) can be limited to some senders." });
+      else if (!ids.length) issues.push({ step: n, level: "error", message: "Choose at least one sender for this step, or run it for all senders." });
+      else if (opts.senderNames) {
+        const gone = ids.filter((id) => !(id in opts.senderNames!));
+        if (gone.length === ids.length && s.sender_mode === "only") issues.push({ step: n, level: "warning", message: "None of the senders this step is limited to send in this campaign any more, so it never runs." });
+      }
+    }
     if (s.ai_mode) {
       // The body holds instructions for the AI, not message text: no spintax/variable/subject checks.
       if (!AI_WRITABLE.includes(s.action)) issues.push({ step: n, level: "error", message: "Only messages, InMails and emails can be written by AI." });
@@ -120,6 +134,13 @@ export function validateCampaign(steps: StepInput[], triggers: CampaignTriggers,
       continue;
     }
     issues.push(...validateSequence(list, { ...opts, track }).map((i) => ({ ...i, track })));
+    if (opts.senderNames) {
+      const idle = sendersWithoutSteps(list, Object.keys(opts.senderNames));
+      if (idle.length) {
+        const names = idle.map((id) => opts.senderNames![id]).join(", ");
+        issues.push({ step: null, track, level: "warning", message: `${TRACK_LABEL[track]}: none of these steps run for ${names}, so for their leads this trigger does nothing.` });
+      }
+    }
   }
   return issues;
 }

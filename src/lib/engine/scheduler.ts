@@ -13,6 +13,7 @@ import { roundRobinAssign } from "@/lib/campaigns/assignment";
 import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { rebalanceLeads } from "@/lib/campaigns/rebalance";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
+import { nextStepIndex } from "@/lib/campaigns/step-senders";
 import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
 import { normalizeEmail } from "@/lib/email/address";
@@ -189,14 +190,31 @@ async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Pro
   return created;
 }
 
-async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: CampaignProspect, budget: TickBudget): Promise<boolean> {
+/**
+ * The step a due lead is on. Steps limited to other senders are skipped: the
+ * lead moves to the next step that runs for its sender (saved, so the job and
+ * the steps after it see the same position). Null when none is left.
+ */
+async function currentStep(steps: CampaignStep[], cp: CampaignProspect): Promise<{ step: CampaignStep; cp: CampaignProspect } | null> {
+  const list = stepsForTrack(steps, trackOf(cp));
+  const i = nextStepIndex(list, cp.current_step, cp.assigned_account_id);
+  if (i === -1) return null;
+  if (i !== cp.current_step) {
+    await createAdminClient().from("campaign_prospects").update({ current_step: i }).eq("id", cp.id).eq("current_step", cp.current_step);
+    return { step: list[i], cp: { ...cp, current_step: i } };
+  }
+  return { step: list[i], cp };
+}
+
+async function scheduleProspect(c: Campaign, steps: CampaignStep[], due: CampaignProspect, budget: TickBudget): Promise<boolean> {
   const admin = createAdminClient();
-  const track = trackOf(cp);
-  const step = stepsForTrack(steps, track)[cp.current_step];
-  if (!step) {
-    await admin.from("campaign_prospects").update({ status: "completed", completed_at: new Date().toISOString(), next_action_at: null }).eq("id", cp.id);
+  const track = trackOf(due);
+  const at = await currentStep(steps, due);
+  if (!at) {
+    await admin.from("campaign_prospects").update({ status: "completed", completed_at: new Date().toISOString(), next_action_at: null }).eq("id", due.id);
     return false;
   }
+  const { step, cp } = at;
   if (step.action === "handoff") {
     await queueHandoff(c, steps, step, cp);
     return false;
@@ -298,7 +316,7 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
 async function runDueOfflineSteps(c: Campaign, steps: CampaignStep[], now: Date, budget: TickBudget) {
   const tracks = [...new Set(steps.filter((s) => OFFLINE_ACTIONS.includes(s.action)).map((s) => trackOf(s)))];
   if (tracks.length === 0) return;
-  const { data: due } = await createAdminClient()
+  const { data: dueRows } = await createAdminClient()
     .from("campaign_prospects")
     .select("*")
     .eq("campaign_id", c.id)
@@ -307,9 +325,11 @@ async function runDueOfflineSteps(c: Campaign, steps: CampaignStep[], now: Date,
     .lte("next_action_at", now.toISOString())
     .order("next_action_at")
     .limit(100);
-  for (const cp of (due ?? []) as CampaignProspect[]) {
-    const step = stepsForTrack(steps, trackOf(cp))[cp.current_step];
-    if (!step || !OFFLINE_ACTIONS.includes(step.action)) continue;
+  for (const due of (dueRows ?? []) as CampaignProspect[]) {
+    const at = await currentStep(steps, due);
+    // No step left: the per-sender pass completes the lead in working hours.
+    if (!at || !OFFLINE_ACTIONS.includes(at.step.action)) continue;
+    const { step, cp } = at;
     try {
       if (step.action === "handoff") await queueHandoff(c, steps, step, cp);
       else {

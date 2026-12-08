@@ -11,13 +11,14 @@ import { recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import type { Campaign, CampaignStep } from "@/lib/db/types";
 import { decideAccept, decideTimeout, stepsForTrack, triggersOf, withdrawDays, type ReplyChannel, type StepTrack } from "./triggers";
+import { countStepsFor, nextStepIndex } from "./step-senders";
 import { branchStart, INTENT_LABEL, resolveReplyAction, snoozeUntil, type ReplyRoutes } from "./intents";
 import type { ReplyClassification } from "@/lib/ai/reply-classifier";
 import { supersede } from "./drafts";
 import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
 
-type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string };
-const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at";
+type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string; assigned_account_id: string | null };
+const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at, assigned_account_id";
 
 async function loadCampaign(id: string) {
   const { data } = await createAdminClient().from("campaigns").select("*").eq("id", id).single();
@@ -41,15 +42,21 @@ async function cancelScheduled(cpId: string, reason: string) {
     .neq("action", "withdraw_invite");
 }
 
-/** Moves an enrollment onto a trigger's steps, starting `at` + the first step's delay. */
-async function enterTrack(cp: Pick<CpRow, "id">, track: StepTrack, steps: CampaignStep[], at: string, extra: Record<string, unknown> = {}, startAt?: string) {
+/** The first of a track's steps that runs for the lead's sender. */
+function firstFor(steps: CampaignStep[], cp: Pick<CpRow, "assigned_account_id">) {
+  const i = nextStepIndex(steps, 0, cp.assigned_account_id);
+  return { index: Math.max(i, 0), step: i === -1 ? null : steps[i] };
+}
+
+/** Moves an enrollment onto a trigger's steps, starting `at` + the delay of the first step that runs for its sender. */
+async function enterTrack(cp: Pick<CpRow, "id" | "assigned_account_id">, track: StepTrack, steps: CampaignStep[], at: string, extra: Record<string, unknown> = {}, startAt?: string) {
   await cancelScheduled(cp.id, `trigger_${track}`);
-  const first = steps[0];
+  const { index, step: first } = firstFor(steps, cp);
   await createAdminClient()
     .from("campaign_prospects")
     .update({
       track,
-      current_step: 0,
+      current_step: index,
       status: "in_progress",
       track_started_at: at,
       completed_at: null,
@@ -84,7 +91,8 @@ export async function applyReply(cpId: string, channel: ReplyChannel, at: string
     routes: t.reply_routes as ReplyRoutes,
     track: cp.track,
     status: cp.status,
-    stepCount: (track) => stepsForTrack(allSteps, track).length,
+    // Only the steps that run for this lead's sender count: with none, the trigger doesn't branch.
+    stepCount: (track) => countStepsFor(stepsForTrack(allSteps, track), cp.assigned_account_id),
   });
   const replied = { replied_at: cp.replied_at ?? at, replied_via: channel, ...(intent ? { reply_intent: intent } : {}) };
   // A real LinkedIn reply (not an auto-reply) takes them out of any Instantly campaign we put them in.
@@ -93,7 +101,7 @@ export async function applyReply(cpId: string, channel: ReplyChannel, at: string
   switch (action.kind) {
     case "branch": {
       const steps = stepsForTrack(allSteps, action.track);
-      await enterTrack(cp, action.track, steps, at, replied, branchStart({ at, firstDelayMinutes: steps[0]?.delay_minutes ?? 0, track: action.track, followUpOn: classification?.follow_up_on }));
+      await enterTrack(cp, action.track, steps, at, replied, branchStart({ at, firstDelayMinutes: firstFor(steps, cp).step?.delay_minutes ?? 0, track: action.track, followUpOn: classification?.follow_up_on }));
       await recordActivity({ workspaceId: c.workspace_id, kind: "trigger_reply", title: `Reply ${channel === "linkedin" ? "on LinkedIn" : "by email"}${intent ? ` (${INTENT_LABEL[intent]})` : ""}: follow-up steps started in ${c.name}`, campaignId: c.id, prospectId: cp.prospect_id });
       return "branched";
     }
@@ -133,7 +141,7 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   // They're on LinkedIn now: stop any Instantly emails an "Add to Instantly" step started.
   await requestInstantlyRemoval(c.workspace_id, cp.prospect_id, "accepted_on_linkedin");
   const accepted = t.on_accept === "branch" ? await trackSteps(c.id, "accepted") : [];
-  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: accepted.length, replied: Boolean(cp.replied_at) });
+  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: countStepsFor(accepted, cp.assigned_account_id), replied: Boolean(cp.replied_at) });
 
   if (decision === "branch") {
     await enterTrack(cp, "accepted", accepted, at);
@@ -141,7 +149,8 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   }
   if (decision === "resume") {
     const steps = await trackSteps(c.id, cp.track);
-    const delay = steps[cp.current_step]?.delay_minutes ?? 0;
+    const i = nextStepIndex(steps, cp.current_step, cp.assigned_account_id);
+    const delay = (i === -1 ? null : steps[i])?.delay_minutes ?? 0;
     await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: new Date(Date.parse(at) + delay * 60_000).toISOString() }).eq("id", cp.id).eq("status", "waiting_connection");
     return "resumed";
   }
@@ -172,7 +181,7 @@ export async function applyInviteTimeouts(c: Campaign, now: Date) {
   const at = now.toISOString();
   let n = 0;
   for (const cp of data as CpRow[]) {
-    const d = decideTimeout({ rule: t.on_not_accepted, track: cp.track, status: cp.status, notAcceptedSteps: steps.length });
+    const d = decideTimeout({ rule: t.on_not_accepted, track: cp.track, status: cp.status, notAcceptedSteps: countStepsFor(steps, cp.assigned_account_id) });
     if (d === "branch") await enterTrack(cp, "not_accepted", steps, at);
     else if (d === "stop") {
       await cancelScheduled(cp.id, "invitation_not_accepted");

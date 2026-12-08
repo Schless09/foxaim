@@ -1,4 +1,5 @@
 "use client";
+import { createContext, useContext } from "react";
 import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Forward, Mail, MailPlus, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,11 @@ import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
 import { DEFAULT_AIMFOX_KEY_ENV, FOXAIM_HANDOFF, handoffConfig, type HandoffTarget } from "@/lib/handoffs/shared";
 import { DEFAULT_INSTANTLY_KEY_ENV } from "@/lib/instantly/step";
+import { Checkbox } from "@/components/ui/checkbox";
+import type { SenderMode } from "@/lib/campaigns/step-senders";
+
+/** The campaign's senders, for limiting trigger steps to some of them. */
+export const StepSendersContext = createContext<{ id: string; name: string }[]>([]);
 
 const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward, instantly: MailPlus };
 const HELP: Record<StepAction, string> = {
@@ -64,6 +70,7 @@ export function SequenceBuilder({
   acceptBranch?: boolean;
 }) {
   const update = (i: number, patch: Partial<StepInput>) => onChange(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const campaignSenders = useContext(StepSendersContext);
   const move = (i: number, dir: -1 | 1) => {
     const next = [...steps];
     [next[i], next[i + dir]] = [next[i + dir], next[i]];
@@ -240,6 +247,14 @@ export function SequenceBuilder({
                     sample={sample}
                   />
                 )}
+                {!isMain && (campaignSenders.length > 1 || s.sender_mode) && (
+                  <SenderLimit
+                    mode={s.sender_mode ?? null}
+                    ids={s.sender_ids ?? []}
+                    senders={campaignSenders}
+                    onChange={(sender_mode, sender_ids) => update(i, { sender_mode, sender_ids })}
+                  />
+                )}
                 {stepIssues.map((x, k) => <p key={k} className={cn("text-xs", x.level === "error" ? "text-destructive" : "text-warning")}>{x.message}</p>)}
               </div>
             </div>
@@ -260,6 +275,41 @@ export function SequenceBuilder({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+    </div>
+  );
+}
+
+/** "Runs for": every sender, only some, or all but some. Leads of other senders skip the step. */
+function SenderLimit({ mode, ids, senders, onChange }: { mode: SenderMode | null; ids: string[]; senders: { id: string; name: string }[]; onChange: (mode: SenderMode | null, ids: string[]) => void }) {
+  // Accounts the step names that no longer send in this campaign stay listed, so they can be unticked.
+  const options = [...senders, ...ids.filter((id) => !senders.some((x) => x.id === id)).map((id) => ({ id, name: "Former sender" }))];
+  const toggle = (id: string, on: boolean) => onChange(mode, on ? [...ids, id] : ids.filter((x) => x !== id));
+  return (
+    <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-muted-foreground">Runs for</span>
+        <Select value={mode ?? "all"} onValueChange={(v) => onChange(v === "all" ? null : (v as SenderMode), v === "all" ? [] : ids)}>
+          <SelectTrigger size="sm" className="w-56"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All senders</SelectItem>
+            <SelectItem value="only">Only these senders</SelectItem>
+            <SelectItem value="except">All senders except</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {mode && (
+        <>
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+            {options.map((x) => (
+              <label key={x.id} className="flex items-center gap-1.5 text-xs">
+                <Checkbox checked={ids.includes(x.id)} onCheckedChange={(v) => toggle(x.id, v === true)} />
+                {x.name}
+              </label>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">Leads of other senders skip this step. A step&apos;s wait counts from the last step that ran for the lead, or from the trigger.</p>
+        </>
+      )}
     </div>
   );
 }
