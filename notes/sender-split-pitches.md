@@ -15,7 +15,8 @@ Step 2's wait counts from the acceptance, because step 1 doesn't run for Andy's 
 
 The facts come only from Nirat's and Tamir's messages and the invite notes, rewritten in the
 recruiter's voice ("they're hiring", not "I'm hiring"). The invite note already named the role, so
-step 2 opens by following up on it. `{{personalization_line}}` is left out: SDR prospects may not
+step 2 opens by following up on it. Both steps end with Andy's calendar link (the Procense or HealthLeap one), for Drew's leads too, worded
+so it reads right from either sender. `{{personalization_line}}` is left out: SDR prospects may not
 have that field, and leads missing a required variable are skipped.
 
 ---
@@ -33,7 +34,7 @@ have that field, and leads missing a required variable are skipped.
 
 They're looking for a full-stack engineer who wants real ownership and the chance to build products used daily by some of the world's largest manufacturers.
 
-{SPIN}Open to a quick call so I can walk you through it?|Worth a quick call to see if it's a fit?{ENDSPIN}
+{SPIN}Open to a quick intro call?|Worth a quick call to see if it's a fit?{ENDSPIN} You can grab a time here: cal.com/andy-schuessler-8slckh/recruiter-call
 ```
 
 ### Step 3: follow-up (2 days 2 hours)
@@ -45,7 +46,7 @@ They're looking for a full-stack engineer who wants real ownership and the chanc
 
 Chris, who runs engineering, wants someone who's strong technically, likes moving fast, and cares about the product they're building.
 
-{SPIN}Happy to set up a quick call if you're curious.|Would you be open to a quick call to hear more?{ENDSPIN}
+{SPIN}If you're curious, grab a time for a quick intro call:|Open to a quick call to hear more? Here's the link to book:{ENDSPIN} cal.com/andy-schuessler-8slckh/recruiter-call
 ```
 
 ---
@@ -64,7 +65,7 @@ paragraph changes.
 
 {SPIN}They're live in 40+ hospitals and just closed a $38M Series A with Sequoia, First Round and Hummingbird.|They're now live in 40+ hospitals after closing a $38M Series A with Sequoia, First Round and Hummingbird.|They've reached 40+ hospitals and just raised a $38M Series A led by Sequoia, First Round and Hummingbird.{ENDSPIN} The role is {SPIN}in person in SF|based in their SF office|an in-person role in San Francisco{ENDSPIN} and pays up to $275K plus equity.
 
-{SPIN}Open to a quick call so I can walk you through it?|Worth a quick call this week to see if it's a fit?|Open to a quick chat about it?{ENDSPIN}
+{SPIN}Open to a quick intro call?|Worth a quick call this week to see if it's a fit?|Open to a quick chat about it?{ENDSPIN} You can grab a time here: cal.com/healthleap-andrew-schuessler/intro
 ```
 
 Role paragraph per campaign:
@@ -91,5 +92,5 @@ Two things that make HealthLeap stand out.
 
 2. The data. They have {SPIN}rare access to hospital data, and it's opening up more than they can keep up with|rare access to hospital data that's creating more opportunities than they can pursue{ENDSPIN}. They started with malnutrition, and hospitals are now asking them to expand into {SPIN}brain, lung and skin conditions|brain, lung and skin health{ENDSPIN}. The team has doubled in the last six months and still can't keep up.
 
-{SPIN}Happy to share more on a quick call if you're curious.|If any of that sounds interesting, I'd love to set up a quick call.{ENDSPIN}
+{SPIN}If you're curious, grab a time for a quick intro call:|If any of that sounds interesting, here's the link to book a quick call:{ENDSPIN} cal.com/healthleap-andrew-schuessler/intro
 ```
