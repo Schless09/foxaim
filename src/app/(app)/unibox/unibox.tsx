@@ -6,7 +6,7 @@ import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
 import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
 import { draftReplyNow } from "@/app/(app)/drafts/actions";
-import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Send, Sparkles, UserPlus, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Mail, Send, Sparkles, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,8 @@ import type { Conversation, CpStatus, Message } from "@/lib/db/types";
 import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, markRead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
 import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
+import { EmailThread } from "./email-thread";
+import { DoverRow, ReplySettings, ReplyTools, useComposerOptions } from "./reply-tools";
 
 type Account = { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string };
 type Props = {
@@ -163,12 +165,13 @@ export function Unibox(p: Props) {
             </div>
           ) : (
             p.conversations.map((c) => {
-              const acc = accountById.get(c.account_id);
+              const acc = c.account_id ? accountById.get(c.account_id) : undefined;
+              const email = c.channel === "instantly";
               const active = c.id === activeId;
               const unread = c.unread_count > 0;
               // One status per row, most actionable first.
               const intent = c.last_reply_intent && c.last_reply_intent !== "other" ? c.last_reply_intent : null;
-              const status = hasDraft.has(c.id) ? (
+              const status = hasDraft.has(c.id) || c.draft_body ? (
                 <Pill tone="violet" dot={false} className="gap-1 px-1.5 py-0 text-[10px]"><Sparkles className="size-2.5" />Draft ready</Pill>
               ) : c.status === "needs_reply" ? (
                 <Pill tone="amber" dot={false} className="px-1.5 py-0 text-[10px]">Needs reply</Pill>
@@ -191,7 +194,7 @@ export function Unibox(p: Props) {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className={cn("truncate text-sm", unread ? "font-semibold" : "font-medium")}>{c.attendee_name ?? "LinkedIn member"}</span>
+                      <span className={cn("truncate text-sm", unread ? "font-semibold" : "font-medium")}>{c.attendee_name ?? c.lead_email ?? (email ? "Email lead" : "LinkedIn member")}</span>
                       <span className={cn("ml-auto shrink-0 text-[11px]", unread ? "font-medium text-brand" : "text-muted-foreground")}>{formatDistanceToNowStrict(new Date(c.last_message_at ?? c.last_activity_at), { addSuffix: false })}</span>
                       {unread && <span className="size-2 shrink-0 rounded-full bg-brand" aria-label="Unread" />}
                     </div>
@@ -203,8 +206,8 @@ export function Unibox(p: Props) {
                     {/* Sender: who the prospect is talking to (often a junior recruiter's account). */}
                     <div className="mt-1 flex min-w-0 items-center gap-1.5">
                       <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
-                        <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />
-                        <span className="truncate">{acc?.display_name ?? "Account"}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
+                        {email ? <Mail className="size-3.5 shrink-0" /> : <PersonAvatar name={acc?.display_name} src={acc?.avatar_url} className="size-3.5" />}
+                        <span className="truncate">{email ? (c.mailbox ?? "Email") : (acc?.display_name ?? "Account")}{p.filters.ws === "all" ? ` · ${p.workspaceNames[c.workspace_id] ?? ""}` : ""}</span>
                       </span>
                       {status && <span className="ml-auto shrink-0">{status}</span>}
                     </div>
@@ -217,11 +220,20 @@ export function Unibox(p: Props) {
       </aside>
 
       {/* ---------------- middle + right */}
-      {selected ? (
+      {selected?.channel === "instantly" ? (
+        <EmailThread
+          key={selected.id}
+          conversation={selected}
+          canReply={p.canReplyIn[selected.workspace_id] ?? false}
+          onBack={() => nav({ c: null })}
+          infoResize={infoResize}
+          workspaceName={p.multiWorkspace ? p.workspaceNames[selected.workspace_id] : undefined}
+        />
+      ) : selected ? (
         <Thread
           key={selected.id}
           conversation={selected}
-          account={accountById.get(selected.account_id)}
+          account={selected.account_id ? accountById.get(selected.account_id) : undefined}
           accounts={accountById}
           canReply={p.canReplyIn[selected.workspace_id] ?? false}
           campaigns={p.campaigns}
@@ -253,12 +265,14 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
   const router = useRouter();
   const [items, setItems] = useState<TimelineItem[] | null>(null);
   const [info, setInfo] = useState<ContactInfo | null>(null);
-  const [text, setText] = useState("");
+  // Starts from the shared draft (a quick reply or soft reject picked in Slack).
+  const [text, setText] = useState(c.draft_body ?? "");
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState<DraftView | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const { options, reload: reloadOptions } = useComposerOptions(c.id);
   const historyRequested = useRef(new Set<string>());
   const [, start] = useTransition();
   const bottom = useRef<HTMLDivElement>(null);
@@ -288,7 +302,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
     if (c.prospect_id) {
       const [{ data: pr }, { data: cp }, { data: tg }] = await Promise.all([
         supabase.from("prospects").select("id, first_name, last_name, company, job_title, email, linkedin_url_normalized").eq("id", c.prospect_id).maybeSingle(),
-        supabase.from("campaign_prospects").select("status, connection_status, campaigns(id, name, audience)").eq("prospect_id", c.prospect_id).eq("assigned_account_id", c.account_id).order("created_at", { ascending: false }).limit(1),
+        supabase.from("campaign_prospects").select("status, connection_status, campaigns(id, name, audience)").eq("prospect_id", c.prospect_id).eq("assigned_account_id", c.account_id ?? "").order("created_at", { ascending: false }).limit(1),
         supabase.from("prospect_tags").select("tags(name)").eq("prospect_id", c.prospect_id),
       ]);
       prospect = pr as ContactInfo["prospect"];
@@ -300,7 +314,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
     nq = c.prospect_id ? nq.or(`conversation_id.eq.${c.id},prospect_id.eq.${c.prospect_id}`) : nq.eq("conversation_id", c.id);
     const [{ data: notes }, { data: rels }] = await Promise.all([
       nq,
-      supabase.from("linkedin_relations").select("account_id, connected_at").eq("workspace_id", c.workspace_id).eq("provider_id", c.attendee_provider_id),
+      supabase.from("linkedin_relations").select("account_id, connected_at").eq("workspace_id", c.workspace_id).eq("provider_id", c.attendee_provider_id ?? ""),
     ]);
     setInfo({ prospect, enrollment, notes: (notes ?? []) as ContactInfo["notes"], tags, network: (rels ?? []) as ContactInfo["network"] });
   }, [supabase, c.id, c.prospect_id, c.account_id, c.workspace_id, c.attendee_provider_id]);
@@ -440,6 +454,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
             <p className="text-center text-xs text-muted-foreground">{account?.display_name ?? "This account"} isn&apos;t connected. <Link href="/accounts" className="underline">Reconnect it</Link> to reply.</p>
           ) : (
             <div className="rounded-xl border bg-background focus-within:ring-2 focus-within:ring-ring/30">
+              <ReplyTools conversationId={c.id} options={options} showAi={false} onCompose={(d) => setText(d.body)} />
               <Textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -468,7 +483,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
         </footer>
       </section>
 
-      <ContactPanel resize={infoResize} conversation={c} account={account} accounts={accounts} info={info} canEdit={canReply} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
+      <ContactPanel resize={infoResize} conversation={c} account={account} accounts={accounts} info={info} canEdit={canReply} settings={<><DoverRow conversationId={c.id} canEdit={canReply} /><ReplySettings options={options} canEdit={canReply} onSaved={reloadOptions} /></>} onNoteAdded={(n) => setInfo((i) => (i ? { ...i, notes: [n, ...i.notes] } : i))} />
     </>
   );
 }
@@ -505,7 +520,7 @@ function ConnectionStatus({ conversation: c, info, accounts }: { conversation: C
   return <span className="text-muted-foreground">—</span>;
 }
 
-function ContactPanel({ resize, conversation: c, account, accounts, info, canEdit, onNoteAdded }: { resize: ReturnType<typeof useResizableWidth>; conversation: Conversation; account?: Account; accounts: Map<string, Account>; info: ContactInfo | null; canEdit: boolean; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
+function ContactPanel({ resize, conversation: c, account, accounts, info, canEdit, settings, onNoteAdded }: { resize: ReturnType<typeof useResizableWidth>; conversation: Conversation; account?: Account; accounts: Map<string, Account>; info: ContactInfo | null; canEdit: boolean; settings?: React.ReactNode; onNoteAdded: (n: { id: string; body: string; created_at: string }) => void }) {
   const [note, setNote] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [tags, setTags] = useState<string[] | null>(null);
@@ -543,6 +558,7 @@ function ContactPanel({ resize, conversation: c, account, accounts, info, canEdi
         {c.prospect_id && <AtlasRow conversationId={c.id} canEdit={canEdit} />}
         {p?.email && <Row label="Email"><a href={`mailto:${p.email}`} className="truncate hover:underline">{p.email}</a></Row>}
       </dl>
+      {settings}
       {p && (
         <div className="space-y-2 border-b px-5 py-4">
           <p className="text-xs font-medium text-muted-foreground">Tags</p>

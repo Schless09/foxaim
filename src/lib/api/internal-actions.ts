@@ -96,7 +96,15 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   saveConnectionsAsProspects: { reason: "API clients do this with find_connections followed by add_prospects_to_campaign (or tag_prospects)." },
 
   // Inbox
-  sendReply: { reason: "Sends a LinkedIn message as the user: never from an assistant without a review flow." },
+  sendReply: { reason: "Sends a LinkedIn message or an email as the user: never from an assistant without a review flow." },
+  getComposerOptions: { reason: "Composer UI data: quick replies and the campaign's reply settings." },
+  composeReply: { reason: "Fills the reply draft that a person then sends; part of the reply flow, which stays human." },
+  draftConversationWithAi: { reason: "Fills the reply draft that a person then sends; part of the reply flow, which stays human." },
+  refreshEmailThread: { reason: "Inbox UI: re-fetches an email thread from Instantly." },
+  updateInstantlyCampaign: { reason: "Changes what replies and AI drafts say; needs a campaigns:write scope first.", later: true },
+  updateCampaignReplySettings: { reason: needsCampaignsWrite, later: true },
+  getDoverStatus: { reason: "Inbox UI: whether a person was added to Dover." },
+  addToDover: { reason: "Sends a person to the customer's ATS; human action in the inbox for now.", later: true },
   markRead: { reason: "Inbox UI state: whether someone has read a conversation." },
   loadEarlierMessages: { reason: "Inbox UI: pulls a conversation's earlier LinkedIn messages once, when someone opens it." },
   setConversationStatus: { reason: "Inbox triage; candidate for an inbox scope.", later: true },
@@ -127,5 +135,9 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   dismissHandoffs: { reason: "Part of the human review of hand-offs." },
   draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
   dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },
+  updateInboxSettings: { reason: "Slack channel, email CC and ATS keys: admin settings." },
+  loadInstantlyMailboxes: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },
+  routeInstantlyMailboxes: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },
+  removeInstantlyRoute: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },
   updateAiKnowledge: { reason: "Changes what every AI-written message may say; needs a write scope and a review flow first.", later: true },
 };

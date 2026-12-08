@@ -9,6 +9,8 @@ import type { Conversation, LinkedInAccount } from "@/lib/db/types";
 import type { UnipileMessage, UnipileUser } from "@/lib/unipile/types";
 import { getUnipile } from "@/lib/unipile";
 import { handOffIfSentByPerson } from "@/lib/campaigns/handoff";
+import { afterInboundReply } from "@/lib/inbox/after-reply";
+import { logReplyToAshby } from "@/lib/inbox/ashby-log";
 
 type Attendee = {
   providerId: string;
@@ -266,6 +268,13 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
   // (Unibox replies are handed off by the executor; this catches the rest.)
   if (inserted && outbound) {
     await handOffIfSentByPerson(account, conversation, msg.text ?? "", msg.timestamp ?? new Date().toISOString());
+    // An answer in a conversation they replied in (from LinkedIn itself or a campaign step) goes to Ashby too.
+    const { count: inboundCount } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", conversation.id).eq("direction", "inbound");
+    if ((inboundCount ?? 0) > 0) {
+      await logReplyToAshby({ conversationId: conversation.id, direction: "outbound", messageKey: msg.id, text: msg.text ?? "", at: msg.timestamp ?? new Date().toISOString() }).catch((e) =>
+        logger.warn("inbox.ashby_outbound_failed", { error: (e as Error).message }),
+      );
+    }
   }
 
   if (inserted && !outbound) {
@@ -279,6 +288,7 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
       link: `/unibox?c=${conversation.id}`,
     });
     await recordActivity({ workspaceId: account.workspace_id, kind: "message_received", title: `Message received from ${who}`, accountId: account.id, conversationId: conversation.id, prospectId: conversation.prospect_id });
+    await afterInboundReply({ conversationId: conversation.id, messageId: msg.id, text: msg.text ?? "", at: msg.timestamp ?? new Date().toISOString() });
   }
   return { stored: inserted, conversation };
 }
@@ -370,6 +380,7 @@ export async function loadChatHistory(conversationId: string, opts: { maxPages?:
  * nothing is ever sent to a placeholder. Returns the id to use.
  */
 export async function resolveConversationPerson(c: Pick<Conversation, "id" | "workspace_id" | "attendee_provider_id">, acc: Pick<LinkedInAccount, "id" | "unipile_account_id">): Promise<string> {
+  if (!c.attendee_provider_id) throw new Error("This conversation isn't on LinkedIn");
   if (!c.attendee_provider_id.startsWith("pub:")) return c.attendee_provider_id;
   // Imported lazily: connections.ts imports this module.
   const { resolvePlaceholderPerson } = await import("./connections");

@@ -163,7 +163,7 @@ async function route(type: string, unipileAccountId: string | null, p: Record<st
     const msg = p as unknown as UnipileMessage;
     const { conversation } = await ingestUnipileMessage(account, msg);
     // Accepted invitation with a note => LinkedIn opens a chat containing only our note.
-    if (msg.is_sender && conversation && msg.text) {
+    if (msg.is_sender && conversation?.attendee_provider_id && msg.text) {
       const { count } = await createAdminClient().from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", conversation.id);
       if ((count ?? 0) <= 1) {
         await detectAcceptanceFromMessage(account, { chatId: msg.chat_id, text: msg.text, attendeeProviderId: conversation.attendee_provider_id, timestamp: msg.timestamp });

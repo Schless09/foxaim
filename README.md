@@ -297,6 +297,46 @@ Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Au
 
 ---
 
+### Email replies from Instantly, Slack alerts and ATS logging
+
+Instantly campaigns keep sending from Instantly; their replies land in the Unibox
+as email threads next to LinkedIn chats.
+
+- **Webhooks, not polling.** `reply_received` and `lead_meeting_booked` webhooks on
+  each Instantly key post to `/api/webhooks/instantly` with
+  `Authorization: Bearer $INSTANTLY_WEBHOOK_SECRET`. The receiver stores the event
+  (deduplicated by email id), answers, then processes it; the engine cron retries
+  anything unfinished and an hourly reconcile catches missed deliveries.
+  Register or list them with `npm run instantly:webhooks [list|register]`.
+  Backfill older replies with `GET /api/cron/instantly-backfill?since=<ISO>` (cron secret).
+- **Routing.** Instantly keys are environment variables named `INSTANTLY*_API_KEY`.
+  Platform operators (`FOXAIM_OPERATOR_EMAILS`) route mailboxes to a workspace in
+  Settings → Instantly mailboxes: specific mailboxes first, else the key's
+  "every other mailbox" route.
+- **Replying.** The thread view sends through Instantly from the thread's mailbox,
+  with the mailbox signature and the workspace's CC list. Test mode simulates it;
+  the emergency stop blocks it.
+- **Reply tools.** Templates marked "Quick reply" show above every composer and in
+  Slack (the campaign's default first); "Soft reject" uses the workspace's soft
+  reject template, else a built-in one. Draft with AI needs campaign AI context or
+  workspace AI knowledge. `{{job_link}}` comes from the campaign's reply settings
+  (Unibox side panel). Each first reply on an Instantly campaign creates an
+  editable campaign record (audience, AI context, default reply, job link).
+- **Slack.** Every new reply except unsubscribes and out-of-office posts to the
+  workspace's channel (Settings → Replies), with quick replies, soft reject, Draft
+  with AI, Edit (a modal), Send and Acknowledge. Only workspace members (matched by
+  Slack email) can use them. The message updates in place when the reply is drafted,
+  sent or acknowledged from Slack or the app. The Slack app's interactivity URL is
+  `/api/webhooks/slack`.
+- **Ashby.** With an `*ASHBY_API_KEY` chosen in Settings → Replies, every inbound
+  reply and every answer (LinkedIn and email) becomes a note on the Ashby candidate,
+  created when missing.
+- **Dover.** With a `*DOVER_API_KEY` chosen there, someone who replies interested is
+  added once to the Dover job in their campaign's job link
+  (`jobs.dover.com/<company>/<job id>`), with the conversation in the comments.
+  Dover's public API can't add notes to an existing candidate, so later messages
+  aren't logged there. The Unibox side panel has "Add to Dover" for anyone else.
+
 ## Unipile v2 integration notes and limitations
 
 All endpoints were checked against https://developer.unipile.com/v2.0 (Dec 2026).

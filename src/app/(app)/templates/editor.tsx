@@ -23,6 +23,7 @@ export function TemplateEditor({ template, defaultFolder, folders, customFields,
     variations: template?.variations ?? [],
     tags: (template?.tags ?? []).join(", "),
     folder_id: template?.folder_id ?? defaultFolder,
+    reply_use: template?.reply_use ?? null,
   });
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -39,6 +40,7 @@ export function TemplateEditor({ template, defaultFolder, folders, customFields,
         variations: v.variations,
         tags: v.tags.split(",").map((t) => t.trim()).filter(Boolean),
         folder_id: v.folder_id,
+        reply_use: v.reply_use,
       });
       if (!r.ok) return setError(r.error);
       toast.success("Template saved");
@@ -68,6 +70,16 @@ export function TemplateEditor({ template, defaultFolder, folders, customFields,
                 <SelectContent>
                   <SelectItem value="none">No folder</SelectItem>
                   {folders.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Use in replies" hint="Quick replies show in the Unibox and Slack">
+              <Select value={v.reply_use ?? "none"} onValueChange={(u) => setV({ ...v, reply_use: u === "none" ? null : (u as "reply" | "soft_reject") })}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Not a reply</SelectItem>
+                  <SelectItem value="reply">Quick reply</SelectItem>
+                  <SelectItem value="soft_reject">Soft reject</SelectItem>
                 </SelectContent>
               </Select>
             </Field>

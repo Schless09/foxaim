@@ -247,11 +247,15 @@ export type SendingJob = {
 export type Conversation = {
   id: string;
   workspace_id: string;
-  account_id: string;
+  /** "instantly": an email thread (no LinkedIn account; mailbox + thread instead). */
+  channel: "linkedin" | "instantly";
+  /** LinkedIn conversations only. */
+  account_id: string | null;
   unipile_chat_id: string | null;
   /** When the earlier LinkedIn messages were looked up (once per conversation). */
   history_loaded_at: string | null;
-  attendee_provider_id: string;
+  /** LinkedIn conversations only. */
+  attendee_provider_id: string | null;
   attendee_name: string | null;
   attendee_avatar_url: string | null;
   attendee_profile_url: string | null;
@@ -268,13 +272,37 @@ export type Conversation = {
   last_reply_intent?: string | null;
   last_activity_at: string;
   created_at: string;
+  // Email threads (channel "instantly")
+  instantly_key_env?: string | null;
+  instantly_org_id?: string | null;
+  mailbox?: string | null;
+  thread_id?: string | null;
+  lead_email?: string | null;
+  subject?: string | null;
+  reply_to_email_id?: string | null;
+  external_campaign_id?: string | null;
+  external_campaign_name?: string | null;
+  // The working draft shared by the Unibox and Slack
+  draft_body?: string | null;
+  draft_subject?: string | null;
+  draft_source?: "ai" | "template" | "soft_reject" | "manual" | null;
+  draft_template_id?: string | null;
+  draft_updated_at?: string | null;
+  slack_channel?: string | null;
+  slack_ts?: string | null;
+  replied_at?: string | null;
 };
 
 export type Message = {
   id: string;
   conversation_id: string;
-  account_id: string;
+  /** Null for email (Instantly) messages. */
+  account_id: string | null;
   unipile_message_id: string | null;
+  /** Instantly email id (email threads). */
+  external_id?: string | null;
+  subject?: string | null;
+  sender_label?: string | null;
   direction: "inbound" | "outbound";
   body: string;
   sent_at: string;
@@ -291,6 +319,8 @@ export type Template = {
   description: string | null;
   kind: TemplateKind;
   subject: string | null;
+  /** Offered in the Unibox and Slack as a quick reply, or used as the soft reject. */
+  reply_use?: "reply" | "soft_reject" | null;
   body: string;
   variations: string[];
   tags: string[];

@@ -5,15 +5,18 @@ import { action, check, UserFacingError } from "@/lib/actions";
 import { requireWorkspace } from "@/lib/auth/context";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { executeJob } from "@/lib/engine/executor";
-import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { getOwnerStatus, requestOwnerConnection } from "@/lib/campaigns/owners";
 import { atlasConnected, outreachCampaign, queueAtlasManually } from "@/lib/atlas/queue";
 import { CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
-import { supersede } from "@/lib/campaigns/drafts";
-import { loadChatHistory, resolveConversationPerson } from "@/lib/sync/inbox";
+import { loadChatHistory } from "@/lib/sync/inbox";
+import { SendError, sendConversationReply } from "@/lib/inbox/send";
+import { clearDraft, composeSoftReject, composeTemplate, conversationContext, quickReplies, saveDraft, type QuickReply } from "@/lib/inbox/templates";
+import { aiBlockedReason, draftWithAi } from "@/lib/inbox/ai-draft";
+import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
+import { refreshConversation } from "@/lib/instantly/inbox";
+import { addConversationToDover, doverStatus } from "@/lib/inbox/dover-sync";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -25,42 +28,149 @@ async function loadConversation(id: string, min: "viewer" | "member") {
 }
 
 /**
- * Manual reply. Goes through the same safety gate as campaigns
- * (account health, emergency stop, daily message ceiling, audit log).
+ * Manual reply, on LinkedIn or by email (Instantly). LinkedIn goes through the
+ * same safety gate as campaigns (account health, emergency stop, daily message
+ * ceiling, audit log); email through Instantly with the workspace's CC list.
  * `nonce` is generated per compose in the browser: double submits are no-ops.
  */
-export const sendReply = action(z.object({ conversationId: z.string().uuid(), text: z.string().trim().min(1, "Message is empty").max(8000), nonce: z.string().uuid() }), async ({ conversationId, text, nonce }) => {
-  const { conv, user, workspace } = await loadConversation(conversationId, "member");
-  await enforceRateLimit(`reply:${user.id}`, 30, 60);
-  const admin = createAdminClient();
-  // Someone from the network list may still carry a placeholder id: get their real LinkedIn id first.
-  if ((conv.attendee_provider_id as string).startsWith("pub:")) {
-    const { data: acc } = await admin.from("linkedin_accounts").select("id, unipile_account_id").eq("id", conv.account_id).single();
-    if (!acc) throw new UserFacingError("This conversation's LinkedIn account is gone");
+export const sendReply = action(
+  z.object({ conversationId: z.string().uuid(), text: z.string().trim().min(1, "Message is empty").max(8000), subject: z.string().trim().max(200).nullable().optional(), nonce: z.string().uuid() }),
+  async ({ conversationId, text, subject, nonce }) => {
+    const { conv, user } = await loadConversation(conversationId, "member");
+    await enforceRateLimit(`reply:${user.id}`, 30, 60);
     try {
-      conv.attendee_provider_id = await resolveConversationPerson(conv as { id: string; workspace_id: string; attendee_provider_id: string }, acc as { id: string; unipile_account_id: string });
+      const r = await sendConversationReply({ conversationId: conv.id as string, userId: user.id, userName: await displayName(user.id), text, subject: subject ?? null, nonce, via: "app" });
+      revalidatePath("/unibox");
+      return r;
     } catch (e) {
-      throw new UserFacingError((e as Error).message);
+      if (e instanceof SendError) throw new UserFacingError(e.message);
+      throw e;
     }
+  },
+);
+
+async function displayName(userId: string) {
+  const { data } = await createAdminClient().from("profiles").select("full_name, email").eq("id", userId).maybeSingle();
+  return ((data?.full_name as string | null) || (data?.email as string | null)) ?? null;
+}
+
+export type ComposerOptions = {
+  quickReplies: QuickReply[];
+  /** Why "Draft with AI" isn't offered for this conversation, or null when it is. */
+  aiBlocked: string | null;
+  campaign: { kind: "campaign" | "instantly"; id: string; name: string; audience: CampaignAudience | null; aiBrief: string; replyTemplateId: string | null; jobLink: string | null } | null;
+  /** Every quick-reply template of the workspace (for the campaign's default picker). */
+  templates: { id: string; name: string }[];
+};
+
+/** Quick replies, AI availability and the campaign's reply settings, for the composer and the side panel. */
+export const getComposerOptions = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }): Promise<ComposerOptions> => {
+  const { conv } = await loadConversation(conversationId, "viewer");
+  const ctx = await conversationContext(conv.id as string);
+  if (!ctx) throw new UserFacingError("Conversation not found");
+  const admin = createAdminClient();
+  const { data: c } = await admin.from("conversations").select("campaign_id, external_campaign_id").eq("id", conv.id).single();
+  const replies = await quickReplies(ctx);
+  let campaign: ComposerOptions["campaign"] = null;
+  if (c?.external_campaign_id) {
+    const { data: e } = await admin.from("external_campaigns").select("id, name, audience, ai_brief, reply_template_id, job_link").eq("id", c.external_campaign_id).maybeSingle();
+    if (e) campaign = { kind: "instantly", id: e.id as string, name: (e.name as string) || "Instantly campaign", audience: e.audience as CampaignAudience | null, aiBrief: (e.ai_brief as string) ?? "", replyTemplateId: e.reply_template_id as string | null, jobLink: e.job_link as string | null };
+  } else if (c?.campaign_id) {
+    const { data: k } = await admin.from("campaigns").select("id, name, audience, ai_brief, reply_template_id, job_link").eq("id", c.campaign_id).maybeSingle();
+    if (k) campaign = { kind: "campaign", id: k.id as string, name: k.name as string, audience: k.audience as CampaignAudience | null, aiBrief: (k.ai_brief as string) ?? "", replyTemplateId: k.reply_template_id as string | null, jobLink: k.job_link as string | null };
   }
-  const { data: job, error } = await admin
-    .from("sending_jobs")
-    .insert({
-      workspace_id: workspace.id, account_id: conv.account_id, action: "manual_message", idempotency_key: `manual:${nonce}`,
-      conversation_id: conv.id, prospect_id: conv.prospect_id ?? null, target_provider_id: conv.attendee_provider_id, rendered_message: text, template_body: text, max_attempts: 1, created_by: user.id,
-    })
-    .select("id")
-    .single();
-  if (error) {
-    if (error.code === "23505") return { outcome: "duplicate" as const };
-    throw new UserFacingError("Could not queue the message");
-  }
-  // A person answered by hand: any pending AI suggestion for this conversation is stale.
-  await supersede({ conversationId: conv.id as string, source: "reply" });
-  const r = await executeJob(job.id as string);
-  if (r.outcome === "succeeded" || r.outcome === "simulated") return { outcome: r.outcome };
-  if (r.outcome === "unknown") return { outcome: "unknown" as const, message: "Delivery couldn't be confirmed. We'll verify with LinkedIn before any retry." };
-  throw new UserFacingError(DEFER_REASON_LABELS[r.detail ?? ""] ?? r.detail ?? "Message not sent");
+  return { quickReplies: replies, aiBlocked: await aiBlockedReason(ctx), campaign, templates: replies.map((r) => ({ id: r.id, name: r.name })) };
+});
+
+/** Puts a quick reply (or the soft reject) in the conversation's draft, shared with Slack. Returns the text for the composer. */
+export const composeReply = action(z.object({ conversationId: z.string().uuid(), templateId: z.string().uuid().nullable(), softReject: z.boolean().default(false) }), async ({ conversationId, templateId, softReject }) => {
+  const { conv } = await loadConversation(conversationId, "member");
+  const ctx = await conversationContext(conv.id as string);
+  if (!ctx) throw new UserFacingError("Conversation not found");
+  const d = softReject ? await composeSoftReject(ctx) : templateId ? await composeTemplate(ctx, templateId) : null;
+  if (!d) throw new UserFacingError("That template no longer exists");
+  await saveDraft(conv.id as string, d);
+  await refreshReplyAlert(conv.id as string).catch(() => undefined);
+  return { body: d.body, subject: d.subject };
+});
+
+/** "Draft with AI" for an email thread (LinkedIn chats keep their suggestion card). */
+export const draftConversationWithAi = action(z.object({ conversationId: z.string().uuid(), guidance: z.string().trim().max(500).nullable().optional() }), async ({ conversationId, guidance }) => {
+  const { conv, user } = await loadConversation(conversationId, "member");
+  await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
+  const ctx = await conversationContext(conv.id as string);
+  if (!ctx) throw new UserFacingError("Conversation not found");
+  const r = await draftWithAi(ctx, guidance ?? null);
+  if (!r.ok) throw new UserFacingError(r.error);
+  await refreshReplyAlert(conv.id as string).catch(() => undefined);
+  const { data } = await createAdminClient().from("conversations").select("draft_body, draft_subject").eq("id", conv.id).single();
+  return { body: (data?.draft_body as string) ?? "", subject: (data?.draft_subject as string | null) ?? null };
+});
+
+/** Fetches an email thread from Instantly again. */
+export const refreshEmailThread = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
+  const { conv, user } = await loadConversation(conversationId, "member");
+  await enforceRateLimit(`thread-refresh:${user.id}`, 10, 60);
+  await refreshConversation(conv.id as string);
+  return { ok: true };
+});
+
+/** The Instantly campaign's reply settings: audience, AI context, default quick reply and job link. */
+export const updateInstantlyCampaign = action(
+  z.object({
+    id: z.string().uuid(),
+    audience: z.enum(CAMPAIGN_AUDIENCES).nullable(),
+    aiBrief: z.string().max(20000, "Keep it under 20,000 characters"),
+    replyTemplateId: z.string().uuid().nullable(),
+    jobLink: z.string().trim().max(500).nullable(),
+  }),
+  async ({ id, audience, aiBrief, replyTemplateId, jobLink }) => {
+    const admin = createAdminClient();
+    const { data: e } = await admin.from("external_campaigns").select("id, workspace_id").eq("id", id).maybeSingle();
+    if (!e) throw new UserFacingError("Campaign not found");
+    const { user, workspace } = await requireWorkspace("manager", e.workspace_id as string);
+    if (replyTemplateId) {
+      const { data: t } = await admin.from("templates").select("id").eq("id", replyTemplateId).eq("workspace_id", workspace.id).maybeSingle();
+      if (!t) throw new UserFacingError("That template isn't in this workspace");
+    }
+    check(await admin.from("external_campaigns").update({ audience, ai_brief: aiBrief, reply_template_id: replyTemplateId, job_link: jobLink || null }).eq("id", id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "instantly_campaign.updated", entityType: "external_campaign", entityId: id });
+    return { ok: true };
+  },
+);
+
+/** Default quick reply and job link of a foxaim campaign (set from the Unibox side panel). */
+export const updateCampaignReplySettings = action(
+  z.object({ id: z.string().uuid(), replyTemplateId: z.string().uuid().nullable(), jobLink: z.string().trim().max(500).nullable() }),
+  async ({ id, replyTemplateId, jobLink }) => {
+    const admin = createAdminClient();
+    const { data: k } = await admin.from("campaigns").select("id, workspace_id").eq("id", id).maybeSingle();
+    if (!k) throw new UserFacingError("Campaign not found");
+    const { user, workspace } = await requireWorkspace("manager", k.workspace_id as string);
+    if (replyTemplateId) {
+      const { data: t } = await admin.from("templates").select("id").eq("id", replyTemplateId).eq("workspace_id", workspace.id).maybeSingle();
+      if (!t) throw new UserFacingError("That template isn't in this workspace");
+    }
+    check(await admin.from("campaigns").update({ reply_template_id: replyTemplateId, job_link: jobLink || null }).eq("id", id));
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.reply_settings_updated", entityType: "campaign", entityId: id });
+    return { ok: true };
+  },
+);
+
+/** Whether this person was added to Dover (workspaces with a Dover key). */
+export const getDoverStatus = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
+  const { conv } = await loadConversation(conversationId, "viewer");
+  return doverStatus(conv.id as string);
+});
+
+/** Adds the person to the Dover job in their campaign's job link (or retries a failed add). */
+export const addToDover = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
+  const { conv, user, workspace } = await loadConversation(conversationId, "member");
+  await enforceRateLimit(`dover:${user.id}`, 10, 60);
+  const r = await addConversationToDover(conv.id as string, "manual");
+  if (!r.enabled) throw new UserFacingError("Dover isn't set up for this workspace");
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "conversation.dover_add", entityType: "conversation", entityId: conv.id as string, metadata: { status: r.status } });
+  return r;
 });
 
 export const markRead = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
@@ -83,8 +193,13 @@ export const loadEarlierMessages = action(z.object({ conversationId: z.string().
 });
 
 export const setConversationStatus = action(z.object({ conversationId: z.string().uuid(), status: z.enum(["open", "needs_reply", "archived"]) }), async ({ conversationId, status }) => {
-  const { supabase, conv } = await loadConversation(conversationId, "member");
-  check(await supabase.from("conversations").update({ status }).eq("id", conv.id));
+  const { supabase, conv, user } = await loadConversation(conversationId, "member");
+  check(await supabase.from("conversations").update(status === "archived" ? { status, unread_count: 0 } : { status }).eq("id", conv.id));
+  // Archiving is "acknowledge": handled without a reply. The Slack message says so.
+  if (status === "archived") {
+    await clearDraft(conv.id as string);
+    await refreshReplyAlert(conv.id as string, "acknowledged", await displayName(user.id)).catch(() => undefined);
+  }
   revalidatePath("/unibox");
   return { ok: true };
 });

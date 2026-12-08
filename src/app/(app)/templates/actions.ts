@@ -15,6 +15,7 @@ const templateInput = z.object({
   variations: z.array(body).max(10).default([]),
   tags: z.array(z.string().trim().min(1).max(30)).max(10).default([]),
   folder_id: z.string().uuid().nullable().optional(),
+  reply_use: z.enum(["reply", "soft_reject"]).nullable().optional(),
 });
 
 export const saveTemplate = action(templateInput.extend({ id: z.string().uuid().optional() }), async ({ id, ...input }) => {

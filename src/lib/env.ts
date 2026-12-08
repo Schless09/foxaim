@@ -56,6 +56,19 @@ const schema = z.object({
   SLACK_UNIBOX_WEBHOOK_URL: z.string().url().optional(),
   SLACK_SIGNING_SECRET: z.string().optional(), // Slack app → Basic Information; enables Approve/Dismiss buttons in Slack
   // Aimfox API keys are read by name from the hand-off step (any *AIMFOX_API_KEY variable), see lib/handoffs.
+  /**
+   * Instantly: API keys are read by name (any INSTANTLY*_API_KEY variable), see lib/instantly.
+   * This secret is sent by Instantly as `Authorization: Bearer <secret>` on every webhook
+   * delivery; deliveries without it are rejected.
+   */
+  INSTANTLY_WEBHOOK_SECRET: z.string().min(24).optional(),
+  /**
+   * Comma-separated emails of the platform operators. Only they can route Instantly
+   * mailboxes to a workspace, because the API keys are shared by the whole deployment.
+   */
+  FOXAIM_OPERATOR_EMAILS: z.string().optional(),
+  // Ashby and Dover API keys are read by name from workspace settings (any *ASHBY_API_KEY or
+  // *DOVER_API_KEY variable), see lib/ashby and lib/dover.
 });
 
 let cached: z.infer<typeof schema> | null = null;

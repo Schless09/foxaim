@@ -18,6 +18,7 @@
     "db:link:prod": "supabase link --project-ref hkkofkslnulzzuurpoml",
     "db:push:prod": "supabase db push --linked",
     "unipile:webhook": "node scripts/register-unipile-webhook.mjs",
+    "instantly:webhooks": "node scripts/instantly-webhooks.mjs",
     "network:import": "node scripts/import-network-list.mjs"
   },
   "dependencies": {

@@ -16,24 +16,34 @@ export function slackConfigured(): boolean {
 
 /** Posts to the Unibox channel. `error` is Slack's reason when it refused (e.g. not_in_channel). */
 export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ ok: boolean; error?: string; channel?: string; ts?: string }> {
+  return postToChannelDetailed(null, msg);
+}
+
+/**
+ * Posts to a channel (name or ID), or to SLACK_UNIBOX_CHANNEL when `channel` is
+ * null. A named channel needs the bot token; the webhook fallback only reaches
+ * its own channel.
+ */
+export async function postToChannelDetailed(channel: string | null, msg: SlackMessage): Promise<{ ok: boolean; error?: string; channel?: string; ts?: string }> {
   const e = env();
+  const target = channel?.trim() || e.SLACK_UNIBOX_CHANNEL;
   try {
     if (e.SLACK_BOT_TOKEN) {
       const res = await fetch("https://slack.com/api/chat.postMessage", {
         method: "POST",
         headers: { Authorization: `Bearer ${e.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
-        body: JSON.stringify({ channel: e.SLACK_UNIBOX_CHANNEL, unfurl_links: false, unfurl_media: false, ...msg }),
+        body: JSON.stringify({ channel: target, unfurl_links: false, unfurl_media: false, ...msg }),
         signal: AbortSignal.timeout(10_000),
       });
       const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; channel?: string; ts?: string } | null;
       if (!json?.ok) {
         // not_in_channel: invite the bot to the channel (/invite @bot). channel_not_found: use the channel ID.
-        logger.warn("slack.post_failed", { status: res.status, error: json?.error ?? "unknown", channel: e.SLACK_UNIBOX_CHANNEL });
+        logger.warn("slack.post_failed", { status: res.status, error: json?.error ?? "unknown", channel: target });
         return { ok: false, error: json?.error ?? `HTTP ${res.status}` };
       }
       return { ok: true, channel: json.channel, ts: json.ts };
     }
-    if (e.SLACK_UNIBOX_WEBHOOK_URL) {
+    if (e.SLACK_UNIBOX_WEBHOOK_URL && !channel?.trim()) {
       const res = await fetch(e.SLACK_UNIBOX_WEBHOOK_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(msg), signal: AbortSignal.timeout(10_000) });
       if (!res.ok) logger.warn("slack.webhook_failed", { status: res.status });
       return res.ok ? { ok: true } : { ok: false, error: `Webhook HTTP ${res.status}` };
@@ -102,5 +112,23 @@ export async function respondToSlack(responseUrl: string, body: Record<string, u
     await fetch(responseUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
   } catch (err) {
     logger.warn("slack.respond_failed", { error: (err as Error).message });
+  }
+}
+
+/** Opens a modal (views.open) from a button click's trigger_id. Needs the bot token; never throws. */
+export async function openSlackModal(triggerId: string, view: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+  const e = env();
+  if (!e.SLACK_BOT_TOKEN) return { ok: false, error: "no_token" };
+  try {
+    const res = await fetch("https://slack.com/api/views.open", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${e.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ trigger_id: triggerId, view }),
+      signal: AbortSignal.timeout(2_500),
+    });
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    return json?.ok ? { ok: true } : { ok: false, error: json?.error ?? `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
   }
 }

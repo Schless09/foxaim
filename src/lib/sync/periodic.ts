@@ -6,6 +6,7 @@ import { isWithinWindow } from "@/lib/engine/window";
 import { refreshEmailAccountStatus } from "./email-accounts";
 import { refreshAccountStatus } from "./accounts";
 import { checkPendingInvitations, reconcileRelations } from "./connections";
+import { reconcileInstantly } from "@/lib/instantly/inbox";
 
 /**
  * Low-frequency reconciliation (cron, hourly). Unipile v2 does not cache
@@ -50,8 +51,13 @@ export async function runPeriodicSync() {
     summary.mailboxes++;
     await refreshEmailAccountStatus(m);
   }
+  // Instantly replies arrive by webhook; this catches any delivery that never came (last 3 hours).
+  const instantly = await reconcileInstantly(new Date(Date.now() - 3 * 3600_000).toISOString()).catch((e) => {
+    logger.warn("sync.instantly_failed", { error: (e as Error).message });
+    return null;
+  });
   await cleanup();
-  logger.info("sync.periodic", summary);
+  logger.info("sync.periodic", { ...summary, instantly });
   return summary;
 }
 
@@ -64,6 +70,7 @@ async function cleanup() {
     await admin.from("webhook_events").delete().eq("workspace_id", s.workspace_id).lt("received_at", cutoff).in("status", ["processed", "ignored", "dead"]);
   }
   await admin.from("webhook_events").delete().is("workspace_id", null).lt("received_at", new Date(Date.now() - 3 * 86400_000).toISOString());
+  await admin.from("instantly_events").delete().lt("created_at", new Date(Date.now() - 30 * 86400_000).toISOString()).neq("status", "pending");
   await admin.from("unipile_auth_sessions").delete().lt("expires_at", new Date(Date.now() - 86400_000).toISOString());
   await admin.from("notifications").delete().not("read_at", "is", null).lt("created_at", new Date(Date.now() - 60 * 86400_000).toISOString());
 }

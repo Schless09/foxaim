@@ -12,6 +12,11 @@ import { AiKnowledgeForm, EmergencyStop, ProfileForm, WorkspaceSettingsForm } fr
 import { WorkspaceLogoForm } from "./workspace-logo";
 import { AtlasSettings, type AtlasConnectionView, type AtlasQueueView } from "./atlas";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { InboxSettingsForm, InstantlyRoutes } from "./inbox";
+import { isOperator, keyEnvNames } from "@/lib/operators";
+import { ASHBY_KEY_ENV_RE } from "@/lib/ashby/client";
+import { DOVER_KEY_ENV_RE } from "@/lib/dover/client";
+import { instantlyKeyEnvs } from "@/lib/instantly/client";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -63,6 +68,8 @@ export default async function SettingsPage() {
       };
     }
   }
+  const operator = isAdmin && isOperator(user.email);
+  const { data: routes } = operator ? await createAdminClient().from("instantly_routes").select("id, key_env, mailbox").eq("workspace_id", ws).order("mailbox", { nullsFirst: true }) : { data: [] };
   const e = env();
   const wh = webhooks ?? [];
   const byStatus = (s: string) => wh.filter((w) => w.status === s).length;
@@ -93,6 +100,25 @@ export default async function SettingsPage() {
             <AiKnowledgeForm initial={(settings?.ai_knowledge as string) ?? ""} canEdit={hasRole(workspace.role, "manager")} updatedAt={(settings?.ai_knowledge_updated_at as string) ?? null} />
           </div>
         </Section>
+
+        <Section title="Replies" description="Slack alerts for new replies, the CC list on email replies, and the ATS replies are logged to">
+          <div className="p-5">
+            <InboxSettingsForm
+              initial={{ slack_channel: (settings?.slack_channel as string | null) ?? null, reply_cc: (settings?.reply_cc as string | null) ?? null, ashby_key_env: (settings?.ashby_key_env as string | null) ?? null, dover_key_env: (settings?.dover_key_env as string | null) ?? null }}
+              canEdit={isAdmin}
+              ashbyKeys={isAdmin ? keyEnvNames(ASHBY_KEY_ENV_RE) : []}
+              doverKeys={isAdmin ? keyEnvNames(DOVER_KEY_ENV_RE) : []}
+            />
+          </div>
+        </Section>
+
+        {operator && (
+          <Section title="Instantly mailboxes" description="Email replies to these mailboxes land in this workspace's Unibox. Platform operators only.">
+            <div className="p-5">
+              <InstantlyRoutes routes={(routes ?? []) as { id: string; key_env: string; mailbox: string | null }[]} keyEnvs={instantlyKeyEnvs()} />
+            </div>
+          </Section>
+        )}
 
         <Section title="Your profile">
           <div className="p-5"><ProfileForm name={profile?.full_name ?? ""} email={profile?.email ?? user.email ?? ""} /></div>

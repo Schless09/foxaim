@@ -9,11 +9,18 @@ import { verifySlackSignature } from "@/lib/slack-signature";
 import { respondToSlack, slackUserEmail } from "@/lib/slack";
 import { decideHandoff } from "@/lib/handoffs";
 import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS, handoffDecidedNote } from "@/lib/handoffs/shared";
+import { INBOX_ACTIONS, INBOX_EDIT_CALLBACK, parseActionValue, parseEditSubmission } from "@/lib/inbox/slack-blocks";
+import { handleInboxAction, openEditModal, saveEditedDraft } from "@/lib/inbox/slack-actions";
+import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
 
 type SlackAction = { action_id?: string; value?: string };
 type BlockActions = {
   type: string;
   user?: { id?: string };
+  trigger_id?: string;
+  channel?: { id?: string };
+  container?: { channel_id?: string; message_ts?: string };
+  view?: { callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } };
   actions?: SlackAction[];
   response_url?: string;
   message?: { text?: string; blocks?: unknown[] };
@@ -22,7 +29,8 @@ type BlockActions = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Slack interactivity: the Approve / Dismiss buttons on hand-off messages.
+ * Slack interactivity: the Approve / Dismiss buttons on hand-off messages,
+ * and the reply alert's buttons and edit modal (lib/inbox/slack-actions.ts).
  * Slack needs an answer within 3 seconds, so the request is verified and
  * acknowledged, and the decision (which may call Aimfox) runs after the
  * response; the outcome replaces the message's buttons.
@@ -50,7 +58,39 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "invalid payload" }, { status: 400 });
   }
+  // The reply alert's edit modal was submitted: save the draft (errors show in the modal).
+  if (payload.type === "view_submission" && payload.view?.callback_id === INBOX_EDIT_CALLBACK) {
+    const sub = parseEditSubmission(payload.view);
+    if (!sub || !payload.user?.id) return NextResponse.json({ response_action: "errors", errors: { body: "Something went wrong. Close this and try again." } });
+    const err = await saveEditedDraft({ slackUserId: payload.user.id, conversationId: sub.conversationId, body: sub.body, subject: sub.subject });
+    if (err) return NextResponse.json({ response_action: "errors", errors: { body: err } });
+    after(() => refreshReplyAlert(sub.conversationId).catch((e) => logger.warn("slack.inbox_refresh_failed", { error: (e as Error).message })));
+    return new Response(null, { status: 200 });
+  }
+
   const act = payload.type === "block_actions" ? payload.actions?.[0] : undefined;
+
+  // The reply alert's buttons.
+  if (act?.action_id?.startsWith("inbox_") && act.action_id !== INBOX_ACTIONS.open) {
+    const target = parseActionValue(act.value);
+    if (!target || !payload.user?.id) return new Response(null, { status: 200 });
+    if (act.action_id === INBOX_ACTIONS.edit) {
+      const channelId = payload.container?.channel_id ?? payload.channel?.id ?? "";
+      const ts = payload.container?.message_ts ?? "";
+      if (payload.trigger_id) {
+        const r = await openEditModal({ triggerId: payload.trigger_id, conversationId: target.conversationId, channelId, ts });
+        if (!r.ok && payload.response_url) after(() => respondToSlack(payload.response_url!, { response_type: "ephemeral", replace_original: false, text: `Couldn't open the editor (${r.error}). Use “Open in Unibox” instead.` }));
+      }
+      return new Response(null, { status: 200 });
+    }
+    if (!payload.response_url) return new Response(null, { status: 200 });
+    after(() =>
+      handleInboxAction({ actionId: act.action_id!, conversationId: target.conversationId, extra: target.extra, slackUserId: payload.user!.id!, responseUrl: payload.response_url! }).catch((e) =>
+        logger.error("slack.inbox_action_failed", { error: (e as Error).message }),
+      ),
+    );
+    return new Response(null, { status: 200 });
+  }
   const decision = act?.action_id === HANDOFF_APPROVE ? "approve" : act?.action_id === HANDOFF_DISMISS ? "dismiss" : null;
   // Link buttons ("Review in app", "Open in Unibox") also report clicks: nothing to do.
   if (!decision || !act?.value || !UUID.test(act.value) || !payload.user?.id || !payload.response_url) return new Response(null, { status: 200 });

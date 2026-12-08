@@ -5,6 +5,7 @@ import { executeJob } from "./executor";
 import { reconcileUnknownJobs } from "./reconcile";
 import { scheduleCampaigns } from "./scheduler";
 import { processPendingWebhooks } from "@/lib/sync/webhooks";
+import { processPendingInstantlyEvents } from "@/lib/instantly/inbox";
 import { processAtlasQueue } from "@/lib/atlas/sync";
 import { runDueBackfills } from "@/lib/sync/connections";
 
@@ -22,6 +23,7 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   const summary: Record<string, unknown> = {};
 
   summary.webhooks = await processPendingWebhooks(50).catch((e) => ({ error: (e as Error).message }));
+  summary.instantly = await processPendingInstantlyEvents(10).catch((e) => ({ error: (e as Error).message }));
   summary.reconcile = await reconcileUnknownJobs(10).catch((e) => ({ error: (e as Error).message }));
   summary.schedule = await scheduleCampaigns().catch((e) => ({ error: (e as Error).message }));
 
