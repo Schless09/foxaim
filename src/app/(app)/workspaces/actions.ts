@@ -9,6 +9,7 @@ import { createClient } from "@/lib/supabase/server";
 import { appUrl } from "@/lib/env";
 import { sha256 } from "@/lib/sync/accounts";
 import { audit } from "@/lib/audit";
+import { postWorkspaceJoinAlert } from "@/lib/slack-join";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { ROLE_RANK, type WorkspaceRole } from "@/lib/db/types";
 
@@ -79,5 +80,12 @@ export const acceptInvitation = action(z.object({ token: z.string().min(10).max(
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("accept_invitation", { p_token: token });
   if (error) throw new UserFacingError(error.message.includes("different email") ? "This invitation was sent to a different email address. Sign in with that address." : "This invitation is invalid or has expired.");
-  return data as { company_id: string; workspace_id: string | null };
+  const joined = data as { company_id: string; workspace_id: string | null };
+  if (joined.workspace_id) {
+    const { data: auth } = await supabase.auth.getUser();
+    const meta = auth.user?.user_metadata as { full_name?: string; name?: string } | undefined;
+    const who = meta?.full_name || meta?.name || auth.user?.email || "Someone";
+    await postWorkspaceJoinAlert(joined.workspace_id, `*${who}* accepted their invitation and joined the workspace`, "/workspaces");
+  }
+  return joined;
 });

@@ -5,6 +5,7 @@ import { getUnipile, UnipileError } from "@/lib/unipile";
 import { appUrl } from "@/lib/env";
 import { audit, notifyWorkspace, recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
+import { postWorkspaceJoinAlert } from "@/lib/slack-join";
 import type { AccountStatus, LinkedInAccount } from "@/lib/db/types";
 import { EMAIL_PROVIDERS, type UnipileAccount } from "@/lib/unipile/types";
 import { completeEmailHostedAuth } from "./email-accounts";
@@ -225,6 +226,7 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
   await recordActivity({ workspaceId, kind: "account_connected", title: `${row.display_name ?? "LinkedIn account"} connected${viaLink ? " via a share link" : ""}`, accountId });
   if (viaLink) {
     await notifyWorkspace(workspaceId, { kind: "account_connected", title: `${row.display_name ?? "A LinkedIn account"} connected through your share link`, body: "It's ready to use as a campaign sender.", link: "/accounts" }, "manager");
+    await postWorkspaceJoinAlert(workspaceId, `*${row.display_name ?? "A LinkedIn account"}* connected their LinkedIn through a share link`);
   }
   return { ok: true as const, workspaceId, accountId };
 }
