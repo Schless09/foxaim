@@ -13,6 +13,7 @@ import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
 import { advanceFor } from "@/lib/campaigns/step-senders";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import { ingestProspects } from "@/lib/prospects/ingest";
+import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
 import {
   AIMFOX_API,
   AIMFOX_KEY_ENV_RE,
@@ -40,6 +41,11 @@ export type HandoffRow = {
   created_at: string;
   /** "aimfox" (default) or "foxaim" (another FoxAim campaign, same company). */
   provider?: string | null;
+  /** "step" (a hand-off step queued it) or "manual" (a person moved the lead). */
+  source?: string | null;
+  /** Manual moves: an optional line for the new campaign's copy, as {{redirect_note}}. */
+  note?: string | null;
+  requested_by?: string | null;
 };
 
 /** Each hand-off's notification links to it, so deciding it can clear the notification for everyone. */
@@ -159,6 +165,7 @@ async function postHandoffToSlack(
   conversationId: string | null,
   handoffId: string | null,
   destination?: string,
+  moved?: { by: string; note: string | null } | null,
 ) {
   const acceptedAt = cp.connected_at ?? cp.track_started_at;
   const msg = handoffSlackMessage({
@@ -172,6 +179,8 @@ async function postHandoffToSlack(
     conversationUrl: conversationId ? appUrl(`/unibox?c=${conversationId}`) : null,
     handoffId: slackInteractive() ? handoffId : null,
     destination,
+    movedBy: moved?.by ?? null,
+    note: moved?.note ?? null,
   });
   const r = await postToUniboxChannelDetailed(msg);
   // Remember the message, so a decision made in the app can replace its buttons too.
@@ -220,7 +229,7 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
   const admin = createAdminClient();
   const { data } = await admin
     .from("handoffs")
-    .select("id, account_id, provider, target_campaign_id, campaigns(name), prospects(*), campaign_prospects(connected_at, track_started_at)")
+    .select("id, account_id, provider, source, note, requested_by, target_campaign_id, campaigns(name), prospects(*), campaign_prospects(connected_at, track_started_at)")
     .eq("workspace_id", workspaceId)
     .eq("status", "pending")
     .order("created_at")
@@ -236,7 +245,8 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
       h.account_id ? admin.from("conversations").select("id").eq("account_id", h.account_id).eq("prospect_id", p.id).limit(1).maybeSingle() : Promise.resolve({ data: null }),
     ]);
     const destination = await destinationOf(h.provider as string | null, h.target_campaign_id as string);
-    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string, destination);
+    const moved = h.source === "manual" ? { by: await personName(h.requested_by as string | null), note: (h.note as string | null) ?? null } : null;
+    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string, destination, moved);
     if (!r.ok) return { posted, error: r.error };
     posted++;
   }
@@ -275,6 +285,32 @@ export async function sendHandoff(h: HandoffRow, userId: string): Promise<{ ok: 
     .eq("status", "pending");
   return outcome;
 }
+
+/**
+ * A lead a person moved leaves the campaign it was in: the enrollment ends as
+ * handed off (kept, so the history stays) and its scheduled sends are
+ * cancelled. Only active enrollments change; a finished one stays as it was.
+ */
+async function endSourceEnrollment(h: Pick<HandoffRow, "id" | "workspace_id" | "campaign_prospect_id" | "prospect_id">) {
+  const admin = createAdminClient();
+  const { data: ended } = await admin
+    .from("campaign_prospects")
+    .update({ status: "handed_off", handed_off_at: new Date().toISOString(), next_action_at: null })
+    .eq("id", h.campaign_prospect_id)
+    .eq("workspace_id", h.workspace_id)
+    .in("status", ACTIVE_CP)
+    .select("id");
+  if (!ended?.length) return;
+  await admin
+    .from("sending_jobs")
+    .update({ status: "cancelled", last_error: "moved", completed_at: new Date().toISOString() })
+    .eq("campaign_prospect_id", h.campaign_prospect_id)
+    .eq("status", "scheduled")
+    .neq("action", "manual_message");
+  await requestInstantlyRemoval(h.workspace_id, h.prospect_id, "moved_to_campaign");
+}
+
+const ACTIVE_CP = ["unassigned", "pending", "in_progress", "waiting_connection", "paused"];
 
 /**
  * Adds an approved lead to another FoxAim campaign, which may be in another
@@ -318,6 +354,7 @@ export async function sendFoxaimHandoff(h: HandoffRow, userId: string): Promise<
   for (const r of (customRows ?? []) as { key: string; value: string | null }[]) if (r.value) custom[r.key] = r.value;
   const sdr = (sender as { display_name: string | null } | null)?.display_name?.trim();
   if (sdr) custom.sdr_name = sdr;
+  if (h.note?.trim()) custom.redirect_note = h.note.trim();
 
   let result;
   try {
@@ -330,12 +367,19 @@ export async function sendFoxaimHandoff(h: HandoffRow, userId: string): Promise<
     return { ok: false, error: `Could not add the lead to “${t.name}”: ${(e as Error).message}` }; // stays pending: retry
   }
   const note = result.addedToCampaign ? `Added to “${t.name}”` : `Already in “${t.name}”`;
+  const targetProspectId = result.prospectIds[0] ?? null;
+  // The new enrollment remembers the hand-off: the contact cooldown lets it through.
+  if (result.addedToCampaign && targetProspectId) {
+    await admin.from("campaign_prospects").update({ handoff_id: h.id }).eq("campaign_id", t.id).eq("prospect_id", targetProspectId).is("handoff_id", null);
+  }
+  if (h.source === "manual") await endSourceEnrollment(h);
   await admin
     .from("handoffs")
-    .update({ status: "sent", error: null, response: { target_workspace_id: t.workspace_id, target_prospect_id: result.prospectIds[0] ?? null, added: result.addedToCampaign }, ...decided })
+    .update({ status: "sent", error: null, response: { target_workspace_id: t.workspace_id, target_prospect_id: targetProspectId, added: result.addedToCampaign }, ...decided })
     .eq("id", h.id)
     .in("status", ["pending", "failed"]);
-  await recordActivity({ workspaceId: t.workspace_id, kind: "handoff_received", title: `${fullName(p)} was handed off to ${t.name}${sdr ? ` (accepted ${sdr}'s invitation)` : ""}`, campaignId: t.id, prospectId: result.prospectIds[0] ?? null }).catch(() => {});
+  const via = h.source === "manual" ? " (moved by a teammate)" : sdr ? ` (accepted ${sdr}'s invitation)` : "";
+  await recordActivity({ workspaceId: t.workspace_id, kind: "handoff_received", title: `${fullName(p)} was handed off to ${t.name}${via}`, campaignId: t.id, prospectId: targetProspectId }).catch(() => {});
   return { ok: true, note: t.status === "draft" ? `${note} (a draft: they start when it launches)` : note };
 }
 
@@ -363,8 +407,115 @@ export async function decideHandoff(handoffId: string, workspaceId: string, user
     await clearHandoffNotifications(workspaceId, [h.id]);
     return { ok: true, status: "dismissed", note: "Dismissed" };
   }
-  if (h.campaign_prospects?.replied_at) return { ok: true, status: "skipped", note: "They replied in the meantime, so they weren't handed off. Answer them in the Unibox." };
+  if (h.source !== "manual" && h.campaign_prospects?.replied_at) return { ok: true, status: "skipped", note: "They replied in the meantime, so they weren't handed off. Answer them in the Unibox." };
   const r = await sendHandoff(h, userId);
   if (r.ok) await clearHandoffNotifications(workspaceId, [h.id]);
   return r.ok ? { ok: true, status: "sent", note: r.note } : { ok: false, error: r.error };
+}
+
+/** A teammate's name for messages: their profile name, else email, else "A teammate". */
+async function personName(userId: string | null | undefined): Promise<string> {
+  if (!userId) return "A teammate";
+  const { data } = await createAdminClient().from("profiles").select("full_name, email").eq("id", userId).maybeSingle();
+  const p = data as { full_name: string | null; email: string | null } | null;
+  return p?.full_name?.trim() || p?.email || "A teammate";
+}
+
+export type MoveResult = { queued: number; alreadyQueued: number; skipped: number; handoffIds: string[] };
+
+/**
+ * A person moves leads to one or more FoxAim campaigns (e.g. a client's hiring
+ * manager campaign and their own). Each lead and target becomes one manual
+ * hand-off, queued for approval like the ones a hand-off step queues, unless
+ * `announce` is false (the caller approves them right away). Nothing is sent
+ * and the leads stay in their campaign until a hand-off is approved.
+ *
+ * `targetIds` must already be checked: campaigns of the same company the
+ * person may hand off to (see loadHandoffTargets).
+ */
+export async function queueManualHandoffs(opts: {
+  workspaceId: string;
+  userId: string;
+  campaignProspectIds: string[];
+  targetIds: string[];
+  note?: string | null;
+  announce?: boolean;
+}): Promise<MoveResult> {
+  const admin = createAdminClient();
+  const note = opts.note?.trim() || null;
+  const result: MoveResult = { queued: 0, alreadyQueued: 0, skipped: 0, handoffIds: [] };
+  const { data: rows, error } = await admin
+    .from("campaign_prospects")
+    .select("*, prospects(*), campaigns(*)")
+    .eq("workspace_id", opts.workspaceId)
+    .in("id", opts.campaignProspectIds);
+  if (error) throw new Error(error.message);
+
+  const { data: targetRows } = await admin.from("campaigns").select("id, name").in("id", opts.targetIds);
+  const targetName = new Map(((targetRows ?? []) as { id: string; name: string }[]).map((t) => [t.id, t.name]));
+  const mover = opts.announce === false ? "" : await personName(opts.userId);
+
+  for (const row of (rows ?? []) as (CampaignProspect & { prospects: Prospect | null; campaigns: Campaign | null })[]) {
+    const p = row.prospects;
+    const c = row.campaigns;
+    if (!p || !c || p.deleted_at || p.do_not_contact) {
+      result.skipped += opts.targetIds.length;
+      continue;
+    }
+    for (const targetId of opts.targetIds) {
+      if (targetId === row.campaign_id || !targetName.has(targetId)) {
+        result.skipped++;
+        continue;
+      }
+      const { data: inserted, error: insertError } = await admin
+        .from("handoffs")
+        .insert({
+          workspace_id: opts.workspaceId,
+          campaign_id: row.campaign_id,
+          campaign_prospect_id: row.id,
+          prospect_id: p.id,
+          account_id: row.assigned_account_id,
+          provider: "foxaim",
+          source: "manual",
+          target_campaign_id: targetId,
+          key_env: FOXAIM_HANDOFF,
+          profile_url: p.linkedin_url,
+          note,
+          requested_by: opts.userId,
+        })
+        .select("id")
+        .maybeSingle();
+      if (insertError?.code === "23505") {
+        result.alreadyQueued++;
+        continue;
+      }
+      if (insertError || !inserted) throw new Error(`handoff insert failed: ${insertError?.message ?? "no row"}`);
+      const id = (inserted as { id: string }).id;
+      result.queued++;
+      result.handoffIds.push(id);
+      if (opts.announce !== false) {
+        await announceMove(c, row, p, id, handoffDestination("foxaim", targetName.get(targetId)), mover, note).catch((e) =>
+          logger.warn("handoff.announce_failed", { cp: row.id, error: (e as Error).message }),
+        );
+      }
+    }
+  }
+  logger.info("handoff.moves_queued", { workspace: opts.workspaceId, ...result, handoffIds: undefined });
+  return result;
+}
+
+async function announceMove(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string, destination: string, mover: string, note: string | null) {
+  const admin = createAdminClient();
+  const name = fullName(p);
+  const [{ data: sender }, { data: conv }] = await Promise.all([
+    cp.assigned_account_id ? admin.from("linkedin_accounts").select("display_name").eq("id", cp.assigned_account_id).maybeSingle() : Promise.resolve({ data: null }),
+    cp.assigned_account_id
+      ? admin.from("conversations").select("id").eq("account_id", cp.assigned_account_id).eq("prospect_id", p.id).limit(1).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off`, body: `${mover} wants to move them from ${c.name} to ${destination}.`, link: handoffLink(handoffId) }, "member");
+  await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${mover} asked to move ${name} from ${c.name} to ${destination}`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
+  if (slackConfigured()) {
+    await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, handoffId, destination, { by: mover, note });
+  }
 }

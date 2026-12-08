@@ -33,7 +33,7 @@ export type RecentContacts = {
 export async function findRecentContacts(db: SupabaseClient, workspaceId: string, prospectIds: string[], now = new Date()): Promise<RecentContacts> {
   const { data: settings, error } = await db.from("workspace_settings").select("contact_cooldown_days").eq("workspace_id", workspaceId).maybeSingle();
   fail(error);
-  const days = (settings?.contact_cooldown_days as number | undefined) ?? 45;
+  const days = (settings?.contact_cooldown_days as number | undefined) ?? 15;
   const matches = new Map<string, RecentContact>();
   const ids = [...new Set(prospectIds)];
   if (days <= 0 || ids.length === 0) return { days: Math.max(0, days), matches };

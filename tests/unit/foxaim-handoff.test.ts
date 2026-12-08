@@ -43,7 +43,7 @@ describe("hand-off step settings", () => {
   });
 });
 
-function seed(over: { targetStatus?: string; targetWs?: string; targetCompany?: string; existingInTarget?: boolean; dnc?: boolean } = {}) {
+function seed(over: { targetStatus?: string; targetWs?: string; targetCompany?: string; existingInTarget?: boolean; dnc?: boolean; manual?: { note?: string; sourceStatus?: string } } = {}) {
   db = createFakeDb({
     workspaces: [
       { id: SRC_WS, company_id: "co1" },
@@ -56,8 +56,13 @@ function seed(over: { targetStatus?: string; targetWs?: string; targetCompany?: 
     ],
     prospect_custom_fields: [{ prospect_id: "p1", workspace_id: SRC_WS, key: "personalization_line", value: "Loved your dbt talk." }],
     linkedin_accounts: [{ id: "acc-sdr", workspace_id: SRC_WS, display_name: "Dev Shah" }],
-    campaign_prospects: over.existingInTarget ? [{ id: "cp-dst", workspace_id: DST_WS, campaign_id: TARGET, prospect_id: "p-dst", status: "in_progress" }] : [],
-    handoffs: [{ id: "h1", workspace_id: SRC_WS, campaign_id: "c-src", campaign_prospect_id: "cp1", prospect_id: "p1", account_id: "acc-sdr", provider: "foxaim", target_campaign_id: TARGET, key_env: FOXAIM_HANDOFF, profile_url: "https://www.linkedin.com/in/jane", status: "pending", created_at: "" }],
+    campaign_prospects: [
+      ...(over.existingInTarget ? [{ id: "cp-dst", workspace_id: DST_WS, campaign_id: TARGET, prospect_id: "p-dst", status: "in_progress", handoff_id: null }] : []),
+      ...(over.manual ? [{ id: "cp1", workspace_id: SRC_WS, campaign_id: "c-src", prospect_id: "p1", status: over.manual.sourceStatus ?? "in_progress", next_action_at: "2026-12-09T10:00:00Z" }] : []),
+    ],
+    sending_jobs: over.manual ? [{ id: "j1", campaign_prospect_id: "cp1", action: "message", status: "scheduled" }, { id: "j2", campaign_prospect_id: "cp1", action: "manual_message", status: "scheduled" }] : [],
+    instantly_pushes: [],
+    handoffs: [{ id: "h1", workspace_id: SRC_WS, campaign_id: "c-src", campaign_prospect_id: "cp1", prospect_id: "p1", account_id: "acc-sdr", provider: "foxaim", target_campaign_id: TARGET, key_env: FOXAIM_HANDOFF, profile_url: "https://www.linkedin.com/in/jane", status: "pending", created_at: "", ...(over.manual ? { source: "manual", note: over.manual.note ?? null, requested_by: "u1" } : { source: "step" }) }],
   });
 }
 const handoff = () => db.tables.handoffs[0] as never;
@@ -71,7 +76,7 @@ describe("approving a hand-off to a FoxAim campaign", () => {
     expect(created).toMatchObject({ first_name: "Jane", email: "jane@acme.com", linkedin_url_normalized: "linkedin.com/in/jane", source: "handoff" });
     const fields = Object.fromEntries(db.tables.prospect_custom_fields.filter((f) => f.prospect_id === created.id).map((f) => [f.key, f.value]));
     expect(fields).toEqual({ personalization_line: "Loved your dbt talk.", sdr_name: "Dev Shah" });
-    expect(db.tables.campaign_prospects).toEqual([expect.objectContaining({ workspace_id: DST_WS, campaign_id: TARGET, prospect_id: created.id, status: "unassigned" })]);
+    expect(db.tables.campaign_prospects).toEqual([expect.objectContaining({ workspace_id: DST_WS, campaign_id: TARGET, prospect_id: created.id, status: "unassigned", handoff_id: "h1" })]);
     expect(db.tables.handoffs[0]).toMatchObject({ status: "sent", decided_by: "u1", error: null });
   });
 
@@ -79,6 +84,8 @@ describe("approving a hand-off to a FoxAim campaign", () => {
     seed({ existingInTarget: true });
     expect(await sendHandoff(handoff(), "u1")).toEqual({ ok: true, note: "Already in “Tamir · Data Engineers”" });
     expect(db.tables.campaign_prospects).toHaveLength(1);
+    // Someone already in the target keeps their enrollment as it was.
+    expect(db.tables.campaign_prospects[0].handoff_id).toBeNull();
   });
 
   it("never crosses into another company", async () => {
@@ -98,5 +105,32 @@ describe("approving a hand-off to a FoxAim campaign", () => {
   it("says when the target is still a draft", async () => {
     seed({ targetStatus: "draft" });
     expect(await sendHandoff(handoff(), "u1")).toMatchObject({ ok: true, note: expect.stringMatching(/draft: they start when it launches/) });
+  });
+});
+
+describe("approving a lead a teammate moved (manual hand-off)", () => {
+  it("adds them with the redirect note and ends their old enrollment", async () => {
+    seed({ manual: { note: "A different role may fit you better." } });
+    expect(await sendHandoff(handoff(), "u1")).toMatchObject({ ok: true });
+    const created = db.tables.prospects.find((p) => p.workspace_id === DST_WS)!;
+    const fields = Object.fromEntries(db.tables.prospect_custom_fields.filter((f) => f.prospect_id === created.id).map((f) => [f.key, f.value]));
+    expect(fields.redirect_note).toBe("A different role may fit you better.");
+    const source = db.tables.campaign_prospects.find((c) => c.id === "cp1")!;
+    expect(source).toMatchObject({ status: "handed_off", next_action_at: null });
+    expect(db.tables.sending_jobs.find((j) => j.id === "j1")).toMatchObject({ status: "cancelled", last_error: "moved" });
+    expect(db.tables.sending_jobs.find((j) => j.id === "j2")!.status).toBe("scheduled");
+  });
+
+  it("leaves a finished enrollment as it was", async () => {
+    seed({ manual: { sourceStatus: "replied" } });
+    expect(await sendHandoff(handoff(), "u1")).toMatchObject({ ok: true });
+    expect(db.tables.campaign_prospects.find((c) => c.id === "cp1")!.status).toBe("replied");
+    expect(db.tables.sending_jobs.find((j) => j.id === "j1")!.status).toBe("scheduled");
+  });
+
+  it("says who moved them in Slack", () => {
+    const m = handoffSlackMessage({ prospectName: "Jane Doe", profileUrl: "u", senderName: "Dev Shah", campaignName: "Procense_Full-stack SWE", waitedMinutes: 30, reviewUrl: "/handoffs", handoffId: "h1", destination: handoffDestination("foxaim", "HealthLeap SWE"), movedBy: "Andy", note: "Different role" });
+    expect(m.text).toBe("Andy wants to move Jane Doe from Procense_Full-stack SWE to the FoxAim campaign “HealthLeap SWE”. Approve the hand-off?");
+    expect(JSON.stringify(m.blocks)).toContain("Note: “Different role”");
   });
 });

@@ -96,11 +96,20 @@ export function handoffSlackMessage(h: {
   handoffId?: string | null;
   /** Where approving sends the lead (default "Aimfox"), see handoffDestination. */
   destination?: string;
+  /** A person moved the lead (a manual hand-off): their name, instead of the accept-and-wait wording. */
+  movedBy?: string | null;
+  /** The redirect note they wrote, if any. */
+  note?: string | null;
 }) {
   const dest = h.destination ?? "Aimfox";
   const waited = h.waitedMinutes >= 120 ? `${Math.round(h.waitedMinutes / 60)} hours` : `${h.waitedMinutes} minutes`;
   const who = `<${h.profileUrl}|${esc(h.prospectName)}>`;
-  const text = `${h.prospectName} accepted${h.senderName ? ` ${h.senderName}'s` : " the"} invitation (${h.campaignName}) and hasn't replied in ${waited}. Approve the hand-off to ${dest}?`;
+  const text = h.movedBy
+    ? `${h.movedBy} wants to move ${h.prospectName} from ${h.campaignName} to ${dest}. Approve the hand-off?`
+    : `${h.prospectName} accepted${h.senderName ? ` ${h.senderName}'s` : " the"} invitation (${h.campaignName}) and hasn't replied in ${waited}. Approve the hand-off to ${dest}?`;
+  const summary = h.movedBy
+    ? `*${esc(h.movedBy)}* wants to move *${who}* from ${esc(h.campaignName)} to ${esc(dest)}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}${h.note ? `\nNote: “${esc(h.note.slice(0, 300))}”` : ""}\nApprove the hand-off?`
+    : `*${who}* accepted${h.senderName ? ` *${esc(h.senderName)}*'s` : " the"} invitation and hasn't replied in ${waited}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}\nCampaign: ${esc(h.campaignName)}. Approve the hand-off to ${esc(dest)}?`;
   const buttons: unknown[] = h.handoffId
     ? [
         {
@@ -128,7 +137,7 @@ export function handoffSlackMessage(h: {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `*${who}* accepted${h.senderName ? ` *${esc(h.senderName)}*'s` : " the"} invitation and hasn't replied in ${waited}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}\nCampaign: ${esc(h.campaignName)}. Approve the hand-off to ${esc(dest)}?`,
+          text: summary,
         },
       },
       { type: "actions", elements: buttons },

@@ -17,6 +17,7 @@ import { describeSenderRule } from "@/lib/campaigns/step-senders";
 import { CampaignControls } from "./controls";
 import { SendersPanel } from "./senders-panel";
 import { CampaignProspects, type Invite } from "./prospects";
+import { loadHandoffTargets } from "@/lib/handoffs/targets";
 import { FirstDegreeBanner } from "./first-degree-banner";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { findRecentContacts } from "@/lib/campaigns/recent-contact";
@@ -322,6 +323,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
           rows={rows.map((r) => ({ id: r.id, status: r.status, connection: r.connection_status, replied: Boolean(r.replied_at), intent: r.reply_intent, assigned: r.assigned_account_id, step: r.current_step, error: r.last_error, invite: invites.get(r.id) ?? null, prospect: r.prospects }))}
           senders={senderViews.map((s) => ({ id: s.account.id, name: s.account.display_name ?? "Account" }))}
           canManage={canManage}
+          moveTargets={canManage ? await loadHandoffTargets(workspace.company_id, id) : []}
         />
       )}
     </PageBody>

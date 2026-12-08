@@ -212,7 +212,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     const body = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }))).json();
     expect(body.summary.recently_contacted).toBe(2);
     expect(body.recently_contacted).toMatchObject({
-      days: 45, count: 2, will_skip: 1,
+      days: 15, count: 2, will_skip: 1,
       by_account: [
         { account_id: "acc2", name: "Amy", count: 1, is_campaign_sender: false },
         { account_id: "acc1", name: "Mike", count: 1, is_campaign_sender: true },
@@ -222,7 +222,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
       ["https://www.linkedin.com/in/amy-lead", "Amy"],
       ["https://www.linkedin.com/in/mike-lead", "Mike"],
     ]);
-    expect(body.recently_contacted.suggestion).toMatch(/2 leads were contacted by one of your accounts in the last 45 days .*1 go to the same account here; 1 will be skipped/);
+    expect(body.recently_contacted.suggestion).toMatch(/2 leads were contacted by one of your accounts in the last 15 days .*1 go to the same account here; 1 will be skipped/);
 
     db.tables.workspace_settings[0].contact_cooldown_days = 0;
     const off = await (await send(post(`/api/v1/campaigns/${CAMP}/prospects`, { prospects: leads, dry_run: true }))).json();
