@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { AlertTriangle, ArrowLeft, AtSign, Check, Rocket, Shuffle, UserRoundCheck, Hand } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -26,12 +26,12 @@ import { describeTriggers, STEP_TRACKS, stepsForTrack, trackOf, triggersOf, TRAC
 import { estimateWorkload } from "@/lib/campaigns/assignment";
 import { extractVariables, missingVariablesFor, SAMPLE_PROSPECT, STANDARD_VARIABLES, type ProspectVariables } from "@/lib/personalization";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
-import { addExistingProspects, launchCampaign, saveCampaignDetails, saveSteps, setCampaignEmailAccount, setCampaignOwners, setCampaignSenders } from "@/app/(app)/campaigns/actions";
+import { addExistingProspects, launchCampaign, loadReviewSample, saveCampaignDetails, saveSteps, setCampaignEmailAccount, setCampaignOwners, setCampaignSenders } from "@/app/(app)/campaigns/actions";
 import { SpintaxEditor } from "@/components/spintax-editor";
 
 const STEPS = ["Details", "Senders", "Prospects", "Sequence", "Review & launch"];
 
-type SampleProspect = { id: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; linkedin_url: string; email?: string | null; custom: Record<string, string> };
+import type { ProspectGroup, SampleProspect } from "@/lib/campaigns/builder-data";
 
 type Props = {
   initialStep: number;
@@ -44,11 +44,13 @@ type Props = {
   settings: AccountSettings[];
   templates: Template[];
   tags: { id: string; name: string }[];
-  prospects: { id: string; status: string; assigned: string | null; track?: string; step?: number }[];
+  /** Prospect counts by track, status and sender. */
+  prospectGroups: ProspectGroup[];
   customFields: string[];
   /** FoxAim campaigns a hand-off step may target. */
   handoffTargets?: import("@/lib/handoffs/shared").HandoffTarget[];
-  sample: SampleProspect[];
+  /** One prospect for message previews; the review step loads a larger sample itself. */
+  previewSample: SampleProspect[];
   aiMode: "gemini" | "claude" | "mock" | "off";
   draftMode: "openai" | "mock" | "off";
 };
@@ -94,17 +96,35 @@ export function CampaignBuilder(p: Props) {
   const hasEmailStep = steps.some((s) => s.action === "email" && (trackOf(s) === "main" || isTrackActive(triggers, trackOf(s))));
   const mailbox = p.emailAccounts.find((m) => m.id === emailAccountId) ?? null;
   const live = p.campaign.status !== "draft";
+  const groups = p.prospectGroups;
+  const sumOf = (list: ProspectGroup[]) => list.reduce((n, g) => n + g.n, 0);
+  const totalProspects = sumOf(groups);
   const lockedTracks = Object.fromEntries(
-    STEP_TRACKS.map((t) => [t, live && p.prospects.some((x) => (x.track ?? "main") === t && (t !== "main" || !["pending", "unassigned"].includes(x.status)))]),
+    STEP_TRACKS.map((t) => [t, live && groups.some((x) => x.n > 0 && x.track === t && (t !== "main" || !["pending", "unassigned"].includes(x.status)))]),
   ) as Record<StepTrack, boolean>;
   // Who a step added at the end of a live track would still reach.
   const lockedReach = Object.fromEntries(
     STEP_TRACKS.map((t) => {
-      const on = p.prospects.filter((x) => (x.track ?? "main") === t);
-      return [t, { active: on.filter((x) => ["pending", "in_progress", "waiting_connection", "paused"].includes(x.status)).length, finished: on.filter((x) => x.status === "completed").length }];
+      const on = groups.filter((x) => x.track === t);
+      return [t, { active: sumOf(on.filter((x) => ["pending", "in_progress", "waiting_connection", "paused"].includes(x.status))), finished: sumOf(on.filter((x) => x.status === "completed")) }];
     }),
   ) as Record<StepTrack, { active: number; finished: number }>;
-  const firstSample: ProspectVariables = p.sample[0] ? { ...p.sample[0], custom: p.sample[0].custom } : SAMPLE_PROSPECT;
+  const firstSample: ProspectVariables = p.previewSample[0] ? { ...p.previewSample[0], custom: p.previewSample[0].custom } : SAMPLE_PROSPECT;
+
+  // The review step's sample (up to 1,000 prospects) is loaded only while that step is open,
+  // and again each time it opens, since prospects may have been imported in between.
+  const [sample, setSample] = useState<SampleProspect[] | null>(null);
+  useEffect(() => {
+    if (step !== 5) return;
+    let cancelled = false;
+    loadReviewSample({ id: p.campaign.id }).then((r) => {
+      if (!cancelled) setSample(r.ok ? r.data : []);
+    });
+    return () => {
+      cancelled = true;
+      setSample(null);
+    };
+  }, [step, p.campaign.id]);
 
   // What the server last saw, per part, so moving between steps only saves what changed.
   // Every save revalidates and re-renders this whole page, so skipping no-op saves matters.
@@ -183,10 +203,10 @@ export function CampaignBuilder(p: Props) {
 
   // ---------------- review computations
   const assignedCounts = new Map<string, number>();
-  p.prospects.forEach((x) => x.assigned && assignedCounts.set(x.assigned, (assignedCounts.get(x.assigned) ?? 0) + 1));
-  const unassigned = p.prospects.filter((x) => !x.assigned).length;
+  groups.forEach((x) => x.assigned && assignedCounts.set(x.assigned, (assignedCounts.get(x.assigned) ?? 0) + x.n));
+  const unassigned = sumOf(groups.filter((x) => !x.assigned));
   const workload = estimateWorkload({
-    prospects: p.prospects.length,
+    prospects: totalProspects,
     stepsPerProspect: mainSteps.length,
     hasConnectionStep: mainSteps.some((s) => s.action === "connection_request"),
     senders: selectedAccounts.filter((a) => a.status === "running" && !a.is_paused).map((a) => {
@@ -196,21 +216,22 @@ export function CampaignBuilder(p: Props) {
   });
   const usedVars = [...new Set(steps.filter((s) => !s.ai_mode).flatMap((s) => extractVariables(`${s.body} ${s.subject ?? ""}`)))];
   const missingStats = usedVars
-    .map((v) => ({ v, missing: p.sample.filter((s) => missingVariablesFor(`{{${v}}}`, s).length > 0).length }))
+    .map((v) => ({ v, missing: (sample ?? []).filter((s) => missingVariablesFor(`{{${v}}}`, s).length > 0).length }))
     .filter((x) => x.missing > 0);
   const warnings: string[] = [];
   if (selectedAccounts.length === 0) warnings.push("No sender accounts selected.");
   selectedAccounts.filter((a) => a.status !== "running").forEach((a) => warnings.push(`${a.display_name ?? "An account"} is ${a.status}. It won't send until reconnected.`));
   selectedAccounts.filter((a) => a.is_paused).forEach((a) => warnings.push(`${a.display_name ?? "An account"} is paused.`));
-  if (p.prospects.length === 0) warnings.push("No prospects in this campaign yet.");
+  if (totalProspects === 0) warnings.push("No prospects in this campaign yet.");
   if (details.assignment_mode === "manual" && unassigned > 0) warnings.push(`${unassigned} prospects have no sender assigned and won't be contacted until you assign them.`);
   issues.filter((i) => i.level === "warning").forEach((i) => warnings.push(issueLabel(i)));
   if (hasEmailStep && mailbox && (mailbox.status !== "running" || mailbox.is_paused)) warnings.push(`${mailbox.email_address ?? "The email account"} is ${mailbox.is_paused ? "paused" : mailbox.status}. Emails wait until it's healthy again.`);
-  const noEmail = p.sample.filter((x) => !x.email?.trim()).length;
-  if (hasEmailStep && noEmail > 0) warnings.push(`${noEmail} of ${p.sample.length} sampled prospects have no email address: they skip the email step (unless their LinkedIn profile shares one) and continue the sequence.`);
-  missingStats.forEach((m) => warnings.push(`{{${m.v}}} is empty for ${m.missing} of ${p.sample.length} sampled prospects: they will be ${details.missing_variable_policy === "fallback" && details.variable_fallbacks[m.v] ? `sent the fallback “${details.variable_fallbacks[m.v]}”` : "skipped"}.`));
+  const sampleSize = sample?.length ?? 0;
+  const noEmail = (sample ?? []).filter((x) => !x.email?.trim()).length;
+  if (hasEmailStep && noEmail > 0) warnings.push(`${noEmail} of ${sampleSize} sampled prospects have no email address: they skip the email step (unless their LinkedIn profile shares one) and continue the sequence.`);
+  missingStats.forEach((m) => warnings.push(`{{${m.v}}} is empty for ${m.missing} of ${sampleSize} sampled prospects: they will be ${details.missing_variable_policy === "fallback" && details.variable_fallbacks[m.v] ? `sent the fallback “${details.variable_fallbacks[m.v]}”` : "skipped"}.`));
   const blocking = issues.filter((i) => i.level === "error");
-  const canLaunch = blocking.length === 0 && selectedAccounts.some((a) => a.status === "running" && !a.is_paused) && p.prospects.length > 0;
+  const canLaunch = blocking.length === 0 && selectedAccounts.some((a) => a.status === "running" && !a.is_paused) && totalProspects > 0;
 
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-8">
@@ -401,7 +422,7 @@ export function CampaignBuilder(p: Props) {
           <div className="space-y-6">
             <div className="flex items-center justify-between rounded-xl border px-4 py-3">
               <div>
-                <p className="text-sm font-medium">{p.prospects.length.toLocaleString()} prospects in this campaign</p>
+                <p className="text-sm font-medium">{totalProspects.toLocaleString()} prospects in this campaign</p>
                 <p className="text-xs text-muted-foreground">{unassigned} not yet assigned to a sender{details.assignment_mode === "round_robin" ? " (assigned automatically on launch)" : ""}</p>
               </div>
               {p.campaign.status !== "draft" && <Button variant="outline" size="sm" asChild><Link href={`/campaigns/${p.campaign.id}?tab=prospects`}>Manage prospects</Link></Button>}
@@ -472,7 +493,7 @@ export function CampaignBuilder(p: Props) {
           <div className="space-y-5">
             <div className="grid gap-3 sm:grid-cols-3">
               <Summary label="Senders" value={selectedAccounts.length} />
-              <Summary label="Prospects" value={p.prospects.length} />
+              <Summary label="Prospects" value={totalProspects} />
               <Summary label="Estimated duration" value={workload.days === null ? "—" : `~${workload.days} working day${workload.days === 1 ? "" : "s"}`} hint={`${workload.actions.toLocaleString()} actions at configured limits`} />
             </div>
             <div className="rounded-xl border">
@@ -541,6 +562,7 @@ export function CampaignBuilder(p: Props) {
                 {warnings.map((w, i) => <p key={i} className="flex gap-2 text-sm"><AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />{w}</p>)}
               </div>
             )}
+            {sample === null && totalProspects > 0 && <p className="text-xs text-muted-foreground">Checking prospects for missing variables and email addresses…</p>}
           </div>
         )}
       </div>

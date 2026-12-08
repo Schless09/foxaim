@@ -18,6 +18,7 @@ import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
 import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
 import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
+import { loadProspectSample } from "@/lib/campaigns/builder-data";
 
 const audience = z.enum(CAMPAIGN_AUDIENCES, { error: AUDIENCE_REQUIRED });
 
@@ -317,6 +318,12 @@ export const removeCampaignProspects = action(z.object({ id: z.string().uuid(), 
   check(await supabase.from("campaign_prospects").delete().eq("campaign_id", id).eq("workspace_id", campaign.workspace_id).in("id", campaignProspectIds));
   refresh(id);
   return { ok: true };
+});
+
+/** Prospects the builder's review step checks for missing variables and email addresses. Loaded only when that step opens. */
+export const loadReviewSample = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
+  const { supabase, campaign } = await loadCampaign(id);
+  return loadProspectSample(supabase, campaign.id, 1000);
 });
 
 export const launchCampaign = action(z.object({ id: z.string().uuid() }), async ({ id }) => {
