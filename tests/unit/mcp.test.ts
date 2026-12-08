@@ -68,7 +68,7 @@ describe("MCP server", () => {
     expect(client.getServerVersion()?.name).toBe("foxaim");
     expect(client.getInstructions()).toMatch(/dry_run=true/);
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["add_prospects_to_campaign", "get_campaign", "list_campaigns", "list_templates", "tag_prospects", "whoami"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["add_prospects_to_campaign", "get_campaign", "list_campaigns", "list_templates", "set_prospect_emails", "tag_prospects", "whoami"]);
     const add = tools.find((t) => t.name === "add_prospects_to_campaign")!;
     expect(add.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: true });
     expect(add.description).toMatch(/dry_run defaults to true here/);

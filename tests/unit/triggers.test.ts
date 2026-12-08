@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDb, type FakeDb } from "../stubs/fake-supabase";
-import { decideAccept, decideReply, decideTimeout, DEFAULT_TRIGGERS, describeTriggers, orderByTrack, stepsForTrack, triggersOf, waitsForConnection } from "@/lib/campaigns/triggers";
+import { decideAccept, decideReply, decideTimeout, DEFAULT_TRIGGERS, describeTriggers, orderByTrack, stepsForTrack, triggersOf, waitsForConnection, withdrawDays } from "@/lib/campaigns/triggers";
 import { isAppendOnly, validateCampaign, type StepInput } from "@/lib/campaigns/sequence";
 
 let db: FakeDb;
@@ -32,6 +32,11 @@ describe("trigger decisions", () => {
     expect(decideTimeout({ rule: "stop", track: "main", status: "waiting_connection", notAcceptedSteps: 0 })).toBe("stop");
     expect(decideTimeout({ rule: "branch", track: "main", status: "in_progress", notAcceptedSteps: 1 })).toBe("branch");
     expect(decideTimeout({ rule: "branch", track: "accepted", status: "in_progress", notAcceptedSteps: 1 })).toBe("none");
+    // a main sequence that ended with the invitation is "completed": it still starts the "not accepted" steps...
+    expect(decideTimeout({ rule: "branch", track: "main", status: "completed", notAcceptedSteps: 1 })).toBe("branch");
+    // ...but is left alone when the timeout just ends the sequence, or after a reply
+    expect(decideTimeout({ rule: "stop", track: "main", status: "completed", notAcceptedSteps: 0 })).toBe("none");
+    expect(decideTimeout({ rule: "branch", track: "main", status: "replied", notAcceptedSteps: 1 })).toBe("none");
   });
 
   it("emails wait for acceptance only on the main track in continue mode", () => {
@@ -125,6 +130,13 @@ describe("transitions", () => {
     expect(db.tables.campaign_prospects[0]).toMatchObject({ track: "not_accepted", status: "in_progress", current_step: 0 });
   });
 
+  it("a completed main sequence (just the invitation) still branches on timeout", async () => {
+    db.tables.campaigns[0].on_not_accepted = "branch";
+    Object.assign(db.tables.campaign_prospects[0], { connection_status: "pending", status: "completed", invited_at: "2026-10-01T00:00:00.000Z" });
+    expect(await applyInviteTimeouts(campaign({ on_not_accepted: "branch" }) as never, new Date(AT))).toBe(1);
+    expect(db.tables.campaign_prospects[0]).toMatchObject({ track: "not_accepted", status: "in_progress", current_step: 0, completed_at: null });
+  });
+
   it("invitation timeouts end the sequence by default", async () => {
     Object.assign(db.tables.campaign_prospects[0], { connection_status: "pending", status: "waiting_connection", invited_at: "2026-10-01T00:00:00.000Z" });
     await applyInviteTimeouts(campaign() as never, new Date(AT));
@@ -150,6 +162,15 @@ describe("transitions", () => {
     expect(await queueInviteWithdrawals(campaign({ withdraw_on_timeout: false }) as never, new Date(AT))).toBe(0);
   });
 
+  it("withdraws on its own day when withdraw_after_days is set", async () => {
+    // invited 5 days before AT: past a 3 day timeout, but not the 10 day withdrawal
+    Object.assign(db.tables.campaign_prospects[0], { workspace_id: "w1", assigned_account_id: "acc1", connection_status: "pending", status: "completed", invited_at: "2026-11-27T10:00:00.000Z", invite_withdrawn_at: null });
+    const c = campaign({ on_not_accepted: "branch", invite_timeout_days: 3, withdraw_after_days: 10 });
+    expect(await queueInviteWithdrawals(c as never, new Date(AT))).toBe(0);
+    db.tables.campaign_prospects[0].invited_at = "2026-11-20T10:00:00.000Z";
+    expect(await queueInviteWithdrawals(c as never, new Date(AT))).toBe(1);
+  });
+
   it("a queued withdrawal survives the steps changing", async () => {
     db.tables.sending_jobs.push({ id: "w1", campaign_prospect_id: "cp1", action: "withdraw_invite", status: "scheduled" });
     db.tables.campaigns[0].on_accept = "branch";
@@ -166,6 +187,14 @@ describe("withdrawing invitations on timeout", () => {
   });
   it("keeps a campaign's own choice", () => {
     expect(triggersOf({ withdraw_on_timeout: false, invite_timeout_days: 30 })).toMatchObject({ withdraw_on_timeout: false, invite_timeout_days: 30 });
+  });
+  it("withdraws on the timeout day unless withdraw_after_days says otherwise", () => {
+    expect(withdrawDays(DEFAULT_TRIGGERS)).toBe(10);
+    expect(withdrawDays({ invite_timeout_days: 3, withdraw_after_days: 10 })).toBe(10);
+    expect(triggersOf({ invite_timeout_days: 3, withdraw_after_days: null }).withdraw_after_days).toBeNull();
+    expect(describeTriggers({ ...DEFAULT_TRIGGERS, on_not_accepted: "branch", invite_timeout_days: 3, withdraw_after_days: 10 })).toEqual(
+      expect.arrayContaining(["Not accepted in 3 days: run the “If not accepted” steps", "Invitation withdrawn after 10 days if still pending"]),
+    );
   });
   it("says so in the summary", () => {
     expect(describeTriggers(DEFAULT_TRIGGERS)).toContain("Not accepted in 10 days: withdraw the invitation and end");

@@ -10,7 +10,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import type { Campaign, CampaignStep } from "@/lib/db/types";
-import { decideAccept, decideTimeout, stepsForTrack, triggersOf, type ReplyChannel, type StepTrack } from "./triggers";
+import { decideAccept, decideTimeout, stepsForTrack, triggersOf, withdrawDays, type ReplyChannel, type StepTrack } from "./triggers";
 import { branchStart, INTENT_LABEL, resolveReplyAction, snoozeUntil, type ReplyRoutes } from "./intents";
 import type { ReplyClassification } from "@/lib/ai/reply-classifier";
 import { supersede } from "./drafts";
@@ -143,18 +143,23 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   return "none";
 }
 
-/** Invitations pending longer than the campaign's timeout: end the sequence or start the "not accepted" steps. */
+/**
+ * Invitations pending longer than the campaign's timeout: end the sequence or
+ * start the "not accepted" steps. With "not accepted" steps, enrollments whose
+ * main sequence already completed (it ended with the invitation) qualify too.
+ */
 export async function applyInviteTimeouts(c: Campaign, now: Date) {
   const admin = createAdminClient();
   const t = triggersOf(c);
   const cutoff = new Date(now.getTime() - t.invite_timeout_days * 86400_000).toISOString();
+  const statuses = ["pending", "in_progress", "waiting_connection", ...(t.on_not_accepted === "branch" ? ["completed"] : [])];
   const { data } = await admin
     .from("campaign_prospects")
     .select(CP_COLS)
     .eq("campaign_id", c.id)
     .eq("track", "main")
     .eq("connection_status", "pending")
-    .in("status", ["pending", "in_progress", "waiting_connection"])
+    .in("status", statuses)
     .lt("invited_at", cutoff)
     .limit(500);
   if (!data?.length) return 0;
@@ -200,7 +205,7 @@ export async function queueInviteWithdrawals(c: Campaign, now: Date) {
     .eq("status", "cancelled")
     .not("last_error", "in", `(${WITHDRAW_FINAL.join(",")})`);
 
-  const cutoff = new Date(now.getTime() - t.invite_timeout_days * 86400_000).toISOString();
+  const cutoff = new Date(now.getTime() - withdrawDays(t) * 86400_000).toISOString();
   const { data } = await admin
     .from("campaign_prospects")
     .select("id, workspace_id, prospect_id, assigned_account_id, replied_at, status")

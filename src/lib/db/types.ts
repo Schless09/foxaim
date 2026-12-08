@@ -107,8 +107,11 @@ export type EmailAccount = {
 };
 
 export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
-/** "handoff" contacts no one: it queues the lead for approval to move it to Aimfox (see lib/handoffs). */
-export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email" | "handoff";
+/**
+ * "handoff" contacts no one: it queues the lead for approval to move it to Aimfox (see lib/handoffs).
+ * "instantly" contacts no one on LinkedIn: it adds the lead to an Instantly campaign (see lib/instantly/step).
+ */
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email" | "handoff" | "instantly";
 
 export type Campaign = {
   id: string;
@@ -141,6 +144,8 @@ export type Campaign = {
   on_not_accepted: "stop" | "branch";
   invite_timeout_days: number;
   withdraw_on_timeout: boolean;
+  /** When to withdraw a pending invitation; null = at invite_timeout_days. */
+  withdraw_after_days?: number | null;
   on_linkedin_reply: "stop" | "continue" | "branch";
   on_email_reply: "stop" | "continue" | "branch";
   launched_at: string | null;

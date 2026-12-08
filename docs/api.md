@@ -25,7 +25,7 @@ working if they lose the manager role there, or when it is revoked or expires.
 |---|---|
 | `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id`, `GET /templates` |
 | `prospects:read` | `GET /prospects`, `GET /network` |
-| `prospects:write` | `POST /campaigns/:id/prospects`, `POST /prospects/tags` |
+| `prospects:write` | `POST /campaigns/:id/prospects`, `POST /prospects/tags`, `POST /prospects/emails` |
 
 Rate limit: 120 requests per minute per key. Over the limit you get `429` with a
 `Retry-After` header.
@@ -330,6 +330,20 @@ Needs `prospects:write`.
 
 Send `prospect_ids`, `linkedin_urls` or both (up to 500 each) and 1 to 10 `tags`.
 Response: `{ "tagged": 1, "tags": ["Hot lead"], "not_found": [] }`.
+
+### `POST /prospects/emails`
+
+Store email addresses on existing prospects. Needs `prospects:write`.
+
+```json
+{ "prospects": [{ "linkedin_url": "https://www.linkedin.com/in/jane-doe", "email": "jane@example.com" }], "overwrite": false }
+```
+
+Identify each prospect by `prospect_id` or `linkedin_url` (up to 500 per call).
+By default only missing emails are filled; `overwrite: true` replaces existing
+ones. Prospects waiting on a campaign's "Add to Instantly" step for an email
+resume right away, so this leads to real email outreach.
+Response: `{ "updated": 1, "unchanged": 0, "kept_existing": 0, "resumed": 1, "invalid_emails": [], "not_found": [] }`.
 
 ### `GET /templates`
 

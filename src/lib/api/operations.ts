@@ -15,7 +15,7 @@ import type { ApiKeyScope } from "@/lib/db/types";
 import { MAX_INGEST_BATCH } from "@/lib/prospects/ingest";
 import type { ApiContext } from "./auth";
 import { addProspectsBody, addProspectsToCampaign, getCampaign, listCampaigns, listCampaignsQuery, whoAmI } from "./v1";
-import { findProspects, findProspectsInput, listTemplates, listTemplatesInput, tagProspects, tagProspectsInput } from "./library";
+import { findProspects, findProspectsInput, listTemplates, listTemplatesInput, setProspectEmails, setProspectEmailsInput, tagProspects, tagProspectsInput } from "./library";
 import { FUNDING_STAGES, findConnections, MATCH_CONFIDENCES, NETWORK_SORTS, NETWORK_STATUSES, SIZE_BANDS } from "@/lib/network";
 
 const findConnectionsInput = z.object({
@@ -186,6 +186,20 @@ export const OPERATIONS: Operation[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     covers: ["setProspectTags"],
     handler: (ctx, input) => tagProspects(ctx, input),
+  }),
+
+  op({
+    name: "set_prospect_emails",
+    title: "Set prospect emails",
+    description:
+      "Store email addresses on existing prospects, identified by id or LinkedIn URL (up to 500 per call). By default only missing emails are filled; set overwrite to replace an existing one. Prospects waiting on a campaign's \"Add to Instantly\" step for an email resume right away, which adds them to that Instantly campaign and leads to real email outreach. Returns counts, invalid emails and prospects that weren't found.",
+    method: "POST",
+    path: "/prospects/emails",
+    scope: "prospects:write",
+    input: setProspectEmailsInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    covers: [],
+    handler: (ctx, input) => setProspectEmails(ctx, input),
   }),
 
   op({

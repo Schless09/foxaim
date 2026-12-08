@@ -29,14 +29,16 @@ export type CampaignTriggers = {
   invite_timeout_days: number;
   /** Withdraw the LinkedIn invitation when it times out (keeps pending invitations low). */
   withdraw_on_timeout: boolean;
+  /** Withdraw after this many days instead of invite_timeout_days (null = same day as the timeout). */
+  withdraw_after_days: number | null;
   on_linkedin_reply: ReplyRule;
   on_email_reply: ReplyRule;
   /** Intent → route (see ./intents). Missing intents use their default route. */
   reply_routes: Record<string, string>;
 };
 
-export const DEFAULT_TRIGGERS: CampaignTriggers = { on_accept: "continue", on_not_accepted: "stop", invite_timeout_days: 10, withdraw_on_timeout: true, on_linkedin_reply: "stop", on_email_reply: "stop", reply_routes: {} };
-export const TRIGGER_KEY: Record<TriggerTrack, Exclude<keyof CampaignTriggers, "invite_timeout_days" | "withdraw_on_timeout" | "reply_routes">> = {
+export const DEFAULT_TRIGGERS: CampaignTriggers = { on_accept: "continue", on_not_accepted: "stop", invite_timeout_days: 10, withdraw_on_timeout: true, withdraw_after_days: null, on_linkedin_reply: "stop", on_email_reply: "stop", reply_routes: {} };
+export const TRIGGER_KEY: Record<TriggerTrack, Exclude<keyof CampaignTriggers, "invite_timeout_days" | "withdraw_on_timeout" | "withdraw_after_days" | "reply_routes">> = {
   accepted: "on_accept",
   not_accepted: "on_not_accepted",
   linkedin_reply: "on_linkedin_reply",
@@ -139,17 +141,29 @@ export function decideAccept(args: { rule: CampaignTriggers["on_accept"]; track:
   return args.status === "waiting_connection" ? "resume" : "none";
 }
 
-/** What the invitation timeout does. */
+/** Days after the invitation when it's withdrawn (when withdrawing is on). */
+export const withdrawDays = (t: Pick<CampaignTriggers, "invite_timeout_days" | "withdraw_after_days">) => t.withdraw_after_days ?? t.invite_timeout_days;
+
+/**
+ * What the invitation timeout does. A main sequence that ends with the
+ * invitation completes as soon as it's sent, so a "completed" enrollment whose
+ * invitation is still pending also starts the "not accepted" steps.
+ */
 export function decideTimeout(args: { rule: CampaignTriggers["on_not_accepted"]; track: StepTrack; status: string; notAcceptedSteps: number }): "branch" | "stop" | "none" {
-  if (args.track !== "main" || !OPEN.includes(args.status)) return "none";
-  return args.rule === "branch" && args.notAcceptedSteps > 0 ? "branch" : "stop";
+  if (args.track !== "main") return "none";
+  const branch = args.rule === "branch" && args.notAcceptedSteps > 0;
+  if (args.status === "completed") return branch ? "branch" : "none";
+  if (!OPEN.includes(args.status)) return "none";
+  return branch ? "branch" : "stop";
 }
 
 export function describeTriggers(t: CampaignTriggers): string[] {
   const out: string[] = [];
   out.push(t.on_accept === "branch" ? "On acceptance: run the “When they accept” steps" : "On acceptance: continue the sequence");
-  const withdraw = t.withdraw_on_timeout ? "withdraw the invitation and " : "";
+  const later = t.withdraw_on_timeout && withdrawDays(t) !== t.invite_timeout_days;
+  const withdraw = t.withdraw_on_timeout && !later ? "withdraw the invitation and " : "";
   out.push(t.on_not_accepted === "branch" ? `Not accepted in ${t.invite_timeout_days} days: ${withdraw}run the “If not accepted” steps` : `Not accepted in ${t.invite_timeout_days} days: ${withdraw}end`);
+  if (later) out.push(`Invitation withdrawn after ${withdrawDays(t)} days if still pending`);
   const r = (x: ReplyRule, what: string) => `${what}: ${x === "stop" ? "stop" : x === "continue" ? "keep going" : "run follow-up steps"}`;
   out.push(r(t.on_linkedin_reply, "LinkedIn reply"), r(t.on_email_reply, "Email reply"));
   return out;

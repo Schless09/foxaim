@@ -118,6 +118,24 @@ export function TriggersPanel(p: Props) {
                     </span>
                   </label>
                 )}
+                {track === "not_accepted" && !needsInvite && p.triggers.withdraw_on_timeout && (
+                  <p className="flex flex-wrap items-center gap-1.5 pl-6 text-xs text-muted-foreground">
+                    Withdraw after
+                    <Input
+                      type="number"
+                      min={1}
+                      max={90}
+                      value={p.triggers.withdraw_after_days ?? p.triggers.invite_timeout_days}
+                      onChange={(e) => {
+                        const days = Math.min(90, Math.max(1, Number(e.target.value) || 1));
+                        p.onTriggersChange({ ...p.triggers, withdraw_after_days: days === p.triggers.invite_timeout_days ? null : days });
+                      }}
+                      className="h-7 w-16"
+                      aria-label="Days before withdrawing the invitation"
+                    />
+                    days (counted from the invitation; the steps above can start earlier)
+                  </p>
+                )}
                 {track === "email_reply" && !p.hasMailbox && <p className="text-xs text-muted-foreground">Email replies are detected in the campaign&apos;s mailbox: choose one in the Senders step.</p>}
               </div>
               <Select value={value} disabled={needsInvite} onValueChange={(v) => p.onTriggersChange({ ...p.triggers, [key]: v } as CampaignTriggers)}>

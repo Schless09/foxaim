@@ -23,15 +23,20 @@ import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 import { needsProfileNames } from "./profile-names";
 import { queueHandoff } from "@/lib/handoffs";
+import { pushToInstantly } from "@/lib/instantly/enroll";
 
 const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
+/** Instantly allows ~20 calls a minute per key: keep each tick well under that. */
+export const MAX_INSTANTLY_PUSHES_PER_TICK = 10;
+/** Steps that never touch LinkedIn: they run for any sender, at any hour. */
+const OFFLINE_ACTIONS: readonly string[] = ["handoff", "instantly"];
 export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
 
 export async function scheduleCampaigns(now = new Date()) {
   const admin = createAdminClient();
   const { data: campaigns } = await admin.from("campaigns").select("*").eq("status", "active").is("deleted_at", null);
   const stats = { campaigns: 0, jobs: 0, completed: 0 };
-  const budget: TickBudget = { drafts: MAX_DRAFTS_PER_TICK };
+  const budget: TickBudget = { drafts: MAX_DRAFTS_PER_TICK, instantly: MAX_INSTANTLY_PUSHES_PER_TICK };
   for (const c of (campaigns ?? []) as Campaign[]) {
     try {
       if (c.end_at && Date.parse(c.end_at) <= now.getTime()) {
@@ -146,7 +151,7 @@ export async function rebalanceUncontacted(campaign: Pick<Campaign, "id" | "work
 }
 
 /** Shared across campaigns in one tick: AI drafting calls a model, so it's capped. */
-type TickBudget = { drafts: number };
+type TickBudget = { drafts: number; instantly: number };
 
 async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Promise<number> {
   const admin = createAdminClient();
@@ -159,8 +164,8 @@ async function scheduleCampaign(c: Campaign, now: Date, budget: TickBudget): Pro
   const { data: stepRows } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
   const steps = (stepRows ?? []) as CampaignStep[];
   if (steps.length === 0) return 0;
-  // Hand-offs don't touch LinkedIn, so they're queued outside working hours too.
-  await queueDueHandoffs(c, steps, now);
+  // Hand-offs and Instantly steps don't touch LinkedIn, so they run outside working hours too.
+  await runDueOfflineSteps(c, steps, now, budget);
   if (!isWithinWindow(now, c)) return 0;
 
   const senders = (await eligibleSenders(c)).filter((s) => s.eligible).map((s) => s.accountId);
@@ -194,6 +199,12 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   }
   if (step.action === "handoff") {
     await queueHandoff(c, steps, step, cp);
+    return false;
+  }
+  if (step.action === "instantly") {
+    if (budget.instantly <= 0) return false; // stays due: next tick
+    budget.instantly--;
+    await pushToInstantly(c, steps, step, cp);
     return false;
   }
   if (cp.connection_status === "pending" && waitsForConnection(step.action, track, triggersOf(c))) {
@@ -283,9 +294,9 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   return true;
 }
 
-/** Prospects due on a hand-off step, whoever their sender is and whatever the hour. */
-async function queueDueHandoffs(c: Campaign, steps: CampaignStep[], now: Date) {
-  const tracks = [...new Set(steps.filter((s) => s.action === "handoff").map((s) => trackOf(s)))];
+/** Prospects due on a hand-off or Instantly step, whoever their sender is and whatever the hour. */
+async function runDueOfflineSteps(c: Campaign, steps: CampaignStep[], now: Date, budget: TickBudget) {
+  const tracks = [...new Set(steps.filter((s) => OFFLINE_ACTIONS.includes(s.action)).map((s) => trackOf(s)))];
   if (tracks.length === 0) return;
   const { data: due } = await createAdminClient()
     .from("campaign_prospects")
@@ -298,11 +309,16 @@ async function queueDueHandoffs(c: Campaign, steps: CampaignStep[], now: Date) {
     .limit(100);
   for (const cp of (due ?? []) as CampaignProspect[]) {
     const step = stepsForTrack(steps, trackOf(cp))[cp.current_step];
-    if (step?.action !== "handoff") continue;
+    if (!step || !OFFLINE_ACTIONS.includes(step.action)) continue;
     try {
-      await queueHandoff(c, steps, step, cp);
+      if (step.action === "handoff") await queueHandoff(c, steps, step, cp);
+      else {
+        if (budget.instantly <= 0) continue; // stays due: next tick
+        budget.instantly--;
+        await pushToInstantly(c, steps, step, cp);
+      }
     } catch (e) {
-      logger.error("scheduler.handoff_failed", { campaign: c.id, cp: cp.id, error: (e as Error).message });
+      logger.error(step.action === "handoff" ? "scheduler.handoff_failed" : "scheduler.instantly_failed", { campaign: c.id, cp: cp.id, error: (e as Error).message });
     }
   }
 }
