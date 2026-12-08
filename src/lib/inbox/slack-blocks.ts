@@ -19,6 +19,8 @@ export type AlertView = {
   conversationId: string;
   channel: "linkedin" | "instantly";
   leadName: string;
+  /** The lead's LinkedIn profile, so their name links to it (like the hand-off alerts). */
+  profileUrl?: string | null;
   leadDetail: string | null;
   /** The LinkedIn account or mailbox they wrote to. */
   sender: string | null;
@@ -51,7 +53,7 @@ export function alertBlocks(v: AlertView): { text: string; blocks: unknown[] } {
   const via = v.channel === "instantly" ? "by email" : "on LinkedIn";
   const text = `${v.leadName} replied ${via}${v.intentLabel ? ` (${v.intentLabel})` : ""}`;
   const head = [
-    `*${esc(v.leadName)}* replied ${via}${v.sender ? ` to *${esc(v.sender)}*` : ""}${v.intentLabel ? ` · ${esc(v.intentLabel)}` : ""}`,
+    `*${v.profileUrl ? `<${v.profileUrl}|${esc(v.leadName)}>` : esc(v.leadName)}* replied ${via}${v.sender ? ` to *${esc(v.sender)}*` : ""}${v.intentLabel ? ` · ${esc(v.intentLabel)}` : ""}`,
     v.leadDetail ? `_${esc(v.leadDetail.slice(0, 150))}_` : null,
     v.campaignName ? `Campaign: ${esc(v.campaignName)}` : null,
   ]
