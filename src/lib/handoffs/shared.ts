@@ -11,9 +11,6 @@
  * of the environment variable that holds the Aimfox API key. Only names ending
  * in AIMFOX_API_KEY are accepted, so a step can never point at another secret.
  */
-import { DEFAULT_INSTANTLY_KEY_ENV, INSTANTLY_KEY_ENV_RE } from "@/lib/instantly/keys";
-export { DEFAULT_INSTANTLY_KEY_ENV, INSTANTLY_KEY_ENV_RE };
-
 export const DEFAULT_AIMFOX_KEY_ENV = "AIMFOX_API_KEY";
 export const AIMFOX_KEY_ENV_RE = /^[A-Z0-9_]*AIMFOX_API_KEY$/;
 export const AIMFOX_CAMPAIGN_ID_RE = /^[A-Za-z0-9-]{8,100}$/;
@@ -58,82 +55,6 @@ export function readAimfoxResponse(status: number, json: unknown): AimfoxOutcome
   if (Array.isArray(j.failed) && j.failed.length > 0) return { ok: false, error: "Aimfox could not add this profile" };
   if (Array.isArray(j.profiles) && j.profiles.length > 0) return { ok: true, note: "Added to the Aimfox campaign" };
   return { ok: true, note: "Already on the Aimfox campaign's list" };
-}
-
-/*
- * "Add to Instantly" steps (action "instantly"). Like a hand-off, the step
- * contacts no one on LinkedIn, but it needs no approval: when a prospect
- * reaches it (typically "If not accepted"), the engine adds the lead to an
- * Instantly campaign, which emails them. The step stores the Instantly campaign
- * id in `body` and the NAME of the key variable (INSTANTLY*_API_KEY) in
- * `subject`. Each push is recorded as a hand-off row (provider "instantly"), so
- * a lead that couldn't be added (no email, say) shows on the Hand-offs page,
- * where Retry adds it once fixed.
- */
-export const INSTANTLY_CAMPAIGN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function instantlyStepConfig(step: { body: string; subject?: string | null }) {
-  return { targetCampaignId: step.body.trim(), keyEnv: (step.subject ?? "").trim() || DEFAULT_INSTANTLY_KEY_ENV };
-}
-
-/** Problems with an "Add to Instantly" step's settings, for the builder and server-side validation. */
-export function instantlyStepIssues(step: { body: string; subject?: string | null }): string[] {
-  const { targetCampaignId, keyEnv } = instantlyStepConfig(step);
-  const out: string[] = [];
-  if (!targetCampaignId) out.push("Enter the Instantly campaign ID to add leads to.");
-  else if (!INSTANTLY_CAMPAIGN_ID_RE.test(targetCampaignId)) out.push("The Instantly campaign ID looks wrong (copy it from the campaign's URL in Instantly).");
-  if (!INSTANTLY_KEY_ENV_RE.test(keyEnv)) out.push("The API key variable must be an environment variable name like INSTANTLY_API_KEY or INSTANTLY_<NAME>_API_KEY.");
-  return out;
-}
-
-/** Instantly custom variable names are plain identifiers; values must be strings, numbers, booleans or null. */
-const varName = (k: string) => k.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64);
-
-/**
- * Request body for Instantly "Create lead" (POST /leads). The lead's custom
- * fields become custom variables (so {{personalization_line}} works), plus
- * linkedin_url. A lead already in the Instantly workspace is not added again,
- * so nobody gets the same email from two campaigns.
- */
-export function instantlyLeadBody(
-  campaignId: string,
-  p: { email: string; first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; linkedin_url: string },
-  custom: Record<string, string> = {},
-) {
-  const vars: Record<string, string> = {};
-  for (const [k, v] of Object.entries(custom)) {
-    const name = varName(k);
-    if (name && typeof v === "string" && v.trim()) vars[name] = v.trim();
-  }
-  vars.linkedin_url = p.linkedin_url;
-  const personalization = vars.personalization_line ?? vars.personalization;
-  return {
-    campaign: campaignId,
-    email: p.email,
-    ...(p.first_name ? { first_name: p.first_name } : {}),
-    ...(p.last_name ? { last_name: p.last_name } : {}),
-    ...(p.company ? { company_name: p.company } : {}),
-    ...(p.job_title ? { job_title: p.job_title } : {}),
-    ...(personalization ? { personalization } : {}),
-    custom_variables: vars,
-    skip_if_in_workspace: true,
-    skip_if_in_campaign: true,
-  };
-}
-
-/**
- * Reads Instantly's answer to "Create lead". `transient` means try again later
- * (rate limit, Instantly down); anything else is final until a person retries.
- */
-export function readInstantlyResponse(status: number, json: unknown): AimfoxOutcome & { transient?: boolean } {
-  const j = (json ?? {}) as { id?: string; message?: string; error?: string };
-  if (status === 401 || status === 403) return { ok: false, error: "Instantly rejected the API key" };
-  if (status === 404) return { ok: false, error: "Instantly campaign not found" };
-  if (status === 429) return { ok: false, transient: true, error: "Instantly rate limit reached; trying again shortly" };
-  if (status >= 500) return { ok: false, transient: true, error: `Instantly error ${status}; trying again shortly` };
-  if (status < 200 || status >= 300) return { ok: false, error: `Instantly error ${status}${j.message || j.error ? `: ${j.message ?? j.error}` : ""}` };
-  if (j.id) return { ok: true, note: "Added to the Instantly campaign" };
-  return { ok: true, note: "Already in Instantly, not added again" };
 }
 
 /** Slack Block Kit message for a lead waiting for approval. */

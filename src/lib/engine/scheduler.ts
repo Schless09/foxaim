@@ -22,7 +22,7 @@ const AI_ACTIONS: readonly string[] = ["message", "inmail", "email"];
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 import { needsProfileNames } from "./profile-names";
-import { pushToInstantly, queueHandoff } from "@/lib/handoffs";
+import { queueHandoff } from "@/lib/handoffs";
 
 const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
 export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
@@ -196,10 +196,6 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
     await queueHandoff(c, steps, step, cp);
     return false;
   }
-  if (step.action === "instantly") {
-    await pushToInstantly(c, steps, step, cp);
-    return false;
-  }
   if (cp.connection_status === "pending" && waitsForConnection(step.action, track, triggersOf(c))) {
     await admin.from("campaign_prospects").update({ status: "waiting_connection", next_action_at: null }).eq("id", cp.id);
     return false;
@@ -287,16 +283,9 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], cp: Campaign
   return true;
 }
 
-/** Instantly allows about 20 API calls a minute, and each add waits its turn: keep one tick short. */
-const MAX_INSTANTLY_PUSHES_PER_CAMPAIGN_PER_TICK = 8;
-
-/**
- * Prospects due on a hand-off or "Add to Instantly" step, whoever their sender
- * is and whatever the hour (neither touches LinkedIn; Instantly sends on its own schedule).
- */
+/** Prospects due on a hand-off step, whoever their sender is and whatever the hour. */
 async function queueDueHandoffs(c: Campaign, steps: CampaignStep[], now: Date) {
-  const offLinkedIn = (s: CampaignStep) => s.action === "handoff" || s.action === "instantly";
-  const tracks = [...new Set(steps.filter(offLinkedIn).map((s) => trackOf(s)))];
+  const tracks = [...new Set(steps.filter((s) => s.action === "handoff").map((s) => trackOf(s)))];
   if (tracks.length === 0) return;
   const { data: due } = await createAdminClient()
     .from("campaign_prospects")
@@ -307,18 +296,13 @@ async function queueDueHandoffs(c: Campaign, steps: CampaignStep[], now: Date) {
     .lte("next_action_at", now.toISOString())
     .order("next_action_at")
     .limit(100);
-  let pushes = 0;
   for (const cp of (due ?? []) as CampaignProspect[]) {
     const step = stepsForTrack(steps, trackOf(cp))[cp.current_step];
-    if (!step || !offLinkedIn(step)) continue;
+    if (step?.action !== "handoff") continue;
     try {
-      if (step.action === "handoff") await queueHandoff(c, steps, step, cp);
-      else if (pushes < MAX_INSTANTLY_PUSHES_PER_CAMPAIGN_PER_TICK) {
-        pushes++;
-        await pushToInstantly(c, steps, step, cp);
-      }
+      await queueHandoff(c, steps, step, cp);
     } catch (e) {
-      logger.error("scheduler.handoff_failed", { campaign: c.id, cp: cp.id, action: step.action, error: (e as Error).message });
+      logger.error("scheduler.handoff_failed", { campaign: c.id, cp: cp.id, error: (e as Error).message });
     }
   }
 }

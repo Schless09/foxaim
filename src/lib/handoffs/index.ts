@@ -10,23 +10,7 @@ import { postToUniboxChannelDetailed, slackConfigured, slackInteractive, updateS
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
-import { isValidEmail, normalizeEmail } from "@/lib/email/address";
-import { instantlyCall, InstantlyError } from "@/lib/instantly/client";
-import {
-  AIMFOX_API,
-  AIMFOX_KEY_ENV_RE,
-  aimfoxTargetsBody,
-  decidedSlackBlocks,
-  DEFAULT_INSTANTLY_KEY_ENV,
-  handoffConfig,
-  handoffDecidedNote,
-  handoffSlackMessage,
-  instantlyLeadBody,
-  instantlyStepConfig,
-  INSTANTLY_KEY_ENV_RE,
-  readAimfoxResponse,
-  readInstantlyResponse,
-} from "./shared";
+import { AIMFOX_API, AIMFOX_KEY_ENV_RE, aimfoxTargetsBody, decidedSlackBlocks, handoffConfig, handoffDecidedNote, handoffSlackMessage, readAimfoxResponse } from "./shared";
 
 export type HandoffRow = {
   id: string;
@@ -40,9 +24,6 @@ export type HandoffRow = {
   profile_url: string;
   status: string;
   created_at: string;
-  /** "aimfox" (approved by a person) or "instantly" (added automatically). */
-  provider?: string;
-  email?: string | null;
 };
 
 /** Each hand-off's notification links to it, so deciding it can clear the notification for everyone. */
@@ -112,19 +93,12 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
     handoffId = (inserted as { id: string } | null)?.id ?? null;
   }
 
-  await movePastStep(steps, cp);
-
-  if (outcome === "queued" && p) await announce(c, cp, p, handoffId).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
-  logger.info("handoff.queued", { campaign: c.id, cp: cp.id, outcome });
-  return outcome;
-}
-
-/** Moves a prospect past a step that sends nothing itself: the next step on its track, or done. */
-async function movePastStep(steps: CampaignStep[], cp: CampaignProspect) {
-  const list = stepsForTrack(steps, trackOf(cp));
+  // Move past the step: the next step on this track, or done.
+  const track = trackOf(cp);
+  const list = stepsForTrack(steps, track);
   const next = list[cp.current_step + 1];
   const now = new Date();
-  await createAdminClient()
+  await admin
     .from("campaign_prospects")
     .update(
       next
@@ -132,131 +106,9 @@ async function movePastStep(steps: CampaignStep[], cp: CampaignProspect) {
         : { current_step: cp.current_step + 1, status: "completed", completed_at: now.toISOString(), next_action_at: null },
     )
     .eq("id", cp.id);
-}
 
-/** How long a prospect waits on an "Add to Instantly" step before trying again after a rate limit or outage. */
-const INSTANTLY_RETRY_MS = 15 * 60_000;
-
-export type InstantlyPushOutcome = "sent" | "failed" | "skipped" | "retry";
-
-/**
- * A prospect reached an "Add to Instantly" step: add them to the Instantly
- * campaign (no approval), record it as a hand-off and move past the step.
- * A lead Instantly can't take (no email, say) is recorded as failed and shows
- * on the Hand-offs page; a rate limit or outage leaves the prospect on the
- * step to try again later. Safe to call twice (one hand-off per prospect and step).
- */
-export async function pushToInstantly(c: Campaign, steps: CampaignStep[], step: CampaignStep, cp: CampaignProspect): Promise<InstantlyPushOutcome> {
-  const admin = createAdminClient();
-  const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
-  const p = prospect as Prospect | null;
-  if (!p || p.deleted_at || p.do_not_contact || cp.replied_at) {
-    // A reply means a live conversation: never start emailing them.
-    await movePastStep(steps, cp);
-    logger.info("instantly_step.skipped", { campaign: c.id, cp: cp.id });
-    return "skipped";
-  }
-
-  const { targetCampaignId, keyEnv } = instantlyStepConfig(step);
-  const { data: existing } = await admin.from("handoffs").select("*").eq("campaign_prospect_id", cp.id).eq("step_id", step.id).maybeSingle();
-  let row = existing as HandoffRow | null;
-  if (row && row.status !== "pending") {
-    await movePastStep(steps, cp);
-    return row.status === "sent" ? "sent" : "failed";
-  }
-  if (!row) {
-    const { data: inserted, error } = await admin
-      .from("handoffs")
-      .insert({
-        workspace_id: c.workspace_id,
-        campaign_id: c.id,
-        campaign_prospect_id: cp.id,
-        step_id: step.id,
-        prospect_id: p.id,
-        account_id: cp.assigned_account_id,
-        provider: "instantly",
-        status: "pending",
-        target_campaign_id: targetCampaignId,
-        key_env: INSTANTLY_KEY_ENV_RE.test(keyEnv) ? keyEnv : DEFAULT_INSTANTLY_KEY_ENV,
-        profile_url: p.linkedin_url,
-        email: normalizeEmail(p.email),
-      })
-      .select("*")
-      .maybeSingle();
-    if (error && error.code !== "23505") throw new Error(`instantly handoff insert failed: ${error.message}`);
-    if (!inserted) return "retry"; // another tick inserted it first and is sending it
-    row = inserted as HandoffRow;
-  }
-
-  const r = await sendInstantlyHandoff(row, null);
-  if (!r.ok && r.transient) {
-    await admin.from("campaign_prospects").update({ next_action_at: new Date(Date.now() + INSTANTLY_RETRY_MS).toISOString() }).eq("id", cp.id);
-    logger.warn("instantly_step.retry_later", { campaign: c.id, cp: cp.id, error: r.error });
-    return "retry";
-  }
-  await movePastStep(steps, cp);
-  const name = fullName(p);
-  await recordActivity({
-    workspaceId: c.workspace_id,
-    kind: r.ok ? "instantly_added" : "instantly_failed",
-    title: r.ok ? `${name} was added to the Instantly campaign (${c.name})` : `${name} couldn't be added to Instantly (${c.name}): ${r.error}`,
-    campaignId: c.id,
-    prospectId: p.id,
-    accountId: cp.assigned_account_id,
-  }).catch((e) => logger.warn("instantly_step.activity_failed", { cp: cp.id, error: (e as Error).message }));
-  logger.info("instantly_step.done", { campaign: c.id, cp: cp.id, ok: r.ok });
-  return r.ok ? "sent" : "failed";
-}
-
-type InstantlyResult = { ok: true; note: string } | { ok: false; error: string; transient?: boolean };
-
-/**
- * Adds a lead to its Instantly campaign and records the outcome on the hand-off.
- * Reads the lead's current email and custom fields, so Retry after fixing the
- * email works. A transient failure (rate limit, Instantly down) changes nothing.
- * `userId` is the person retrying, or null when the engine adds the lead.
- */
-export async function sendInstantlyHandoff(h: HandoffRow, userId: string | null): Promise<InstantlyResult> {
-  const admin = createAdminClient();
-  const decided = { decided_by: userId, decided_at: new Date().toISOString() };
-  const fail = async (error: string, extra: Record<string, unknown> = {}): Promise<InstantlyResult> => {
-    await admin.from("handoffs").update({ status: "failed", error, ...extra, ...decided }).eq("id", h.id).in("status", ["pending", "failed"]);
-    return { ok: false, error };
-  };
-
-  if (!INSTANTLY_KEY_ENV_RE.test(h.key_env) || !process.env[h.key_env]?.trim()) return fail(`${h.key_env} is not set on this deployment`);
-  const [{ data: prospect }, { data: customRows }] = await Promise.all([
-    admin.from("prospects").select("*").eq("id", h.prospect_id).eq("workspace_id", h.workspace_id).maybeSingle(),
-    admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", h.prospect_id),
-  ]);
-  const p = prospect as Prospect | null;
-  if (!p || p.deleted_at || p.do_not_contact) return fail("This lead was removed or marked do not contact");
-  const email = normalizeEmail(p.email);
-  if (!email || !isValidEmail(email)) return fail("No email address for this lead. Add one, then Retry.", { email: null });
-
-  const custom = Object.fromEntries((customRows ?? []).map((r) => [r.key as string, (r.value as string) ?? ""]));
-  const body = instantlyLeadBody(h.target_campaign_id, { ...p, email }, custom);
-  let status = 200;
-  let json: unknown = null;
-  try {
-    json = await instantlyCall(h.key_env, "POST", "/leads", body);
-  } catch (e) {
-    if (e instanceof InstantlyError && e.status > 0) {
-      status = e.status;
-      const raw = e.message.replace(/^Instantly \d+: /, "");
-      let message = raw;
-      try {
-        message = String((JSON.parse(raw) as { message?: unknown }).message ?? raw);
-      } catch {}
-      json = { message: message.slice(0, 200) };
-    } else {
-      return { ok: false, transient: true, error: `Could not reach Instantly: ${(e as Error).message}` };
-    }
-  }
-  const outcome = readInstantlyResponse(status, json);
-  if (!outcome.ok && outcome.transient) return { ok: false, transient: true, error: outcome.error };
-  if (!outcome.ok) return fail(outcome.error, { email, response: json });
-  await admin.from("handoffs").update({ status: "sent", error: null, email, response: json, ...decided }).eq("id", h.id).in("status", ["pending", "failed"]);
+  if (outcome === "queued" && p) await announce(c, cp, p, handoffId).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
+  logger.info("handoff.queued", { campaign: c.id, cp: cp.id, outcome });
   return outcome;
 }
 
@@ -365,9 +217,8 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
   return { posted };
 }
 
-/** Adds an approved lead to the Aimfox campaign (or retries an Instantly add). Updates the hand-off's status. */
+/** Adds an approved lead to the Aimfox campaign. Updates the hand-off's status. */
 export async function sendHandoff(h: HandoffRow, userId: string): Promise<{ ok: true; note: string } | { ok: false; error: string }> {
-  if (h.provider === "instantly") return sendInstantlyHandoff(h, userId);
   const admin = createAdminClient();
   const key = AIMFOX_KEY_ENV_RE.test(h.key_env) ? process.env[h.key_env] : undefined;
   const decided = { decided_by: userId, decided_at: new Date().toISOString() };

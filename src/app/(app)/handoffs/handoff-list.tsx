@@ -24,9 +24,6 @@ export type HandoffView = {
   queuedAt: string;
   targetCampaignId: string;
   conversationId: string | null;
-  /** "aimfox" (waits for approval) or "instantly" (added automatically; only failures wait here). */
-  provider: string;
-  email: string | null;
 };
 
 const ago = (iso: string | null) => (iso ? `${formatDistanceToNowStrict(new Date(iso))} ago` : null);
@@ -49,7 +46,7 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
       for (let i = 0; i < ids.length; i += 50) {
         const r = await approveHandoffs({ ids: ids.slice(i, i + 50) });
         if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
-        if (r.data.sent) toast.success(`${r.data.sent} handed off`);
+        if (r.data.sent) toast.success(`${r.data.sent} handed off to Aimfox`);
         if (r.data.replied) toast.message(`${r.data.replied} replied in the meantime and were not handed off`);
         for (const e of r.data.errors) toast.error(e);
       }
@@ -93,12 +90,9 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
             </div>
             {h.headline && <p className="truncate text-xs text-muted-foreground">{h.headline}</p>}
             <p className="text-xs text-muted-foreground">
-              {h.provider === "instantly"
-                ? `Didn't accept ${h.sender ? `${h.sender}'s invitation` : "the invitation"} in time`
-                : <>Accepted {h.sender ? `${h.sender}'s invitation` : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}</>}
+              Accepted {h.sender ? `${h.sender}'s invitation` : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}
               {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="hover:underline">{h.campaign.name}</Link></>}
-              {" · "}to {h.provider === "instantly" ? "Instantly" : "Aimfox"} campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span>
-              {h.provider === "instantly" && <> · {h.email ?? "no email"}</>}
+              {" · "}to Aimfox campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span>
             </p>
             {h.error && <p className="text-xs text-destructive">{h.error}</p>}
           </div>
@@ -109,7 +103,7 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
             {canDecide && !h.repliedAt && (
               <>
                 <Button size="sm" variant="ghost" disabled={pending} onClick={() => dismiss([h.id])} aria-label="Dismiss"><X /></Button>
-                <Button size="sm" disabled={pending} onClick={() => approve([h.id])}>{h.status === "failed" ? "Retry" : h.provider === "instantly" ? "Add now" : "Approve"}</Button>
+                <Button size="sm" disabled={pending} onClick={() => approve([h.id])}>{h.status === "failed" ? "Retry" : "Approve"}</Button>
               </>
             )}
             {canDecide && h.repliedAt && <Button size="sm" variant="ghost" disabled={pending} onClick={() => dismiss([h.id])}>Dismiss</Button>}

@@ -88,7 +88,7 @@ type Enrollment = {
   invited_at: string | null; replied_at: string | null;
 };
 type Log = { campaign_id: string | null; prospect_id: string | null; account_id: string | null; action: string; message: string | null; created_at: string };
-type Handoff = { campaign_id: string; prospect_id: string; account_id: string | null; provider?: string | null; decided_at: string | null; created_at: string };
+type Handoff = { campaign_id: string; prospect_id: string; account_id: string | null; decided_at: string | null; created_at: string };
 type Conv = {
   id: string; account_id: string; prospect_id: string | null; attendee_provider_id: string; campaign_id: string | null;
   last_message_at: string | null; last_message_preview: string | null; last_message_direction: "inbound" | "outbound" | null; history_loaded_at: string | null;
@@ -123,7 +123,7 @@ export async function findPriorOutreach(
     const [e, l, h, c] = await Promise.all([
       db.from("campaign_prospects").select("campaign_id, prospect_id, status, current_step, assigned_account_id, invited_at, replied_at").eq("workspace_id", workspaceId).in("prospect_id", part),
       db.from("sending_logs").select("campaign_id, prospect_id, account_id, action, message, created_at").eq("workspace_id", workspaceId).eq("outcome", "success").in("prospect_id", part),
-      db.from("handoffs").select("campaign_id, prospect_id, account_id, provider, decided_at, created_at").eq("workspace_id", workspaceId).eq("status", "sent").in("prospect_id", part),
+      db.from("handoffs").select("campaign_id, prospect_id, account_id, decided_at, created_at").eq("workspace_id", workspaceId).eq("status", "sent").in("prospect_id", part),
       db.from("conversations").select(CONV_COLS).eq("workspace_id", workspaceId).in("prospect_id", part),
     ]);
     for (const r of [e, l, h, c]) if (r.error) throw new Error(r.error.message);
@@ -209,13 +209,13 @@ export async function findPriorOutreach(
       kind: "handoff",
       campaignId: h.campaign_id,
       campaignName: nameOf(h.campaign_id),
-      // Aimfox's and Instantly's messages aren't visible here; a hand-off from this campaign is this role by definition.
+      // Aimfox's messages aren't visible here; a hand-off from this campaign is this role by definition.
       sameRole: h.campaign_id === campaign.id,
       match: null,
       hasText: false,
       accountId: h.account_id,
       at: h.decided_at ?? h.created_at,
-      label: h.provider === "instantly" ? "Added to an Instantly email campaign" : "Handed off to Aimfox",
+      label: "Handed off to Aimfox",
       replied: false,
     });
   }
