@@ -141,6 +141,11 @@ describe("Slack reply alert", () => {
     expect(els.some((e) => e.action_id === INBOX_ACTIONS.acknowledge)).toBe(true);
   });
 
+  it("links the lead's name to their LinkedIn profile when known", () => {
+    const { blocks } = alertBlocks({ ...view, channel: "linkedin", profileUrl: "https://www.linkedin.com/in/jane" });
+    expect(JSON.stringify(blocks)).toContain("*<https://www.linkedin.com/in/jane|Jane &lt;Doe&gt;>* replied on LinkedIn");
+  });
+
   it("shows only the outcome once handled", () => {
     const { blocks } = alertBlocks({ ...view, state: "acknowledged", doneBy: "Andy" });
     expect(JSON.stringify(blocks)).toContain("Acknowledged");

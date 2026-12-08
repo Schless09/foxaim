@@ -20,7 +20,7 @@ async function view(conversationId: string, state: AlertView["state"], doneBy?: 
   const admin = createAdminClient();
   const { data: c } = await admin
     .from("conversations")
-    .select("id, workspace_id, channel, attendee_name, attendee_headline, mailbox, account_id, last_reply_intent, draft_body, draft_subject, draft_source, draft_template_id, draft_updated_at, slack_channel, slack_ts")
+    .select("id, workspace_id, channel, attendee_name, attendee_profile_url, attendee_headline, mailbox, account_id, last_reply_intent, draft_body, draft_subject, draft_source, draft_template_id, draft_updated_at, slack_channel, slack_ts")
     .eq("id", conversationId)
     .maybeSingle();
   if (!c) return null;
@@ -43,6 +43,7 @@ async function view(conversationId: string, state: AlertView["state"], doneBy?: 
       conversationId: c.id as string,
       channel: c.channel as "linkedin" | "instantly",
       leadName: (c.attendee_name as string | null) ?? "Someone",
+      profileUrl: (c.attendee_profile_url as string | null) ?? null,
       leadDetail: c.attendee_headline as string | null,
       sender: ctx.senderName ?? (c.mailbox as string | null),
       campaignName: ctx.campaign?.name || null,
