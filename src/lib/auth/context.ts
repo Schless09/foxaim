@@ -20,7 +20,7 @@ export class ForbiddenError extends Error {
   }
 }
 
-export type WorkspaceSummary = { id: string; name: string; company_id: string; company_name: string; role: WorkspaceRole };
+export type WorkspaceSummary = { id: string; name: string; company_id: string; company_name: string; role: WorkspaceRole; logo_version: string | null };
 
 export const getUser = cache(async () => {
   const supabase = await createClient();
@@ -35,7 +35,7 @@ export const getWorkspaces = cache(async (): Promise<WorkspaceSummary[]> => {
   const supabase = await createClient();
   const { data: workspaces } = await supabase
     .from("workspaces")
-    .select("id, name, company_id, companies(name)")
+    .select("id, name, company_id, updated_at, companies(name)")
     .is("deleted_at", null)
     .order("created_at");
   if (!workspaces?.length) return [];
@@ -51,7 +51,7 @@ export const getWorkspaces = cache(async (): Promise<WorkspaceSummary[]> => {
       const role = [explicit, implied].filter(Boolean).sort((a, b) => (hasRole(a!, b!) ? -1 : 1))[0];
       const companies = w.companies as unknown as { name: string } | null;
       return role
-        ? { id: w.id as string, name: w.name as string, company_id: w.company_id as string, company_name: companies?.name ?? "", role }
+        ? { id: w.id as string, name: w.name as string, company_id: w.company_id as string, company_name: companies?.name ?? "", role, logo_version: (w.updated_at as string | null) ?? null }
         : null;
     })
     .filter((x): x is WorkspaceSummary => x !== null);
