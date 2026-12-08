@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { AlertTriangle, ArrowLeft, AtSign, Check, Rocket, Shuffle, UserRoundCheck, Hand } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -106,22 +106,56 @@ export function CampaignBuilder(p: Props) {
   ) as Record<StepTrack, { active: number; finished: number }>;
   const firstSample: ProspectVariables = p.sample[0] ? { ...p.sample[0], custom: p.sample[0].custom } : SAMPLE_PROSPECT;
 
+  // What the server last saw, per part, so moving between steps only saves what changed.
+  // Every save revalidates and re-renders this whole page, so skipping no-op saves matters.
+  const detailsPayload = () => ({ id: p.campaign.id, ...details, audience: details.audience, description: details.description || null, start_at: fromLocalInput(details.start_at), end_at: fromLocalInput(details.end_at) });
+  const stepsPayload = () => ({ id: p.campaign.id, steps: steps.map((s) => ({ ...s, track: trackOf(s) })), triggers });
+  const saved = useRef({
+    details: JSON.stringify(detailsPayload()),
+    senders: JSON.stringify(p.senderIds),
+    owners: JSON.stringify([p.ownerIds, p.campaign.owner_note ?? ""]),
+    email: p.campaign.email_account_id ?? null,
+    steps: JSON.stringify(stepsPayload()),
+  });
+
   const save = async (which: number): Promise<boolean> => {
     setError(null);
+    const last = saved.current;
     let r: { ok: boolean; error?: string } = { ok: true };
     if (which === 1 || which === 2) {
       if (!details.audience) {
         setError(AUDIENCE_REQUIRED);
         return false;
       }
-      r = await saveCampaignDetails({ id: p.campaign.id, ...details, audience: details.audience, description: details.description || null, start_at: fromLocalInput(details.start_at), end_at: fromLocalInput(details.end_at) });
+      const d = detailsPayload();
+      const key = JSON.stringify(d);
+      if (key !== last.details) {
+        r = await saveCampaignDetails({ ...d, audience: details.audience });
+        if (r.ok) last.details = key;
+      }
     }
     if (r.ok && which === 2) {
-      r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
-      if (r.ok) r = await setCampaignOwners({ id: p.campaign.id, accountIds: owners, owner_note: ownerNote });
-      if (r.ok) r = await setCampaignEmailAccount({ id: p.campaign.id, emailAccountId });
+      const sendersKey = JSON.stringify(senders);
+      if (sendersKey !== last.senders) {
+        r = await setCampaignSenders({ id: p.campaign.id, accountIds: senders });
+        if (r.ok) last.senders = sendersKey;
+      }
+      const ownersKey = JSON.stringify([owners, ownerNote]);
+      if (r.ok && ownersKey !== last.owners) {
+        r = await setCampaignOwners({ id: p.campaign.id, accountIds: owners, owner_note: ownerNote });
+        if (r.ok) last.owners = ownersKey;
+      }
+      if (r.ok && emailAccountId !== last.email) {
+        r = await setCampaignEmailAccount({ id: p.campaign.id, emailAccountId });
+        if (r.ok) last.email = emailAccountId;
+      }
     } else if (which === 4) {
-      r = await saveSteps({ id: p.campaign.id, steps: steps.map((s) => ({ ...s, track: trackOf(s) })), triggers });
+      const payload = stepsPayload();
+      const key = JSON.stringify(payload);
+      if (key !== last.steps) {
+        r = await saveSteps(payload);
+        if (r.ok) last.steps = key;
+      }
     }
     if (!r.ok) setError(r.error ?? "Could not save");
     return r.ok;
@@ -129,10 +163,12 @@ export function CampaignBuilder(p: Props) {
 
   const go = (target: number) =>
     start(async () => {
+      if (target === step) return;
       if (await save(step)) {
         setStep(target);
-        router.replace(`/campaigns/${p.campaign.id}/edit?step=${target}`, { scroll: false });
-        router.refresh();
+        // Shallow URL update: keeps ?step= for reloads without re-rendering the page on the
+        // server. Saves above already revalidate it, so no router.refresh() is needed.
+        window.history.replaceState(null, "", `/campaigns/${p.campaign.id}/edit?step=${target}`);
       }
     });
 
