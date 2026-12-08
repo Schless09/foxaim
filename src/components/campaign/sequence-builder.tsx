@@ -18,7 +18,7 @@ import { DEFAULT_INSTANTLY_KEY_ENV } from "@/lib/instantly/step";
 const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward, instantly: MailPlus };
 const HELP: Record<StepAction, string> = {
   connection_request: "Sends an invitation. The note is optional (max 300 characters; 200 on free LinkedIn accounts).",
-  message: "Sent once the prospect is a 1st-degree connection. The delay counts from when they accept.",
+  message: "Sent once the prospect is a 1st-degree connection. The first step after the invitation waits for them to accept and its delay counts from then; later steps count from the previous step.",
   profile_visit: "Views the prospect's profile so they get a visit notification.",
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
   email: "Sent from your connected mailbox. Prospects without an email address skip this step.",
@@ -78,6 +78,10 @@ export function SequenceBuilder({
   const add = (action: StepAction) =>
     onChange([...steps, { action, delay_minutes: action === "instantly" && !steps.length ? FIRST_DELAY[track] : defaultDelay(action), body: "", subject: action === "handoff" ? FOXAIM_HANDOFF : action === "instantly" ? DEFAULT_INSTANTLY_KEY_ENV : null, template_id: null, track }]);
   const waitsHere = (a: StepAction) => isMain && hasInvite && waitsForConnection(a, "main", { on_accept: acceptBranch ? "branch" : "continue" });
+  // Only the first step after the invitation waits for acceptance; once it has run the
+  // prospect is connected, so every later step's delay counts from the step before it.
+  const inviteIndex = steps.findIndex((s) => s.action === "connection_request");
+  const acceptWaitIndex = inviteIndex < 0 ? -1 : steps.findIndex((s, j) => j > inviteIndex && waitsHere(s.action));
 
   return (
     <div className="space-y-0">
@@ -107,7 +111,7 @@ export function SequenceBuilder({
                   <><Input type="number" min={0} max={59} value={minutes} onChange={(e) => update(i, { delay_minutes: days * 1440 + hours * 60 + Math.min(59, Math.max(0, Number(e.target.value))) })} className="h-7 w-16" aria-label="Minutes" /> minutes</>
                 )}
                 {!isMain && i === 0 && <span>{START_LABEL[track as Exclude<StepTrack, "main">]}{s.delay_minutes === 0 ? " (right away)" : ""}</span>}
-                {waitsHere(s.action) && <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span>}
+                {i === acceptWaitIndex ? <span>{s.delay_minutes === 0 && s.action === "email" ? "· sent as soon as the connection is accepted" : "after the connection is accepted"}</span> : i > 0 && <span>after the previous step</span>}
               </div>
             )}
             <div className={cn("relative rounded-xl border bg-card", stepIssues.some((x) => x.level === "error") && "border-destructive/50")}>
