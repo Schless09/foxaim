@@ -93,7 +93,7 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
   const importing = accs.filter((a) => !a.relations_backfilled_at && a.status !== "removed").map((a) => a.display_name ?? "LinkedIn account");
 
   return (
-    <PageBody className="max-w-7xl">
+    <PageBody>
       <PageHeader
         title="Network"
         description={`${total.toLocaleString()} ${filtered ? "matching people" : "people"} your team is connected to on LinkedIn. New connections are added automatically.`}

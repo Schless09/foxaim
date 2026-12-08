@@ -182,7 +182,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   }
 
   return (
-    <PageBody className="max-w-none">
+    <PageBody>
       <div className="flex flex-wrap items-start justify-between gap-4 pb-6">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2"><h1 className="truncate text-xl font-semibold tracking-tight">{campaign.name}</h1><CampaignStatusBadge status={campaign.status} />{campaign.audience || !canManage || ["completed", "archived"].includes(campaign.status) ? <AudienceBadge audience={campaign.audience} /> : <Link href={`/campaigns/${id}/edit?step=1`} className="hover:opacity-80"><AudienceBadge audience={null} /></Link>}</div>

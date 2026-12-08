@@ -72,7 +72,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     : [];
 
   return (
-    <PageBody className="max-w-none">
+    <PageBody>
       <CallbackToast connected={sp.connected === "1"} error={typeof sp.error === "string" ? sp.error : undefined} />
       <PageHeader
         title="Accounts"

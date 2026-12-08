@@ -60,7 +60,7 @@ export default async function HandoffsPage() {
   });
 
   return (
-    <PageBody className="max-w-4xl">
+    <PageBody>
       <PageHeader
         title="Hand-offs"
         description="Leads who accepted an invitation and stayed quiet. Approve to add them to the campaign set on the hand-off step (in Aimfox, or another FoxAim campaign); dismiss to keep them here. Nothing is handed off without your approval."

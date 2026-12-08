@@ -73,7 +73,7 @@ export default async function DraftsPage() {
   const mode = drafterMode();
 
   return (
-    <PageBody className="max-w-4xl">
+    <PageBody>
       <DraftsRefresher workspaceId={workspace.id} />
       <PageHeader
         title="Drafts"

@@ -13,7 +13,7 @@ export function PageHeader({ title, description, actions, className }: { title: 
 }
 
 export function PageBody({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn("mx-auto w-full max-w-6xl px-4 py-8 sm:px-8", className)}>{children}</div>;
+  return <div className={cn("mx-auto w-full px-4 py-8 sm:px-8", className)}>{children}</div>;
 }
 
 export function EmptyState({ icon: Icon, title, description, action, className }: { icon?: React.ComponentType<{ className?: string }>; title: string; description?: React.ReactNode; action?: React.ReactNode; className?: string }) {

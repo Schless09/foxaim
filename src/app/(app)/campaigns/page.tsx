@@ -36,7 +36,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
   const canManage = hasRole(workspace.role, "manager");
 
   return (
-    <PageBody className="max-w-none">
+    <PageBody>
       <PageHeader
         title="Campaigns"
         description="Sequences that run on the LinkedIn accounts you choose."

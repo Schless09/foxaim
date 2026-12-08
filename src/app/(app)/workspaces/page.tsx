@@ -21,7 +21,7 @@ export default async function WorkspacesPage() {
   const profile = new Map((profiles ?? []).map((p) => [p.id as string, p]));
 
   return (
-    <PageBody>
+    <PageBody className="max-w-6xl">
       <PageHeader title="Workspaces & team" description="Companies contain workspaces. Each workspace has its own accounts, campaigns, prospects and inbox." />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-6">
