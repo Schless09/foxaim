@@ -236,7 +236,7 @@ export function CampaignBuilder(p: Props) {
   const canLaunch = blocking.length === 0 && selectedAccounts.some((a) => a.status === "running" && !a.is_paused) && totalProspects > 0;
 
   return (
-    <div className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-8">
+    <div className="mx-auto w-full max-w-none px-4 py-8 sm:px-8">
       <div className="mb-6 flex items-center gap-3">
         <Button variant="ghost" size="icon-sm" asChild><Link href={p.campaign.status === "draft" ? "/campaigns" : `/campaigns/${p.campaign.id}`} aria-label="Back"><ArrowLeft /></Link></Button>
         <div className="min-w-0">
