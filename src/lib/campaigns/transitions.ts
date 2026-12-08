@@ -10,10 +10,11 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { recordActivity } from "@/lib/audit";
 import { logger } from "@/lib/logger";
 import type { Campaign, CampaignStep } from "@/lib/db/types";
-import { decideAccept, decideTimeout, stepsForTrack, triggersOf, type ReplyChannel, type StepTrack } from "./triggers";
+import { decideAccept, decideTimeout, stepsForTrack, triggersOf, withdrawDays, type ReplyChannel, type StepTrack } from "./triggers";
 import { branchStart, INTENT_LABEL, resolveReplyAction, snoozeUntil, type ReplyRoutes } from "./intents";
 import type { ReplyClassification } from "@/lib/ai/reply-classifier";
 import { supersede } from "./drafts";
+import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
 
 type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string };
 const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at";
@@ -86,6 +87,8 @@ export async function applyReply(cpId: string, channel: ReplyChannel, at: string
     stepCount: (track) => stepsForTrack(allSteps, track).length,
   });
   const replied = { replied_at: cp.replied_at ?? at, replied_via: channel, ...(intent ? { reply_intent: intent } : {}) };
+  // A real LinkedIn reply (not an auto-reply) takes them out of any Instantly campaign we put them in.
+  if (channel === "linkedin" && intent !== "out_of_office") await requestInstantlyRemoval(c.workspace_id, cp.prospect_id, "replied_on_linkedin");
 
   switch (action.kind) {
     case "branch": {
@@ -127,8 +130,10 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   const c = await loadCampaign(cp.campaign_id);
   if (!c) return "none";
   const t = triggersOf(c);
+  // They're on LinkedIn now: stop any Instantly emails an "Add to Instantly" step started.
+  await requestInstantlyRemoval(c.workspace_id, cp.prospect_id, "accepted_on_linkedin");
   const accepted = t.on_accept === "branch" ? await trackSteps(c.id, "accepted") : [];
-  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: accepted.length });
+  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: accepted.length, replied: Boolean(cp.replied_at) });
 
   if (decision === "branch") {
     await enterTrack(cp, "accepted", accepted, at);
@@ -143,18 +148,23 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   return "none";
 }
 
-/** Invitations pending longer than the campaign's timeout: end the sequence or start the "not accepted" steps. */
+/**
+ * Invitations pending longer than the campaign's timeout: end the sequence or
+ * start the "not accepted" steps. With "not accepted" steps, enrollments whose
+ * main sequence already completed (it ended with the invitation) qualify too.
+ */
 export async function applyInviteTimeouts(c: Campaign, now: Date) {
   const admin = createAdminClient();
   const t = triggersOf(c);
   const cutoff = new Date(now.getTime() - t.invite_timeout_days * 86400_000).toISOString();
+  const statuses = ["pending", "in_progress", "waiting_connection", ...(t.on_not_accepted === "branch" ? ["completed"] : [])];
   const { data } = await admin
     .from("campaign_prospects")
     .select(CP_COLS)
     .eq("campaign_id", c.id)
     .eq("track", "main")
     .eq("connection_status", "pending")
-    .in("status", ["pending", "in_progress", "waiting_connection"])
+    .in("status", statuses)
     .lt("invited_at", cutoff)
     .limit(500);
   if (!data?.length) return 0;
@@ -200,7 +210,7 @@ export async function queueInviteWithdrawals(c: Campaign, now: Date) {
     .eq("status", "cancelled")
     .not("last_error", "in", `(${WITHDRAW_FINAL.join(",")})`);
 
-  const cutoff = new Date(now.getTime() - t.invite_timeout_days * 86400_000).toISOString();
+  const cutoff = new Date(now.getTime() - withdrawDays(t) * 86400_000).toISOString();
   const { data } = await admin
     .from("campaign_prospects")
     .select("id, workspace_id, prospect_id, assigned_account_id, replied_at, status")

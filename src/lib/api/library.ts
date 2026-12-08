@@ -6,6 +6,8 @@ import "server-only";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
+import { normalizeEmail } from "@/lib/email/address";
+import { resumeWaitingForEmail } from "@/lib/instantly/enroll";
 import type { ApiContext } from "./auth";
 import { ApiError } from "./http";
 
@@ -186,6 +188,105 @@ export async function tagProspects(ctx: Ctx, input: z.infer<typeof tagProspectsI
     });
   }
   return { tagged: found.size, tags: tagNames, not_found: notFound };
+}
+
+// ---------------------------------------------------------------------------
+// set_prospect_emails
+// ---------------------------------------------------------------------------
+
+export const setProspectEmailsInput = z.object({
+  prospects: z
+    .array(
+      z
+        .object({
+          prospect_id: z.string().uuid().optional().describe("Prospect id from find_prospects"),
+          linkedin_url: z.string().max(500).optional().describe("LinkedIn profile URL of an existing prospect"),
+          email: z.string().max(320).describe("Email address to store on the prospect"),
+        })
+        .refine((v) => Boolean(v.prospect_id || v.linkedin_url), "Send prospect_id or linkedin_url"),
+    )
+    .min(1)
+    .max(MAX_IDS)
+    .describe("Prospects and their email addresses"),
+  overwrite: z.boolean().optional().describe("Replace an email the prospect already has (default false: only fill missing emails)"),
+});
+
+/**
+ * Stores email addresses on existing prospects. Enrollments waiting on an
+ * "Add to Instantly" step for an email resume right away.
+ */
+export async function setProspectEmails(ctx: Ctx, input: z.infer<typeof setProspectEmailsInput>) {
+  const invalid: string[] = [];
+  const notFound: string[] = [];
+  const byId = new Map<string, string>(); // prospect id -> email
+  const byUrl = new Map<string, { raw: string; email: string }>();
+  for (const row of input.prospects) {
+    const email = normalizeEmail(row.email);
+    const label = row.prospect_id ?? row.linkedin_url ?? "";
+    if (!email) {
+      invalid.push(label);
+      continue;
+    }
+    if (row.prospect_id) byId.set(row.prospect_id, email);
+    else {
+      const p = parseLinkedInProfileUrl(row.linkedin_url!);
+      if (p.ok) byUrl.set(p.normalized, { raw: row.linkedin_url!, email });
+      else notFound.push(row.linkedin_url!);
+    }
+  }
+
+  const targets = new Map<string, { email: string; current: string | null }>();
+  if (byId.size) {
+    const { data, error } = await ctx.db.from("prospects").select("id, email").eq("workspace_id", ctx.workspaceId).is("deleted_at", null).in("id", [...byId.keys()]);
+    dbError(error);
+    const rows = (data ?? []) as { id: string; email: string | null }[];
+    for (const r of rows) targets.set(r.id, { email: byId.get(r.id)!, current: r.email });
+    for (const id of byId.keys()) if (!rows.some((r) => r.id === id)) notFound.push(id);
+  }
+  if (byUrl.size) {
+    const { data, error } = await ctx.db
+      .from("prospects")
+      .select("id, email, linkedin_url_normalized")
+      .eq("workspace_id", ctx.workspaceId)
+      .is("deleted_at", null)
+      .in("linkedin_url_normalized", [...byUrl.keys()]);
+    dbError(error);
+    const rows = (data ?? []) as { id: string; email: string | null; linkedin_url_normalized: string }[];
+    for (const r of rows) targets.set(r.id, { email: byUrl.get(r.linkedin_url_normalized)!.email, current: r.email });
+    const matched = new Set(rows.map((r) => r.linkedin_url_normalized));
+    for (const [n, v] of byUrl) if (!matched.has(n)) notFound.push(v.raw);
+  }
+
+  const updated: string[] = [];
+  let unchanged = 0;
+  let keptExisting = 0;
+  for (const [id, t] of targets) {
+    if (normalizeEmail(t.current) === t.email) {
+      unchanged++;
+      continue;
+    }
+    if (t.current && !input.overwrite) {
+      keptExisting++;
+      continue;
+    }
+    const { error } = await ctx.db.from("prospects").update({ email: t.email }).eq("workspace_id", ctx.workspaceId).eq("id", id);
+    dbError(error);
+    updated.push(id);
+  }
+
+  // Anyone who now has an email (new or already stored) and was waiting for one resumes.
+  const resumed = await resumeWaitingForEmail(ctx.workspaceId, [...targets.keys()]);
+  if (updated.length) {
+    await audit({
+      workspaceId: ctx.workspaceId,
+      actorId: ctx.userId,
+      apiKeyId: ctx.keyId,
+      oauthGrantId: ctx.grantId,
+      action: "prospects.emails_set_via_api",
+      metadata: { client: ctx.client, updated: updated.length, resumed, overwrite: Boolean(input.overwrite) },
+    });
+  }
+  return { updated: updated.length, unchanged, kept_existing: keptExisting, resumed, invalid_emails: invalid, not_found: notFound };
 }
 
 // ---------------------------------------------------------------------------

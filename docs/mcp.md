@@ -23,6 +23,7 @@ up campaigns and add LinkedIn prospects for you.
 | `find_prospects` | `prospects:read` | Looks people up by LinkedIn URL, name, company, campaign or tag, with their tags and campaign status. Handy for "is this person already in a campaign?" |
 | `find_connections` | `prospects:read` | Searches the team's whole LinkedIn network: who knows whom, title and company (from the headline, matched to company data with size, funding stage and industries), location, industry, when they connected, and whether they're already in Recruitcha GTM. Handy for "who do we know at Acme?" or "which sales leaders do we know at Series A startups?" |
 | `tag_prospects` | `prospects:write` | Adds tags to existing prospects by id or LinkedIn URL. |
+| `set_prospect_emails` | `prospects:write` | Stores email addresses on existing prospects; resumes leads waiting on an "Add to Instantly" step. |
 | `list_templates` | `campaigns:read` | Lists saved message templates. |
 | `whoami` | any | Shows which workspace and permissions the connection has. |
 

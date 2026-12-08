@@ -193,7 +193,7 @@ export const setCampaignEmailAccount = action(z.object({ id: z.string().uuid(), 
 
 const stepSchema = z.object({
   id: z.string().uuid().optional(),
-  action: z.enum(["connection_request", "message", "profile_visit", "inmail", "email", "handoff"]),
+  action: z.enum(["connection_request", "message", "profile_visit", "inmail", "email", "handoff", "instantly"]),
   delay_minutes: z.number().int().min(0).max(525600),
   body: z.string().max(8000),
   subject: z.string().max(200).nullable().optional(),
@@ -207,6 +207,7 @@ const triggersSchema = z.object({
   on_not_accepted: z.enum(["stop", "branch"]),
   invite_timeout_days: z.number().int().min(1, "At least 1 day").max(90, "At most 90 days"),
   withdraw_on_timeout: z.boolean().optional(),
+  withdraw_after_days: z.number().int().min(1, "At least 1 day").max(90, "At most 90 days").nullable().optional(),
   on_linkedin_reply: z.enum(["stop", "continue", "branch"]),
   on_email_reply: z.enum(["stop", "continue", "branch"]),
   reply_routes: z.partialRecord(z.enum(REPLY_INTENTS), z.enum(["channel", "stop", "continue", "branch", "snooze"])).default({}),
@@ -216,7 +217,7 @@ const triggersSchema = z.object({
 export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(60), triggers: triggersSchema.optional() }), async ({ id, steps: input, triggers: triggerInput }) => {
   const { supabase, campaign, workspace } = await loadCampaign(id);
   const triggers = triggerInput
-    ? { ...triggerInput, withdraw_on_timeout: triggerInput.withdraw_on_timeout ?? triggersOf(campaign).withdraw_on_timeout, reply_routes: sanitizeRoutes(triggerInput.reply_routes) }
+    ? { ...triggerInput, withdraw_on_timeout: triggerInput.withdraw_on_timeout ?? triggersOf(campaign).withdraw_on_timeout, withdraw_after_days: triggerInput.withdraw_after_days === undefined ? triggersOf(campaign).withdraw_after_days : triggerInput.withdraw_after_days, reply_routes: sanitizeRoutes(triggerInput.reply_routes) }
     : triggersOf(campaign);
   const steps = orderByTrack(input);
   const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");

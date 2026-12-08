@@ -18,6 +18,7 @@ import { normalizeEmail } from "@/lib/email/address";
 import { fetchThread, instantlyCall, instantlyKey, listRecentReplies } from "./client";
 import { leadDisplayName, parseEmail, parseWebhook, webhookIdempotencyKey, type InstantlyEmail, type InstantlyWebhook } from "./payload";
 import { afterInboundReply } from "@/lib/inbox/after-reply";
+import { onInstantlyReply } from "./reply-stop";
 
 export type Route = { workspaceId: string; keyEnv: string; orgId: string };
 
@@ -55,7 +56,11 @@ export async function processInstantlyEvent(id: string): Promise<void> {
   try {
     const w = parseWebhook(ev.payload);
     let outcome: { status: "processed" | "ignored"; reason?: string; workspaceId?: string | null } = { status: "ignored", reason: "unsupported event" };
-    if (w?.eventType === "reply_received") outcome = await handleReplyEvent(w);
+    if (w?.eventType === "reply_received") {
+      // Stops LinkedIn for leads an "Add to Instantly" step sent here, whatever workspace the thread is routed to.
+      await onInstantlyReply({ campaignId: w.campaignId, leadEmail: w.leadEmail, at: w.at });
+      outcome = await handleReplyEvent(w);
+    }
     else if (w?.eventType === "lead_meeting_booked") outcome = await handleMeetingBooked(w);
     await admin
       .from("instantly_events")
@@ -344,6 +349,8 @@ export async function reconcileInstantly(sinceIso: string, maxPerKey = 100): Pro
     }
     for (const e of recent) {
       checked++;
+      // Missed webhook: still stop LinkedIn for leads an "Add to Instantly" step sent (idempotent).
+      if (e.fromLead && !e.isAutoReply) await onInstantlyReply({ campaignId: e.campaignId, leadEmail: e.lead, at: e.at }).catch((err) => logger.warn("instantly.reconcile_reply_stop_failed", { error: (err as Error).message }));
       if (!e.threadId || !e.lead || !e.mailbox) continue;
       const { data: have } = await admin.from("messages").select("id, conversations!inner(instantly_org_id, thread_id)").eq("external_id", e.id).eq("conversations.instantly_org_id", orgId).limit(1);
       if (have?.length) continue;

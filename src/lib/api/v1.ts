@@ -90,7 +90,7 @@ async function loadCampaign(ctx: Ctx, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const { data, error } = await ctx.db
     .from("campaigns")
-    .select("id, name, description, status, audience, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, withdraw_on_timeout, on_linkedin_reply, on_email_reply, reply_routes")
+    .select("id, name, description, status, audience, timezone, working_days, window_start, window_end, stop_on_reply, missing_variable_policy, variable_fallbacks, created_at, launched_at, on_accept, on_not_accepted, invite_timeout_days, withdraw_on_timeout, withdraw_after_days, on_linkedin_reply, on_email_reply, reply_routes")
     .eq("id", id)
     .eq("workspace_id", ctx.workspaceId)
     .is("deleted_at", null)
@@ -318,7 +318,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
 
   // Preview the first personalized message for the first valid prospect.
   let preview: { action: StepAction; message: string | null; error?: string } | null = null;
-  const firstMessageStep = steps.find((s) => s.action !== "profile_visit" && s.action !== "handoff" && s.body.trim());
+  const firstMessageStep = steps.find((s) => s.action !== "profile_visit" && s.action !== "handoff" && s.action !== "instantly" && s.body.trim());
   if (dryRun && firstMessageStep && plan.valid[0]) {
     const c = plan.valid[0];
     const r = renderStep({
