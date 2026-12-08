@@ -6,7 +6,7 @@ import { format, formatDistanceToNowStrict, isSameDay } from "date-fns";
 import { INTENT_LABEL, INTENT_TONE, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
 import { draftReplyNow } from "@/app/(app)/drafts/actions";
-import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Handshake, Inbox, Loader2, Mail, Search, Send, Sparkles, UserPlus, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, AtSign, Check, CheckCheck, ExternalLink, Forward, Handshake, Inbox, Loader2, Mail, Search, Send, Sparkles, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,9 @@ import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, markRead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
+import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, loadMoveOptions, markRead, moveConversationLead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
+import { MoveToCampaignDialog } from "@/components/campaign/move-dialog";
+import type { HandoffTarget } from "@/lib/handoffs/shared";
 import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
 import { EmailThread } from "./email-thread";
@@ -303,6 +305,17 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
   const router = useRouter();
   const [items, setItems] = useState<TimelineItem[] | null>(null);
   const [info, setInfo] = useState<ContactInfo | null>(null);
+  /** The "Move to campaign" dialog: the campaign they'd leave and where they can go. */
+  const [move, setMove] = useState<{ from: string; targets: HandoffTarget[] } | null>(null);
+  const [loadingMove, setLoadingMove] = useState(false);
+  const openMove = async () => {
+    setLoadingMove(true);
+    const r = await loadMoveOptions({ conversationId: c.id });
+    setLoadingMove(false);
+    if (!r.ok) return void toast.error(r.error);
+    if (!r.data.source) return void toast.error("This person isn't in a campaign yet. Add them to one from Prospects instead.");
+    setMove({ from: r.data.source.campaignName, targets: r.data.targets });
+  };
   // Starts from the shared draft (a quick reply or soft reject picked in Slack).
   const [text, setText] = useState(c.draft_body ?? "");
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
@@ -424,12 +437,29 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
               <Button variant="ghost" size="sm" onClick={() => start(async () => { await setConversationStatus({ conversationId: c.id, status: "open" }); router.refresh(); })}><ArchiveRestore /> Unarchive</Button>
             ) : (
               <>
+                {c.prospect_id && <Button variant="ghost" size="sm" disabled={loadingMove} onClick={() => void openMove()} title="Move to other campaigns">{loadingMove ? <Loader2 className="animate-spin" /> : <Forward />} Move</Button>}
                 {c.status === "needs_reply" && <Button variant="ghost" size="sm" onClick={() => start(async () => { await setConversationStatus({ conversationId: c.id, status: "open" }); router.refresh(); })}><Check /> Mark done</Button>}
                 <Button variant="ghost" size="icon-sm" onClick={() => start(async () => { await setConversationStatus({ conversationId: c.id, status: "archived" }); router.refresh(); })} aria-label="Archive"><Archive /></Button>
               </>
             )
           )}
         </header>
+        <MoveToCampaignDialog
+          open={move !== null}
+          onOpenChange={(o) => !o && setMove(null)}
+          targets={move?.targets ?? []}
+          count={1}
+          title={`Move ${fullName} to other campaigns`}
+          description={`From ${move?.from ?? "their campaign"}. Each campaign you choose gets a hand-off on the Hand-offs page. Once one is approved, they leave ${move?.from ?? "it"} and the new campaign's senders take over.`}
+          submitLabel="Queue for approval"
+          onSubmit={async (targetIds, note) => {
+            const r = await moveConversationLead({ conversationId: c.id, targetIds, note: note || undefined });
+            if (!r.ok) return r.error;
+            const { queued, alreadyQueued } = r.data;
+            toast.success(`${queued} hand-off${queued === 1 ? "" : "s"} waiting for approval${alreadyQueued ? ` · ${alreadyQueued} already waiting` : ""}`, { action: { label: "Review", onClick: () => router.push("/handoffs") } });
+            return null;
+          }}
+        />
 
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto bg-muted/20 px-4 py-6">
           {items === null || (loadingHistory && items.length === 0) ? (

@@ -17,6 +17,8 @@ import { aiBlockedReason, draftWithAi } from "@/lib/inbox/ai-draft";
 import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
 import { refreshConversation } from "@/lib/instantly/inbox";
 import { addConversationToDover, doverStatus } from "@/lib/inbox/dover-log";
+import { queueManualHandoffs } from "@/lib/handoffs";
+import { loadHandoffTargets } from "@/lib/handoffs/targets";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -274,3 +276,55 @@ export const sendToAtlas = action(z.object({ conversationId: z.string().uuid(), 
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "atlas.sync_requested", entityType: "prospect", entityId: conv.prospect_id as string, metadata: { audience } });
   return atlasStatus(workspace.id, conv.prospect_id as string, conv.account_id as string);
 });
+
+/**
+ * The enrollment a move from the Unibox starts from: the person's enrollment
+ * worked by this conversation's account, else their most recent one in the
+ * conversation's workspace. Null when they aren't in a campaign.
+ */
+async function moveSource(workspaceId: string, prospectId: string, accountId: string | null) {
+  const { data } = await createAdminClient()
+    .from("campaign_prospects")
+    .select("id, assigned_account_id, created_at, campaigns!inner(id, name, deleted_at)")
+    .eq("workspace_id", workspaceId)
+    .eq("prospect_id", prospectId)
+    .is("campaigns.deleted_at", null)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  const rows = (data ?? []) as unknown as { id: string; assigned_account_id: string | null; campaigns: { id: string; name: string } }[];
+  const pick = rows.find((r) => accountId && r.assigned_account_id === accountId) ?? rows[0];
+  return pick ? { campaignProspectId: pick.id, campaignId: pick.campaigns.id, campaignName: pick.campaigns.name } : null;
+}
+
+const moveTarget = z.object({ conversationId: z.string().uuid() });
+
+/** What the Unibox's "Move to campaign" dialog needs: the campaign they'd leave and the campaigns they can go to. */
+export const loadMoveOptions = action(moveTarget, async ({ conversationId }) => {
+  const { workspace, conv } = await loadConversation(conversationId, "member");
+  if (!conv.prospect_id) return { source: null, targets: [] };
+  const source = await moveSource(workspace.id, conv.prospect_id as string, conv.account_id as string | null);
+  const targets = source ? await loadHandoffTargets(workspace.company_id, source.campaignId) : [];
+  return { source: source ? { campaignName: source.campaignName } : null, targets };
+});
+
+/**
+ * Moves the person in this conversation to one or more other campaigns. Each
+ * target is queued on the Hand-offs page for approval, like moves from a
+ * campaign's Prospects tab.
+ */
+export const moveConversationLead = action(
+  moveTarget.extend({ targetIds: z.array(z.string().uuid()).min(1, "Choose at least one campaign").max(5), note: z.string().trim().max(500).optional() }),
+  async ({ conversationId, targetIds, note }) => {
+    const { workspace, user, conv } = await loadConversation(conversationId, "member");
+    if (!conv.prospect_id) throw new UserFacingError("This conversation isn't linked to a lead");
+    const source = await moveSource(workspace.id, conv.prospect_id as string, conv.account_id as string | null);
+    if (!source) throw new UserFacingError("This person isn't in a campaign yet. Add them to one from Prospects instead.");
+    const allowed = new Set((await loadHandoffTargets(workspace.company_id, source.campaignId)).map((t) => t.id));
+    if (!targetIds.every((t) => allowed.has(t))) throw new UserFacingError("You can only move leads to open campaigns you manage in this company");
+    await enforceRateLimit(`handoff-move:${user.id}`, 60, 60);
+    const r = await queueManualHandoffs({ workspaceId: workspace.id, userId: user.id, campaignProspectIds: [source.campaignProspectId], targetIds, note });
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "handoff.move_requested", entityType: "campaign", entityId: source.campaignId, metadata: { targets: targetIds, queued: r.queued, already: r.alreadyQueued, skipped: r.skipped, conversation_id: conversationId } });
+    revalidatePath("/handoffs");
+    return { queued: r.queued, alreadyQueued: r.alreadyQueued, skipped: r.skipped, from: source.campaignName };
+  },
+);
