@@ -272,6 +272,10 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
     const { count: inboundCount } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", conversation.id).eq("direction", "inbound");
     if ((inboundCount ?? 0) > 0) {
       await logReplyToAts({ conversationId: conversation.id, direction: "outbound", messageKey: msg.id, text: msg.text ?? "", at: msg.timestamp ?? new Date().toISOString() });
+      // Answered straight from LinkedIn: the Slack alert stops offering Send.
+      await import("@/lib/inbox/draft-sent")
+        .then((m) => m.closeIfRepliedOutside({ conversationId: conversation.id, senderName: account.display_name ?? null, at: msg.timestamp ?? new Date().toISOString() }))
+        .catch((e) => logger.warn("inbox.slack_replied_outside_failed", { conversation: conversation.id, error: (e as Error).message }));
     }
   }
 
