@@ -10,6 +10,11 @@
  * The step stores the Aimfox campaign id in `body` and, in `subject`, the NAME
  * of the environment variable that holds the Aimfox API key. Only names ending
  * in AIMFOX_API_KEY are accepted, so a step can never point at another secret.
+ *
+ * A hand-off can instead target another FoxAim campaign (`subject` = "FOXAIM",
+ * `body` = that campaign's id), in any workspace of the same company: approving
+ * adds the lead to that campaign (e.g. SDR seats connect, then the hiring
+ * manager's own campaign takes over from their account).
  */
 export const DEFAULT_AIMFOX_KEY_ENV = "AIMFOX_API_KEY";
 export const AIMFOX_KEY_ENV_RE = /^[A-Z0-9_]*AIMFOX_API_KEY$/;
@@ -21,14 +26,34 @@ export const HANDOFF_DISMISS = "handoff_dismiss";
 
 export type HandoffStatus = "pending" | "sent" | "dismissed" | "failed";
 
+/** `subject` of a hand-off step that targets a FoxAim campaign; also its hand-off rows' key_env. */
+export const FOXAIM_HANDOFF = "FOXAIM";
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export type HandoffProvider = "aimfox" | "foxaim";
+/** A FoxAim campaign a hand-off step can target (same company, one the editor manages). */
+export type HandoffTarget = { id: string; name: string; workspace: string; status: string };
+
 export function handoffConfig(step: { body: string; subject?: string | null }) {
-  return { targetCampaignId: step.body.trim(), keyEnv: (step.subject ?? "").trim() || DEFAULT_AIMFOX_KEY_ENV };
+  const subject = (step.subject ?? "").trim();
+  const provider: HandoffProvider = subject.toUpperCase() === FOXAIM_HANDOFF ? "foxaim" : "aimfox";
+  return { provider, targetCampaignId: step.body.trim(), keyEnv: provider === "foxaim" ? FOXAIM_HANDOFF : subject || DEFAULT_AIMFOX_KEY_ENV };
+}
+
+/** Where a hand-off goes, for people: "Aimfox" or "FoxAim campaign <name>". */
+export function handoffDestination(provider: string | null | undefined, targetName?: string | null) {
+  if (provider === "foxaim") return targetName ? `the FoxAim campaign “${targetName}”` : "a FoxAim campaign";
+  return "Aimfox";
 }
 
 /** Problems with a hand-off step's settings, for the builder and server-side validation. */
 export function handoffIssues(step: { body: string; subject?: string | null }): string[] {
-  const { targetCampaignId, keyEnv } = handoffConfig(step);
+  const { provider, targetCampaignId, keyEnv } = handoffConfig(step);
   const out: string[] = [];
+  if (provider === "foxaim") {
+    if (!targetCampaignId) out.push("Choose the FoxAim campaign to hand leads to.");
+    else if (!UUID_RE.test(targetCampaignId)) out.push("The FoxAim campaign ID looks wrong.");
+    return out;
+  }
   if (!targetCampaignId) out.push("Enter the Aimfox campaign ID to hand leads to.");
   else if (!AIMFOX_CAMPAIGN_ID_RE.test(targetCampaignId)) out.push("The Aimfox campaign ID looks wrong (copy it from the campaign's URL in Aimfox).");
   if (!AIMFOX_KEY_ENV_RE.test(keyEnv)) out.push("The API key variable must be an environment variable name ending in AIMFOX_API_KEY.");
@@ -69,10 +94,13 @@ export function handoffSlackMessage(h: {
   conversationUrl?: string | null;
   /** With Slack interactivity set up: Approve / Dismiss right in Slack. */
   handoffId?: string | null;
+  /** Where approving sends the lead (default "Aimfox"), see handoffDestination. */
+  destination?: string;
 }) {
+  const dest = h.destination ?? "Aimfox";
   const waited = h.waitedMinutes >= 120 ? `${Math.round(h.waitedMinutes / 60)} hours` : `${h.waitedMinutes} minutes`;
   const who = `<${h.profileUrl}|${esc(h.prospectName)}>`;
-  const text = `${h.prospectName} accepted${h.senderName ? ` ${h.senderName}'s` : " the"} invitation (${h.campaignName}) and hasn't replied in ${waited}. Approve the hand-off to Aimfox?`;
+  const text = `${h.prospectName} accepted${h.senderName ? ` ${h.senderName}'s` : " the"} invitation (${h.campaignName}) and hasn't replied in ${waited}. Approve the hand-off to ${dest}?`;
   const buttons: unknown[] = h.handoffId
     ? [
         {
@@ -82,8 +110,8 @@ export function handoffSlackMessage(h: {
           style: "primary",
           text: { type: "plain_text", text: "Approve hand-off" },
           confirm: {
-            title: { type: "plain_text", text: "Hand off to Aimfox?" },
-            text: { type: "mrkdwn", text: `${esc(h.prospectName)} will be added to the Aimfox campaign.` },
+            title: { type: "plain_text", text: dest === "Aimfox" ? "Hand off to Aimfox?" : "Approve the hand-off?" },
+            text: { type: "mrkdwn", text: `${esc(h.prospectName)} will be added to ${esc(h.destination ?? "the Aimfox campaign")}.` },
             confirm: { type: "plain_text", text: "Approve" },
             deny: { type: "plain_text", text: "Cancel" },
           },
@@ -100,7 +128,7 @@ export function handoffSlackMessage(h: {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `*${who}* accepted${h.senderName ? ` *${esc(h.senderName)}*'s` : " the"} invitation and hasn't replied in ${waited}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}\nCampaign: ${esc(h.campaignName)}. Approve the hand-off to Aimfox?`,
+          text: `*${who}* accepted${h.senderName ? ` *${esc(h.senderName)}*'s` : " the"} invitation and hasn't replied in ${waited}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}\nCampaign: ${esc(h.campaignName)}. Approve the hand-off to ${esc(dest)}?`,
         },
       },
       { type: "actions", elements: buttons },

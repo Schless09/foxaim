@@ -10,7 +10,20 @@ import { postToUniboxChannelDetailed, slackConfigured, slackInteractive, updateS
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
-import { AIMFOX_API, AIMFOX_KEY_ENV_RE, aimfoxTargetsBody, decidedSlackBlocks, handoffConfig, handoffDecidedNote, handoffSlackMessage, readAimfoxResponse } from "./shared";
+import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
+import { ingestProspects } from "@/lib/prospects/ingest";
+import {
+  AIMFOX_API,
+  AIMFOX_KEY_ENV_RE,
+  aimfoxTargetsBody,
+  decidedSlackBlocks,
+  FOXAIM_HANDOFF,
+  handoffConfig,
+  handoffDecidedNote,
+  handoffDestination,
+  handoffSlackMessage,
+  readAimfoxResponse,
+} from "./shared";
 
 export type HandoffRow = {
   id: string;
@@ -24,6 +37,8 @@ export type HandoffRow = {
   profile_url: string;
   status: string;
   created_at: string;
+  /** "aimfox" (default) or "foxaim" (another FoxAim campaign, same company). */
+  provider?: string | null;
 };
 
 /** Each hand-off's notification links to it, so deciding it can clear the notification for everyone. */
@@ -63,7 +78,7 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
   const admin = createAdminClient();
   const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
   const p = prospect as Prospect | null;
-  const { targetCampaignId, keyEnv } = handoffConfig(step);
+  const { provider, targetCampaignId, keyEnv } = handoffConfig(step);
 
   let outcome: "queued" | "skipped" | "exists" = "skipped";
   let handoffId: string | null = null;
@@ -82,8 +97,9 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
         step_id: step.id,
         prospect_id: p.id,
         account_id: cp.assigned_account_id,
+        provider,
         target_campaign_id: targetCampaignId,
-        key_env: AIMFOX_KEY_ENV_RE.test(keyEnv) ? keyEnv : "AIMFOX_API_KEY",
+        key_env: provider === "foxaim" ? FOXAIM_HANDOFF : AIMFOX_KEY_ENV_RE.test(keyEnv) ? keyEnv : "AIMFOX_API_KEY",
         profile_url: p.linkedin_url,
       })
       .select("id")
@@ -107,12 +123,19 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
     )
     .eq("id", cp.id);
 
-  if (outcome === "queued" && p) await announce(c, cp, p, handoffId).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
+  if (outcome === "queued" && p) await announce(c, cp, p, handoffId, await destinationOf(provider, targetCampaignId)).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
   logger.info("handoff.queued", { campaign: c.id, cp: cp.id, outcome });
   return outcome;
 }
 
-async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string | null) {
+/** "Aimfox", or the target FoxAim campaign by name. */
+async function destinationOf(provider: string | null | undefined, targetCampaignId: string) {
+  if (provider !== "foxaim") return handoffDestination(provider);
+  const { data } = await createAdminClient().from("campaigns").select("name").eq("id", targetCampaignId).maybeSingle();
+  return handoffDestination(provider, (data as { name: string } | null)?.name);
+}
+
+async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string | null, destination: string) {
   const admin = createAdminClient();
   const name = fullName(p);
   const [{ data: sender }, { data: conv }] = await Promise.all([
@@ -122,10 +145,10 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffI
       : Promise.resolve({ data: null }),
   ]);
   const senderName = (sender as { display_name: string | null } | null)?.display_name ?? null;
-  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off to Aimfox`, body: `Accepted in ${c.name} and hasn't replied.`, link: handoffLink(handoffId) }, "member");
+  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: destination === "Aimfox" ? `${name} is ready to hand off to Aimfox` : `${name} is ready to hand off`, body: `Accepted in ${c.name} and hasn't replied.`, link: handoffLink(handoffId) }, "member");
   await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
 
-  if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, handoffId);
+  if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, handoffId, destination);
 }
 
 async function postHandoffToSlack(
@@ -135,6 +158,7 @@ async function postHandoffToSlack(
   senderName: string | null,
   conversationId: string | null,
   handoffId: string | null,
+  destination?: string,
 ) {
   const acceptedAt = cp.connected_at ?? cp.track_started_at;
   const msg = handoffSlackMessage({
@@ -147,6 +171,7 @@ async function postHandoffToSlack(
     reviewUrl: appUrl("/handoffs"),
     conversationUrl: conversationId ? appUrl(`/unibox?c=${conversationId}`) : null,
     handoffId: slackInteractive() ? handoffId : null,
+    destination,
   });
   const r = await postToUniboxChannelDetailed(msg);
   // Remember the message, so a decision made in the app can replace its buttons too.
@@ -195,7 +220,7 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
   const admin = createAdminClient();
   const { data } = await admin
     .from("handoffs")
-    .select("id, account_id, campaigns(name), prospects(*), campaign_prospects(connected_at, track_started_at)")
+    .select("id, account_id, provider, target_campaign_id, campaigns(name), prospects(*), campaign_prospects(connected_at, track_started_at)")
     .eq("workspace_id", workspaceId)
     .eq("status", "pending")
     .order("created_at")
@@ -210,15 +235,17 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
       h.account_id ? admin.from("linkedin_accounts").select("display_name").eq("id", h.account_id).maybeSingle() : Promise.resolve({ data: null }),
       h.account_id ? admin.from("conversations").select("id").eq("account_id", h.account_id).eq("prospect_id", p.id).limit(1).maybeSingle() : Promise.resolve({ data: null }),
     ]);
-    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string);
+    const destination = await destinationOf(h.provider as string | null, h.target_campaign_id as string);
+    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string, destination);
     if (!r.ok) return { posted, error: r.error };
     posted++;
   }
   return { posted };
 }
 
-/** Adds an approved lead to the Aimfox campaign. Updates the hand-off's status. */
+/** Adds an approved lead to the Aimfox campaign or the target FoxAim campaign. Updates the hand-off's status. */
 export async function sendHandoff(h: HandoffRow, userId: string): Promise<{ ok: true; note: string } | { ok: false; error: string }> {
+  if (h.provider === "foxaim") return sendFoxaimHandoff(h, userId);
   const admin = createAdminClient();
   const key = AIMFOX_KEY_ENV_RE.test(h.key_env) ? process.env[h.key_env] : undefined;
   const decided = { decided_by: userId, decided_at: new Date().toISOString() };
@@ -247,6 +274,69 @@ export async function sendHandoff(h: HandoffRow, userId: string): Promise<{ ok: 
     .eq("id", h.id)
     .eq("status", "pending");
   return outcome;
+}
+
+/**
+ * Adds an approved lead to another FoxAim campaign, which may be in another
+ * workspace of the same company (never another company's). The lead is found
+ * or created there by LinkedIn URL with its names, email and custom fields,
+ * plus `sdr_name` (who they accepted). Enrolled as unassigned: the target
+ * campaign's own senders pick them up, from the next tick if it is active.
+ */
+export async function sendFoxaimHandoff(h: HandoffRow, userId: string): Promise<{ ok: true; note: string } | { ok: false; error: string }> {
+  const admin = createAdminClient();
+  const decided = { decided_by: userId, decided_at: new Date().toISOString() };
+  const fail = async (error: string) => {
+    await admin.from("handoffs").update({ status: "failed", error, ...decided }).eq("id", h.id).in("status", ["pending", "failed"]);
+    return { ok: false as const, error };
+  };
+
+  const { data: target } = await admin.from("campaigns").select("id, name, status, workspace_id, deleted_at").eq("id", h.target_campaign_id).maybeSingle();
+  const t = target as { id: string; name: string; status: string; workspace_id: string; deleted_at: string | null } | null;
+  if (!t || t.deleted_at) return fail("The FoxAim campaign to hand off to no longer exists");
+  if (t.status === "completed" || t.status === "archived") return fail(`“${t.name}” is ${t.status}: choose another campaign on the hand-off step`);
+  const { data: wss } = await admin.from("workspaces").select("id, company_id").in("id", [...new Set([h.workspace_id, t.workspace_id])]);
+  const company = new Map(((wss ?? []) as { id: string; company_id: string }[]).map((w) => [w.id, w.company_id]));
+  if (!company.get(h.workspace_id) || company.get(h.workspace_id) !== company.get(t.workspace_id)) {
+    return fail("The FoxAim campaign to hand off to belongs to another company");
+  }
+
+  const [{ data: prospect }, { data: customRows }, { data: sender }] = await Promise.all([
+    admin.from("prospects").select("*").eq("id", h.prospect_id).eq("workspace_id", h.workspace_id).maybeSingle(),
+    admin.from("prospect_custom_fields").select("key, value").eq("prospect_id", h.prospect_id),
+    h.account_id ? admin.from("linkedin_accounts").select("display_name").eq("id", h.account_id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  const p = prospect as Prospect | null;
+  if (!p || p.deleted_at) return fail("This lead was removed");
+  if (p.do_not_contact) return fail("This lead is marked do not contact");
+  const parsed = p.linkedin_url_normalized ? null : parseLinkedInProfileUrl(p.linkedin_url);
+  const normalizedUrl = p.linkedin_url_normalized || (parsed?.ok ? parsed.normalized : "");
+  const publicIdentifier = p.public_identifier || (parsed?.ok ? parsed.publicIdentifier : "");
+  if (!normalizedUrl) return fail("This lead has no valid LinkedIn URL");
+
+  const custom: Record<string, string> = {};
+  for (const r of (customRows ?? []) as { key: string; value: string | null }[]) if (r.value) custom[r.key] = r.value;
+  const sdr = (sender as { display_name: string | null } | null)?.display_name?.trim();
+  if (sdr) custom.sdr_name = sdr;
+
+  let result;
+  try {
+    result = await ingestProspects(
+      admin,
+      [{ first_name: p.first_name, last_name: p.last_name, linkedin_url: p.linkedin_url, linkedin_url_normalized: normalizedUrl, public_identifier: publicIdentifier, company: p.company, job_title: p.job_title, email: p.email, custom }],
+      { workspaceId: t.workspace_id, campaignId: t.id, source: "handoff" },
+    );
+  } catch (e) {
+    return { ok: false, error: `Could not add the lead to “${t.name}”: ${(e as Error).message}` }; // stays pending: retry
+  }
+  const note = result.addedToCampaign ? `Added to “${t.name}”` : `Already in “${t.name}”`;
+  await admin
+    .from("handoffs")
+    .update({ status: "sent", error: null, response: { target_workspace_id: t.workspace_id, target_prospect_id: result.prospectIds[0] ?? null, added: result.addedToCampaign }, ...decided })
+    .eq("id", h.id)
+    .in("status", ["pending", "failed"]);
+  await recordActivity({ workspaceId: t.workspace_id, kind: "handoff_received", title: `${fullName(p)} was handed off to ${t.name}${sdr ? ` (accepted ${sdr}'s invitation)` : ""}`, campaignId: t.id, prospectId: result.prospectIds[0] ?? null }).catch(() => {});
+  return { ok: true, note: t.status === "draft" ? `${note} (a draft: they start when it launches)` : note };
 }
 
 export type HandoffDecision = { ok: true; note: string; status: "sent" | "dismissed" | "skipped" } | { ok: false; error: string };

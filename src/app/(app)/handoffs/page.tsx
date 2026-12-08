@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Forward } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { hasRole } from "@/lib/db/types";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { HandoffList, type HandoffView } from "./handoff-list";
@@ -24,6 +25,15 @@ export default async function HandoffsPage() {
   const { data: convs } = convKeys.length
     ? await supabase.from("conversations").select("id, account_id, prospect_id").eq("workspace_id", workspace.id).in("prospect_id", convKeys)
     : { data: [] };
+  // FoxAim targets may sit in another workspace of the company: read just their names.
+  const foxaimTargets = [...new Set(rows.filter((r) => r.provider === "foxaim").map((r) => r.target_campaign_id as string))];
+  const { data: targetRows } = foxaimTargets.length
+    ? await createAdminClient().from("campaigns").select("id, name, workspaces!inner(name, company_id)").in("id", foxaimTargets).eq("workspaces.company_id", workspace.company_id)
+    : { data: [] };
+  const targetName = new Map(
+    ((targetRows ?? []) as unknown as { id: string; name: string; workspaces: { name: string } }[]).map((t) => [t.id, `${t.name} (${t.workspaces.name})`]),
+  );
+
   const convFor = (accountId: string | null, prospectId: string) => (convs ?? []).find((c) => c.account_id === accountId && c.prospect_id === prospectId)?.id ?? null;
 
   const items: HandoffView[] = rows.map((r) => {
@@ -43,6 +53,8 @@ export default async function HandoffsPage() {
       repliedAt: cp?.replied_at ?? null,
       queuedAt: r.created_at,
       targetCampaignId: r.target_campaign_id,
+      provider: (r.provider as string | null) ?? "aimfox",
+      targetName: targetName.get(r.target_campaign_id as string) ?? null,
       conversationId: convFor(r.account_id, r.prospect_id),
     };
   });
@@ -51,11 +63,11 @@ export default async function HandoffsPage() {
     <PageBody className="max-w-4xl">
       <PageHeader
         title="Hand-offs"
-        description="Leads who accepted an invitation and stayed quiet. Approve to add them to the Aimfox campaign set on the hand-off step; dismiss to keep them here. Nothing is handed off without your approval."
+        description="Leads who accepted an invitation and stayed quiet. Approve to add them to the campaign set on the hand-off step (in Aimfox, or another FoxAim campaign); dismiss to keep them here. Nothing is handed off without your approval."
         actions={hasRole(workspace.role, "member") ? <SlackRepostButton count={items.filter((i) => i.status === "pending").length} /> : undefined}
       />
       {items.length === 0 ? (
-        <EmptyState icon={Forward} title="No hand-offs waiting" description="Add a “Hand off to Aimfox” step to a campaign's “When they accept” steps. Leads who don't reply in time show up here." />
+        <EmptyState icon={Forward} title="No hand-offs waiting" description="Add a “Hand off” step to a campaign's “When they accept” steps. Leads who don't reply in time show up here." />
       ) : (
         <HandoffList items={items} canDecide={hasRole(workspace.role, "member")} />
       )}

@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { waitsForConnection, type StepTrack } from "@/lib/campaigns/triggers";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
-import { DEFAULT_AIMFOX_KEY_ENV } from "@/lib/handoffs/shared";
+import { DEFAULT_AIMFOX_KEY_ENV, FOXAIM_HANDOFF, handoffConfig, type HandoffTarget } from "@/lib/handoffs/shared";
 import { DEFAULT_INSTANTLY_KEY_ENV } from "@/lib/instantly/step";
 
 const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward, instantly: MailPlus };
@@ -22,7 +22,7 @@ const HELP: Record<StepAction, string> = {
   profile_visit: "Views the prospect's profile so they get a visit notification.",
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
   email: "Sent from your connected mailbox. Prospects without an email address skip this step.",
-  handoff: "Contacts no one. Queues the lead on the Hand-offs page (and Slack, if set up) for you to approve; approved leads are added to an Aimfox campaign. Put it in “When they accept” with a short wait: anyone who replies first stops the steps and is never handed off.",
+  handoff: "Contacts no one. Queues the lead on the Hand-offs page (and Slack, if set up) for you to approve; approved leads are added to another FoxAim campaign (any workspace of your company you manage, e.g. the hiring manager's own) or to an Aimfox campaign. Put it in “When they accept” with a short wait: anyone who replies first stops the steps and is never handed off.",
   instantly: "Contacts no one on LinkedIn. Adds the lead to an Instantly campaign, which sends the emails. Several campaign IDs split leads evenly (A/B). Leads without an email wait here until one is added. Put it in “If not accepted”.",
 };
 
@@ -44,8 +44,10 @@ const FIRST_DELAY: Record<StepTrack, number> = {
 };
 
 export function SequenceBuilder({
-  steps, onChange, templates, customFields, issues, locked, lockedReach, sample, emailSender, track = "main", acceptBranch = false,
+  steps, onChange, templates, customFields, issues, locked, lockedReach, sample, emailSender, track = "main", acceptBranch = false, handoffTargets = [],
 }: {
+  /** FoxAim campaigns a hand-off step may target. */
+  handoffTargets?: HandoffTarget[];
   steps: StepInput[];
   onChange: (s: StepInput[]) => void;
   templates: Template[];
@@ -74,7 +76,7 @@ export function SequenceBuilder({
   const defaultDelay = (action: StepAction) =>
     action === "handoff" ? 30 : !steps.length ? FIRST_DELAY[track] : action === "email" && steps[steps.length - 1].action === "connection_request" && !acceptBranch ? 0 : 60 * 24 * 2;
   const add = (action: StepAction) =>
-    onChange([...steps, { action, delay_minutes: action === "instantly" && !steps.length ? FIRST_DELAY[track] : defaultDelay(action), body: "", subject: action === "handoff" ? DEFAULT_AIMFOX_KEY_ENV : action === "instantly" ? DEFAULT_INSTANTLY_KEY_ENV : null, template_id: null, track }]);
+    onChange([...steps, { action, delay_minutes: action === "instantly" && !steps.length ? FIRST_DELAY[track] : defaultDelay(action), body: "", subject: action === "handoff" ? FOXAIM_HANDOFF : action === "instantly" ? DEFAULT_INSTANTLY_KEY_ENV : null, template_id: null, track }]);
   const waitsHere = (a: StepAction) => isMain && hasInvite && waitsForConnection(a, "main", { on_accept: acceptBranch ? "branch" : "continue" });
 
   return (
@@ -177,6 +179,33 @@ export function SequenceBuilder({
                   </Field>
                 )}
                 {s.action === "handoff" && (
+                  <Field label="Hand off to">
+                    <Select
+                      value={handoffConfig(s).provider}
+                      onValueChange={(v) => update(i, v === "foxaim" ? { subject: FOXAIM_HANDOFF, body: "", template_id: null } : { subject: DEFAULT_AIMFOX_KEY_ENV, body: "", template_id: null })}
+                    >
+                      <SelectTrigger size="sm" className="w-64"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="foxaim">A FoxAim campaign</SelectItem>
+                        <SelectItem value="aimfox">An Aimfox campaign</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+                {s.action === "handoff" && handoffConfig(s).provider === "foxaim" && (
+                  <Field label="FoxAim campaign" hint="Approved leads join this campaign and its own senders take over (e.g. the hiring manager's account). Their SDR's name is available as {{sdr_name}}.">
+                    <Select value={s.body || undefined} onValueChange={(v) => update(i, { body: v, template_id: null })}>
+                      <SelectTrigger size="sm" className="w-full max-w-md"><SelectValue placeholder={handoffTargets.length ? "Choose a campaign" : "No other open campaigns you manage"} /></SelectTrigger>
+                      <SelectContent>
+                        {s.body && !handoffTargets.some((t) => t.id === s.body) && <SelectItem value={s.body}>Campaign {s.body.slice(0, 8)} (not one you manage)</SelectItem>}
+                        {handoffTargets.map((t) => (
+                          <SelectItem key={t.id} value={t.id}>{t.name} · {t.workspace}{t.status === "active" ? "" : ` (${t.status})`}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+                {s.action === "handoff" && handoffConfig(s).provider === "aimfox" && (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label="Aimfox campaign ID" hint="From the campaign's URL in Aimfox.">
                       <Input value={s.body} onChange={(e) => update(i, { body: e.target.value.trim(), template_id: null })} placeholder="5c9098ed-d7df-402f-85e0-f7a635c35c86" />

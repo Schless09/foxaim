@@ -19,7 +19,7 @@ export const STEP_LABEL: Record<StepAction, string> = {
   profile_visit: "Profile visit",
   inmail: "InMail",
   email: "Email",
-  handoff: "Hand off to Aimfox",
+  handoff: "Hand off (after approval)",
   instantly: "Add to Instantly",
 };
 

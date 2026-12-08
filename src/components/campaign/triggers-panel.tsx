@@ -61,6 +61,7 @@ type Props = {
   hasMailbox: boolean;
   templates: Template[];
   customFields: string[];
+  handoffTargets?: import("@/lib/handoffs/shared").HandoffTarget[];
   sample?: ProspectVariables;
   emailSender?: string | null;
   /** Reply classifier available on this deployment ("mock" = keyword rules, dev only). */
@@ -154,6 +155,7 @@ export function TriggersPanel(p: Props) {
                   onChange={(s) => p.setStepsFor(track, s)}
                   templates={p.templates}
                   customFields={p.customFields}
+                  handoffTargets={p.handoffTargets}
                   issues={trackIssues.filter((i) => i.step !== null)}
                   locked={p.lockedTracks[track]}
                   lockedReach={p.lockedReach?.[track]}
@@ -216,6 +218,7 @@ function IntentRouting(p: Props) {
                     onChange={(s) => p.setStepsFor(track, s)}
                     templates={p.templates}
                     customFields={p.customFields}
+                  handoffTargets={p.handoffTargets}
                     issues={trackIssues.filter((i) => i.step !== null)}
                     locked={p.lockedTracks[track]}
                     lockedReach={p.lockedReach?.[track]}

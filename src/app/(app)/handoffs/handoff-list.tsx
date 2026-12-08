@@ -24,6 +24,9 @@ export type HandoffView = {
   queuedAt: string;
   targetCampaignId: string;
   conversationId: string | null;
+  provider: string;
+  /** FoxAim targets: "<campaign> (<workspace>)". */
+  targetName: string | null;
 };
 
 const ago = (iso: string | null) => (iso ? `${formatDistanceToNowStrict(new Date(iso))} ago` : null);
@@ -46,7 +49,7 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
       for (let i = 0; i < ids.length; i += 50) {
         const r = await approveHandoffs({ ids: ids.slice(i, i + 50) });
         if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
-        if (r.data.sent) toast.success(`${r.data.sent} handed off to Aimfox`);
+        if (r.data.sent) toast.success(`${r.data.sent} handed off`);
         if (r.data.replied) toast.message(`${r.data.replied} replied in the meantime and were not handed off`);
         for (const e of r.data.errors) toast.error(e);
       }
@@ -92,7 +95,9 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
             <p className="text-xs text-muted-foreground">
               Accepted {h.sender ? `${h.sender}'s invitation` : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}
               {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="hover:underline">{h.campaign.name}</Link></>}
-              {" · "}to Aimfox campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span>
+              {" · "}to {h.provider === "foxaim"
+                ? <>FoxAim campaign <span className="font-medium">{h.targetName ?? h.targetCampaignId.slice(0, 8)}</span></>
+                : <>Aimfox campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span></>}
             </p>
             {h.error && <p className="text-xs text-destructive">{h.error}</p>}
           </div>

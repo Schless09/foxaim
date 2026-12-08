@@ -1,5 +1,8 @@
 import { notFound, redirect } from "next/navigation";
-import { requirePageContext } from "@/lib/auth/context";
+import { getWorkspaces, requirePageContext } from "@/lib/auth/context";
+import { hasRole } from "@/lib/db/types";
+import type { HandoffTarget } from "@/lib/handoffs/shared";
+import { createAdminClient } from "@/lib/supabase/admin";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
 import { CampaignBuilder } from "@/components/campaign/builder";
 import { classifierMode } from "@/lib/ai/reply-classifier";
@@ -26,6 +29,18 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
     supabase.from("prospect_custom_fields").select("key").eq("workspace_id", workspace.id).limit(2000),
     supabase.from("email_accounts").select("*").eq("workspace_id", workspace.id).is("deleted_at", null).order("created_at"),
   ]);
+  // Campaigns a hand-off step may target: open campaigns in workspaces of this company that the editor manages.
+  const managed = (await getWorkspaces()).filter((w) => w.company_id === workspace.company_id && hasRole(w.role, "manager"));
+  const { data: targetRows } = await createAdminClient()
+    .from("campaigns")
+    .select("id, name, status, workspace_id")
+    .in("workspace_id", managed.map((w) => w.id))
+    .is("deleted_at", null)
+    .in("status", ["draft", "active", "paused"])
+    .neq("id", id)
+    .order("name");
+  const wsName = new Map(managed.map((w) => [w.id, w.name]));
+  const handoffTargets: HandoffTarget[] = ((targetRows ?? []) as { id: string; name: string; status: string; workspace_id: string }[]).map((t) => ({ id: t.id, name: t.name, status: t.status, workspace: wsName.get(t.workspace_id) ?? "" }));
   const { data: owners } = await supabase.from("campaign_owners").select("account_id").eq("campaign_id", id).order("created_at");
 
   // Which variables are missing for which share of prospects (for warnings in review).
@@ -50,6 +65,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
       templates={(templates ?? []) as Template[]}
       tags={(tags ?? []) as { id: string; name: string }[]}
       prospects={(cps ?? []).map((c) => ({ id: c.id as string, status: c.status as string, assigned: c.assigned_account_id as string | null, track: c.track as string, step: c.current_step as number }))}
+      handoffTargets={handoffTargets}
       customFields={[...new Set((fields ?? []).map((f) => f.key as string))].sort()}
       sample={(sampleProspects ?? []).map((p) => ({
         ...p,

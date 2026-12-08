@@ -3,7 +3,9 @@ import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { action, check, UserFacingError } from "@/lib/actions";
-import { requireWorkspace } from "@/lib/auth/context";
+import { getWorkspaces, requireWorkspace } from "@/lib/auth/context";
+import { hasRole } from "@/lib/db/types";
+import { handoffConfig } from "@/lib/handoffs/shared";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
@@ -213,6 +215,26 @@ const triggersSchema = z.object({
   reply_routes: z.partialRecord(z.enum(REPLY_INTENTS), z.enum(["channel", "stop", "continue", "branch", "snooze"])).default({}),
 });
 
+/**
+ * A hand-off to another FoxAim campaign may only point at an open campaign in a
+ * workspace of the same company that the editor manages. A target the step
+ * already had is kept as is (someone else may have set it).
+ */
+async function assertHandoffTargets(campaignId: string, companyId: string, steps: { action: string; body: string; subject?: string | null }[]) {
+  const targets = [...new Set(steps.filter((s) => s.action === "handoff").map(handoffConfig).filter((c) => c.provider === "foxaim" && c.targetCampaignId).map((c) => c.targetCampaignId))];
+  if (!targets.length) return;
+  if (targets.includes(campaignId)) throw new UserFacingError("A hand-off can't point at the campaign it's in.");
+  const admin = createAdminClient();
+  const { data: current } = await admin.from("campaign_steps").select("body, subject").eq("campaign_id", campaignId).eq("action", "handoff");
+  const kept = new Set((current ?? []).map((s) => handoffConfig(s as { body: string; subject: string | null })).filter((c) => c.provider === "foxaim").map((c) => c.targetCampaignId));
+  const changed = targets.filter((t) => !kept.has(t));
+  if (!changed.length) return;
+  const managed = new Set((await getWorkspaces()).filter((w) => w.company_id === companyId && hasRole(w.role, "manager")).map((w) => w.id));
+  const { data: rows } = await admin.from("campaigns").select("id, workspace_id, status").in("id", changed).is("deleted_at", null);
+  const ok = new Set(((rows ?? []) as { id: string; workspace_id: string; status: string }[]).filter((r) => managed.has(r.workspace_id) && !["completed", "archived"].includes(r.status)).map((r) => r.id));
+  if (changed.some((t) => !ok.has(t))) throw new UserFacingError("Hand off to an open FoxAim campaign in a workspace of this company that you manage.");
+}
+
 /** Saves the main sequence, every trigger's steps and the trigger settings together. */
 export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array(stepSchema).max(60), triggers: triggersSchema.optional() }), async ({ id, steps: input, triggers: triggerInput }) => {
   const { supabase, campaign, workspace } = await loadCampaign(id);
@@ -222,6 +244,7 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   const steps = orderByTrack(input);
   const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
+  await assertHandoffTargets(id, workspace.company_id, steps);
   const { data: existing } = await supabase.from("campaign_steps").select("id, action, position, track").eq("campaign_id", id).order("position");
 
   // Structure is frozen per track once prospects are on it: steps can only be added at the end

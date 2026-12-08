@@ -46,6 +46,8 @@ type Props = {
   tags: { id: string; name: string }[];
   prospects: { id: string; status: string; assigned: string | null; track?: string; step?: number }[];
   customFields: string[];
+  /** FoxAim campaigns a hand-off step may target. */
+  handoffTargets?: import("@/lib/handoffs/shared").HandoffTarget[];
   sample: SampleProspect[];
   aiMode: "gemini" | "claude" | "mock" | "off";
   draftMode: "openai" | "mock" | "off";
@@ -402,6 +404,7 @@ export function CampaignBuilder(p: Props) {
               onChange={(s) => setStepsFor("main", s)}
               templates={p.templates}
               customFields={p.customFields}
+              handoffTargets={p.handoffTargets}
               issues={issues.filter((i) => (i.track ?? "main") === "main")}
               locked={lockedTracks.main}
               lockedReach={lockedReach.main}
@@ -421,6 +424,7 @@ export function CampaignBuilder(p: Props) {
               hasMailbox={Boolean(emailAccountId)}
               templates={p.templates}
               customFields={p.customFields}
+              handoffTargets={p.handoffTargets}
               sample={firstSample}
               emailSender={mailbox?.email_address ?? null}
               aiMode={p.aiMode}

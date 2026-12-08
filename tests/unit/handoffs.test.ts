@@ -9,7 +9,7 @@ const ID = "5c9098ed-d7df-402f-85e0-f7a635c35c86";
 
 describe("hand-off step settings", () => {
   it("reads the campaign id and key variable, defaulting the key name", () => {
-    expect(handoffConfig({ body: ` ${ID} `, subject: "PROCENSE_AIMFOX_API_KEY" })).toEqual({ targetCampaignId: ID, keyEnv: "PROCENSE_AIMFOX_API_KEY" });
+    expect(handoffConfig({ body: ` ${ID} `, subject: "PROCENSE_AIMFOX_API_KEY" })).toEqual({ provider: "aimfox", targetCampaignId: ID, keyEnv: "PROCENSE_AIMFOX_API_KEY" });
     expect(handoffConfig({ body: ID, subject: null }).keyEnv).toBe("AIMFOX_API_KEY");
   });
   it("only accepts key variables ending in AIMFOX_API_KEY", () => {
