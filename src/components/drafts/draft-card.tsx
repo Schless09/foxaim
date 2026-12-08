@@ -72,7 +72,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
         )}
         {d.error && <p className="text-xs text-destructive">{d.error}</p>}
         {hasSubject && <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" maxLength={200} aria-label="Subject" />}
-        {!compact && <p className="-mb-1.5 text-[11px] font-medium text-muted-foreground">{d.source === "reply" ? "Suggested reply" : "Drafted message"}{d.senderName ? ` from ${d.senderName}` : ""}</p>}
+        {!compact && <p className="-mb-1.5 text-[11px] font-medium text-muted-foreground">{d.source === "reply" ? "Suggested reply" : "Drafted message"}{d.senderName ? <> from <span className="text-brand">{d.senderName}</span></> : ""}</p>}
         <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={compact ? 4 : 6} aria-label="Message" />
         {showGuide && (
           <div className="flex gap-2">
@@ -111,7 +111,7 @@ function Context({ draft: d }: { draft: DraftView }) {
   return (
     <div className="rounded-lg border bg-muted/30">
       <div className="flex items-center gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
-        <span>Conversation{d.senderName ? <> with <span className="font-medium text-foreground">{d.senderName}</span></> : null}</span>
+        <span>Conversation{d.senderName ? <> with <span className="font-medium text-brand">{d.senderName}</span></> : null}</span>
         {msgs.length > shown.length && (
           <button className="text-brand hover:underline" onClick={() => setAll(true)}>Show {msgs.length - shown.length} earlier</button>
         )}
