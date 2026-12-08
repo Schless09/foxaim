@@ -11,7 +11,8 @@ import { logger } from "@/lib/logger";
 import { parseEmail, type InstantlyEmail } from "./payload";
 
 export const INSTANTLY_API = "https://api.instantly.ai/api/v2";
-export const INSTANTLY_KEY_ENV_RE = /^INSTANTLY[A-Z0-9_]*_API_KEY$/;
+import { INSTANTLY_KEY_ENV_RE } from "./keys";
+export { INSTANTLY_KEY_ENV_RE };
 
 /** The key stored in that environment variable, or null when the name is invalid or unset. */
 export function instantlyKey(keyEnv: string | null | undefined): string | null {

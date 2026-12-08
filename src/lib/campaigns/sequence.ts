@@ -1,6 +1,6 @@
 /** Sequence validation (pure, shared by the builder UI and server actions). */
 import { validateSpintax } from "@/lib/spintax";
-import { handoffIssues } from "@/lib/handoffs/shared";
+import { handoffIssues, instantlyStepIssues } from "@/lib/handoffs/shared";
 import type { StepAction } from "@/lib/db/types";
 import { isTrackActive } from "./intents";
 import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
@@ -19,6 +19,7 @@ export const STEP_LABEL: Record<StepAction, string> = {
   inmail: "InMail",
   email: "Email",
   handoff: "Hand off to Aimfox",
+  instantly: "Add to Instantly",
 };
 
 export const EMAIL_SUBJECT_MAX = 200;
@@ -49,6 +50,14 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
     if (s.action === "handoff") {
       for (const m of handoffIssues(s)) issues.push({ step: n, level: "error", message: m });
       if (track === "main") issues.push({ step: n, level: "warning", message: "Hand-offs usually go in “When they accept”, so only people who accepted and stayed quiet are handed off." });
+      if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
+      return;
+    }
+    if (s.action === "instantly") {
+      for (const m of instantlyStepIssues(s)) issues.push({ step: n, level: "error", message: m });
+      if (track === "main" || track === "accepted") {
+        issues.push({ step: n, level: "warning", message: "“Add to Instantly” usually goes in “If not accepted”, so only people who didn't connect get the emails." });
+      }
       if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
       return;
     }

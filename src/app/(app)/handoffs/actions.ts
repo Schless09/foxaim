@@ -29,7 +29,8 @@ const refresh = () => {
 };
 
 /**
- * Approves hand-offs: each lead is added to its Aimfox campaign. A lead who
+ * Approves hand-offs: each lead is added to its Aimfox campaign (or, for an
+ * "Add to Instantly" step that failed, to its Instantly campaign again). A lead who
  * replied since being queued is not handed off (answer them in the Unibox).
  */
 export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
@@ -59,7 +60,7 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
   return { sent, replied, errors: [...new Set(errors)] };
 });
 
-/** Dismisses hand-offs: the leads stay with you and are never sent to Aimfox. */
+/** Dismisses hand-offs: the leads stay with you and are never sent to Aimfox or Instantly. */
 export const dismissHandoffs = action(ids, async ({ ids: handoffIds }) => {
   const { rows, user, workspace } = await loadDecidable(handoffIds);
   await createAdminClient()

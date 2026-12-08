@@ -193,7 +193,7 @@ export const setCampaignEmailAccount = action(z.object({ id: z.string().uuid(), 
 
 const stepSchema = z.object({
   id: z.string().uuid().optional(),
-  action: z.enum(["connection_request", "message", "profile_visit", "inmail", "email", "handoff"]),
+  action: z.enum(["connection_request", "message", "profile_visit", "inmail", "email", "handoff", "instantly"]),
   delay_minutes: z.number().int().min(0).max(525600),
   body: z.string().max(8000),
   subject: z.string().max(200).nullable().optional(),

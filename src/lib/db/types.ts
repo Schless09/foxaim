@@ -107,8 +107,11 @@ export type EmailAccount = {
 };
 
 export type CampaignStatus = "draft" | "active" | "paused" | "completed" | "archived";
-/** "handoff" contacts no one: it queues the lead for approval to move it to Aimfox (see lib/handoffs). */
-export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email" | "handoff";
+/**
+ * "handoff" contacts no one: it queues the lead for approval to move it to Aimfox.
+ * "instantly" contacts no one on LinkedIn: it adds the lead to an Instantly campaign (see lib/handoffs).
+ */
+export type StepAction = "connection_request" | "message" | "profile_visit" | "inmail" | "email" | "handoff" | "instantly";
 
 export type Campaign = {
   id: string;

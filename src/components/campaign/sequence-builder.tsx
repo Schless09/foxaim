@@ -1,5 +1,5 @@
 "use client";
-import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Forward, Mail, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowUp, AtSign, Clock, Eye, FileText, Forward, Mail, MailPlus, MessageSquare, Plus, Sparkles, Trash2, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,9 +12,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { waitsForConnection, type StepTrack } from "@/lib/campaigns/triggers";
 import type { StepAction, Template } from "@/lib/db/types";
 import type { ProspectVariables } from "@/lib/personalization";
-import { DEFAULT_AIMFOX_KEY_ENV } from "@/lib/handoffs/shared";
+import { DEFAULT_AIMFOX_KEY_ENV, DEFAULT_INSTANTLY_KEY_ENV } from "@/lib/handoffs/shared";
 
-const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward };
+const ICON: Record<StepAction, React.ComponentType<{ className?: string }>> = { connection_request: UserPlus, message: MessageSquare, profile_visit: Eye, inmail: Mail, email: AtSign, handoff: Forward, instantly: MailPlus };
 const HELP: Record<StepAction, string> = {
   connection_request: "Sends an invitation. The note is optional (max 300 characters; 200 on free LinkedIn accounts).",
   message: "Sent once the prospect is a 1st-degree connection. The delay counts from when they accept.",
@@ -22,6 +22,7 @@ const HELP: Record<StepAction, string> = {
   inmail: "Requires InMail credits (Premium, Sales Navigator or Recruiter). Skipped for prospects who can't receive InMail.",
   email: "Sent from your connected mailbox. Prospects without an email address skip this step.",
   handoff: "Contacts no one. Queues the lead on the Hand-offs page (and Slack, if set up) for you to approve; approved leads are added to an Aimfox campaign. Put it in “When they accept” with a short wait: anyone who replies first stops the steps and is never handed off.",
+  instantly: "Contacts no one on LinkedIn. Adds the lead to an Instantly campaign, which emails them (no approval). Put it in “If not accepted”. Leads without an email address, or that Instantly refuses, show on the Hand-offs page to fix and retry. Leads already in that Instantly workspace aren't added again.",
 };
 
 /** What the first step's wait counts from, on each trigger's steps. */
@@ -71,7 +72,7 @@ export function SequenceBuilder({
   // An email right after the invitation defaults to "as soon as they accept".
   const defaultDelay = (action: StepAction) =>
     action === "handoff" ? 30 : !steps.length ? FIRST_DELAY[track] : action === "email" && steps[steps.length - 1].action === "connection_request" && !acceptBranch ? 0 : 60 * 24 * 2;
-  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: action === "handoff" ? DEFAULT_AIMFOX_KEY_ENV : null, template_id: null, track }]);
+  const add = (action: StepAction) => onChange([...steps, { action, delay_minutes: defaultDelay(action), body: "", subject: action === "handoff" ? DEFAULT_AIMFOX_KEY_ENV : action === "instantly" ? DEFAULT_INSTANTLY_KEY_ENV : null, template_id: null, track }]);
   const waitsHere = (a: StepAction) => isMain && hasInvite && waitsForConnection(a, "main", { on_accept: acceptBranch ? "branch" : "continue" });
 
   return (
@@ -112,7 +113,7 @@ export function SequenceBuilder({
                 <span className="text-sm font-medium">{STEP_LABEL[s.action]}</span>
                 {s.ai_mode && <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand"><Sparkles className="size-3" /> AI</span>}
                 <div className="ml-auto flex items-center gap-0.5">
-                  {s.action !== "profile_visit" && s.action !== "handoff" && !s.ai_mode && templates.length > 0 && (
+                  {s.action !== "profile_visit" && s.action !== "handoff" && s.action !== "instantly" && !s.ai_mode && templates.length > 0 && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild><Button variant="ghost" size="xs"><FileText /> Insert template</Button></DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
@@ -183,7 +184,17 @@ export function SequenceBuilder({
                     </Field>
                   </div>
                 )}
-                {s.action !== "profile_visit" && s.action !== "handoff" && !s.ai_mode && (
+                {s.action === "instantly" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Instantly campaign ID" hint="From the campaign's URL in Instantly. The campaign sends the emails.">
+                      <Input value={s.body} onChange={(e) => update(i, { body: e.target.value.trim(), template_id: null })} placeholder="5cb191ff-0875-4a3f-95e8-464e9a19c6fc" />
+                    </Field>
+                    <Field label="API key variable" hint="Name of the server environment variable holding the Instantly API key (never the key itself).">
+                      <Input value={s.subject ?? ""} onChange={(e) => update(i, { subject: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "") })} placeholder={DEFAULT_INSTANTLY_KEY_ENV} />
+                    </Field>
+                  </div>
+                )}
+                {s.action !== "profile_visit" && s.action !== "handoff" && s.action !== "instantly" && !s.ai_mode && (
                   <SpintaxEditor
                     value={s.body}
                     onChange={(body) => update(i, { body, template_id: null })}

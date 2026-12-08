@@ -44,6 +44,8 @@ export default async function HandoffsPage() {
       queuedAt: r.created_at,
       targetCampaignId: r.target_campaign_id,
       conversationId: convFor(r.account_id, r.prospect_id),
+      provider: (r.provider as string | null) ?? "aimfox",
+      email: (r.email as string | null) ?? null,
     };
   });
 
@@ -51,7 +53,7 @@ export default async function HandoffsPage() {
     <PageBody className="max-w-4xl">
       <PageHeader
         title="Hand-offs"
-        description="Leads who accepted an invitation and stayed quiet. Approve to add them to the Aimfox campaign set on the hand-off step; dismiss to keep them here. Nothing is handed off without your approval."
+        description="Leads who accepted an invitation and stayed quiet: approve to add them to the Aimfox campaign set on the hand-off step, or dismiss to keep them here. Nothing goes to Aimfox without your approval. Leads an “Add to Instantly” step couldn't add (no email, say) also wait here: fix the lead, then Retry."
         actions={hasRole(workspace.role, "member") ? <SlackRepostButton count={items.filter((i) => i.status === "pending").length} /> : undefined}
       />
       {items.length === 0 ? (
