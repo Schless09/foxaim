@@ -93,7 +93,7 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
             </div>
             {h.headline && <p className="truncate text-xs text-muted-foreground">{h.headline}</p>}
             <p className="text-xs text-muted-foreground">
-              Accepted {h.sender ? `${h.sender}'s invitation` : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}
+              Accepted {h.sender ? <><span className="font-medium text-brand">{h.sender}</span>&apos;s invitation</> : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}
               {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="hover:underline">{h.campaign.name}</Link></>}
               {" · "}to {h.provider === "foxaim"
                 ? <>FoxAim campaign <span className="font-medium">{h.targetName ?? h.targetCampaignId.slice(0, 8)}</span></>
