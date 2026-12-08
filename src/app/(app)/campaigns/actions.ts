@@ -11,6 +11,7 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders, rebalanceUncontacted } from "@/lib/engine/scheduler";
 import { isAppendOnly, validateCampaign } from "@/lib/campaigns/sequence";
+import { normalizeSenderRule } from "@/lib/campaigns/step-senders";
 import { validateSpintax } from "@/lib/spintax";
 import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
 import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
@@ -203,6 +204,8 @@ const stepSchema = z.object({
   template_id: z.string().uuid().nullable().optional(),
   track: z.enum(STEP_TRACKS).default("main"),
   ai_mode: z.literal("review").nullable().optional(),
+  sender_mode: z.enum(["only", "except"]).nullable().optional(),
+  sender_ids: z.array(z.string().uuid()).max(100).optional(),
 });
 
 const triggersSchema = z.object({
@@ -246,6 +249,11 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   const errors = validateCampaign(steps, triggers, { anySenderCanInmail: true }).filter((i) => i.level === "error");
   if (errors.length) throw new UserFacingError(errors.map((e) => (e.step ? `Step ${e.step}: ${e.message}` : e.message)).join(" "));
   await assertHandoffTargets(id, workspace.company_id, steps);
+  const limitedTo = [...new Set(steps.flatMap((s) => (s.sender_mode ? (s.sender_ids ?? []) : [])))];
+  if (limitedTo.length) {
+    const { data: valid } = await supabase.from("linkedin_accounts").select("id").eq("workspace_id", workspace.id).in("id", limitedTo);
+    if ((valid ?? []).length !== limitedTo.length) throw new UserFacingError("A step is limited to a LinkedIn account that isn't in this workspace.");
+  }
   const { data: existing } = await supabase.from("campaign_steps").select("id, action, position, track").eq("campaign_id", id).order("position");
 
   // Structure is frozen per track once prospects are on it: steps can only be added at the end
@@ -268,7 +276,7 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   // positions are a deferrable unique constraint; shift existing out of the way first
   for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
   for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : null };
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : null, ...normalizeSenderRule(s) };
     if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
     else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
   }

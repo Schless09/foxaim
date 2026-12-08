@@ -11,6 +11,7 @@ import { recordActivity } from "@/lib/audit";
 import { normalizeEmail } from "@/lib/email/address";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
+import { advanceFor } from "@/lib/campaigns/step-senders";
 import { instantlyCall, InstantlyError, INSTANTLY_KEY_ENV_RE } from "./client";
 import { DEFAULT_INSTANTLY_KEY_ENV, instantlyLeadBody, instantlyStepConfig, pickVariant, readInstantlyLeadResponse, WAITING_FOR_EMAIL, type InstantlyPushOutcome } from "./step";
 
@@ -23,15 +24,14 @@ export type PushResult = "sent" | "waiting_email" | "skipped" | "retry" | "faile
 
 /** Moves the enrollment to the next step on its track, or completes it. */
 async function advance(steps: CampaignStep[], cp: CampaignProspect) {
-  const list = stepsForTrack(steps, trackOf(cp));
-  const next = list[cp.current_step + 1];
+  const { index, step: next } = advanceFor(stepsForTrack(steps, trackOf(cp)), cp.current_step, cp.assigned_account_id);
   const now = new Date();
   await createAdminClient()
     .from("campaign_prospects")
     .update(
       next
-        ? { current_step: cp.current_step + 1, status: "in_progress", last_error: null, next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() }
-        : { current_step: cp.current_step + 1, status: "completed", last_error: null, completed_at: now.toISOString(), next_action_at: null },
+        ? { current_step: index, status: "in_progress", last_error: null, next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() }
+        : { current_step: index, status: "completed", last_error: null, completed_at: now.toISOString(), next_action_at: null },
     )
     .eq("id", cp.id);
 }

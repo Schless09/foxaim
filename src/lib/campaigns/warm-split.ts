@@ -15,6 +15,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { check, UserFacingError } from "@/lib/actions";
 import type { Campaign, CampaignStep } from "@/lib/db/types";
 import { STEP_TRACKS, stepsForTrack, type CampaignTriggers, type StepTrack } from "./triggers";
+import { normalizeSenderRule } from "./step-senders";
 import { findTeamConnections, leadsForProspects, pickConnectedSender, summarizeTeamConnections, type FirstDegreeSummary } from "./team-connections";
 
 const IN_CHUNK = 100;
@@ -32,7 +33,7 @@ export function warmCampaignName(sourceName: string) {
   return sourceName.slice(0, 120 - suffix.length) + suffix;
 }
 
-type SourceStep = Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subject" | "template_id"> & Partial<Pick<CampaignStep, "track" | "ai_mode" | "position">>;
+type SourceStep = Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subject" | "template_id"> & Partial<Pick<CampaignStep, "track" | "ai_mode" | "position" | "sender_mode" | "sender_ids">>;
 
 /**
  * The sequence for leads who are already connected. Main track: the source's
@@ -42,14 +43,15 @@ type SourceStep = Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subj
  * "not accepted" tracks can't apply to someone already connected.
  */
 export function warmSteps(source: SourceStep[], triggers: Partial<Pick<CampaignTriggers, "on_accept">> = {}) {
-  const accepted = stepsForTrack(source, "accepted");
+  // Main-sequence steps run for every sender, so accepted steps limited to some senders are left out.
+  const accepted = stepsForTrack(source, "accepted").filter((s) => !s.sender_mode);
   const mainSource = triggers.on_accept === "branch" && accepted.length ? accepted : stepsForTrack(source, "main").filter((s) => s.action !== "connection_request");
   const main = mainSource.map((s, i) => ({ action: s.action, delay_minutes: i === 0 ? 0 : s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: "main" as StepTrack, ai_mode: s.ai_mode ?? null }));
   if (!main.some((s) => s.action === "message" || s.action === "email" || s.action === "inmail")) {
     main.push({ action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null });
   }
   const followUps = STEP_TRACKS.filter((t) => t !== "main" && t !== "accepted" && t !== "not_accepted").flatMap((t) =>
-    stepsForTrack(source, t).map((s) => ({ action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: t, ai_mode: s.ai_mode ?? null })),
+    stepsForTrack(source, t).map((s) => ({ action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: t, ai_mode: s.ai_mode ?? null, ...normalizeSenderRule(s) })),
   );
   return [...main, ...followUps].map((s, position) => ({ ...s, position }));
 }

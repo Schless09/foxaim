@@ -109,6 +109,8 @@ The campaign, its sequence, and which personalization variables prospects need.
 on), or the steps a trigger starts: `accepted` (invitation accepted), `not_accepted` (no acceptance
 after `invite_timeout_days`), `linkedin_reply` or `email_reply`. A trigger set to `branch` runs its
 track; `stop` ends the prospect's sequence; `continue` (acceptance and replies) keeps the main sequence going.
+A trigger step's `senders` is `null` when it runs for every sender, or `{ "mode": "only" | "except", "account_ids": [...] }`
+when it runs only for leads of those LinkedIn accounts (or for everyone else). Leads of other senders skip the step.
 With `withdraw_on_timeout` (the default for new campaigns), an invitation still pending after
 `invite_timeout_days` is also withdrawn on LinkedIn, within the sender's working hours and daily limits.
 

@@ -167,6 +167,9 @@ export type CampaignStep = {
   track: import("@/lib/campaigns/triggers").StepTrack;
   /** AI writes this step from `body` (the instructions); a person reviews every draft before it's sent. */
   ai_mode?: "review" | null;
+  /** Trigger steps only: run for these senders ('only') or for everyone but them ('except'); null = every sender. */
+  sender_mode?: import("@/lib/campaigns/step-senders").SenderMode | null;
+  sender_ids?: string[];
 };
 
 export type CampaignSender = { id: string; workspace_id: string; campaign_id: string; account_id: string; is_paused: boolean };

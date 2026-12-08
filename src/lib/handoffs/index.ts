@@ -10,6 +10,7 @@ import { postToUniboxChannelDetailed, slackConfigured, slackInteractive, updateS
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
+import { advanceFor } from "@/lib/campaigns/step-senders";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import { ingestProspects } from "@/lib/prospects/ingest";
 import {
@@ -111,15 +112,14 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
 
   // Move past the step: the next step on this track, or done.
   const track = trackOf(cp);
-  const list = stepsForTrack(steps, track);
-  const next = list[cp.current_step + 1];
+  const { index, step: next } = advanceFor(stepsForTrack(steps, track), cp.current_step, cp.assigned_account_id);
   const now = new Date();
   await admin
     .from("campaign_prospects")
     .update(
       next
-        ? { current_step: cp.current_step + 1, status: "in_progress", next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() }
-        : { current_step: cp.current_step + 1, status: "completed", completed_at: now.toISOString(), next_action_at: null },
+        ? { current_step: index, status: "in_progress", next_action_at: new Date(now.getTime() + next.delay_minutes * 60_000).toISOString() }
+        : { current_step: index, status: "completed", completed_at: now.toISOString(), next_action_at: null },
     )
     .eq("id", cp.id);
 

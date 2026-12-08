@@ -13,6 +13,7 @@ import { STEP_LABEL } from "@/lib/campaigns/sequence";
 import { PersonAvatar } from "@/components/person-avatar";
 import { INTENT_LABEL, INTENT_TONE, isTrackActive, REPLY_INTENTS, type ReplyIntent } from "@/lib/campaigns/intents";
 import { STEP_TRACKS, stepsForTrack, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
+import { describeSenderRule } from "@/lib/campaigns/step-senders";
 import { CampaignControls } from "./controls";
 import { SendersPanel } from "./senders-panel";
 import { CampaignProspects } from "./prospects";
@@ -52,6 +53,8 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
   }[];
   const allSteps = (steps ?? []) as CampaignStep[];
   const triggers = triggersOf(campaign);
+  const senderNames = new Map((senders ?? []).map((x) => [x.account_id as string, (x.linkedin_accounts as unknown as { display_name: string | null } | null)?.display_name ?? "Account"]));
+  const senderName = (accountId: string) => senderNames.get(accountId) ?? "a former sender";
   const triggerNote = (t: StepTrack): string =>
     t === "accepted" ? "Starts when they accept the invitation"
     : t === "not_accepted" ? `Starts if they haven't accepted after ${triggers.invite_timeout_days} days`
@@ -284,6 +287,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
                       <p className="text-xs text-muted-foreground">
                         {i === 0 && t === "main" ? "Immediately" : `${Math.floor(s.delay_minutes / 1440)}d ${Math.floor((s.delay_minutes % 1440) / 60)}h later`} · {rows.filter((r) => (r.track ?? "main") === t && r.current_step === i && ["pending", "in_progress", "waiting_connection"].includes(r.status)).length} at this step
                       </p>
+                      {describeSenderRule(s, senderName) && <p className="mt-1 text-xs font-medium text-brand">{describeSenderRule(s, senderName)}</p>}
                       {s.action === "email" && s.subject && <p className="mt-1 truncate text-xs">Subject: {s.subject}</p>}
                       {s.body && <p className="mt-1 line-clamp-2 font-mono text-[11px] text-muted-foreground">{s.body}</p>}
                     </li>

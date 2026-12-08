@@ -17,6 +17,7 @@ import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import type { Campaign, CampaignProspect, CampaignStep, EmailAccount, LinkedInAccount, Prospect, SendingJob } from "@/lib/db/types";
 import { stepsForTrack, trackOf, triggersOf, waitsForConnection } from "@/lib/campaigns/triggers";
+import { advanceFor } from "@/lib/campaigns/step-senders";
 import { applyAccept } from "@/lib/campaigns/transitions";
 import { normalizeEmail } from "@/lib/email/address";
 import { claimJob } from "./safety";
@@ -515,8 +516,8 @@ export async function advanceCampaignProspect(ctx: Pick<Ctx, "job">, r: ActionRe
     else Object.assign(patch, { connection_status: "pending", invited_at: now.toISOString() });
   }
   const connection = (patch.connection_status as string) ?? c.connection_status;
-  const nextIndex = c.current_step + 1;
-  const next = list[nextIndex];
+  // The next step that runs for this lead's sender (steps limited to other senders are skipped).
+  const { index: nextIndex, step: next } = advanceFor(list, c.current_step, c.assigned_account_id);
   patch.current_step = nextIndex;
 
   if (!next) {
