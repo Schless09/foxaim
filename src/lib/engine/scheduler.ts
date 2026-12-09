@@ -16,6 +16,7 @@ import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIG
 import { nextStepIndex } from "@/lib/campaigns/step-senders";
 import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
+import { drafterMode } from "@/lib/ai/drafter";
 import { normalizeEmail } from "@/lib/email/address";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
 
@@ -216,7 +217,7 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], due: Campaig
   }
   const { step, cp } = at;
   if (step.action === "handoff") {
-    await queueHandoff(c, steps, step, cp);
+    await runHandoffStep(c, steps, step, cp, budget);
     return false;
   }
   if (step.action === "instantly") {
@@ -312,6 +313,28 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], due: Campaig
   return true;
 }
 
+/**
+ * A due hand-off step. Plain: queue the lead for approval. With "AI checks
+ * first" the AI picks the play: hand off, a check-in or referral draft from
+ * the same sender for review, wait, or skip (lib/campaigns/drafts). Without
+ * AI on this deployment the lead is queued as if the check were off.
+ */
+async function runHandoffStep(c: Campaign, steps: CampaignStep[], step: CampaignStep, cp: CampaignProspect, budget: TickBudget) {
+  if (step.ai_mode !== "smart" || drafterMode() === "off") {
+    await queueHandoff(c, steps, step, cp);
+    return;
+  }
+  if (budget.drafts <= 0) return; // stays due: next tick
+  const { data: prospect } = await createAdminClient().from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).maybeSingle();
+  if (!prospect) {
+    await queueHandoff(c, steps, step, cp); // skips and moves on, as without the check
+    return;
+  }
+  budget.drafts--;
+  const out = await draftForStep(c, step, cp, prospect as Prospect);
+  if (out === "drafted") await notifyDraftsWaiting(c.workspace_id);
+}
+
 /** Prospects due on a hand-off or Instantly step, whoever their sender is and whatever the hour. */
 async function runDueOfflineSteps(c: Campaign, steps: CampaignStep[], now: Date, budget: TickBudget) {
   const tracks = [...new Set(steps.filter((s) => OFFLINE_ACTIONS.includes(s.action)).map((s) => trackOf(s)))];
@@ -331,7 +354,7 @@ async function runDueOfflineSteps(c: Campaign, steps: CampaignStep[], now: Date,
     if (!at || !OFFLINE_ACTIONS.includes(at.step.action)) continue;
     const { step, cp } = at;
     try {
-      if (step.action === "handoff") await queueHandoff(c, steps, step, cp);
+      if (step.action === "handoff") await runHandoffStep(c, steps, step, cp, budget);
       else {
         if (budget.instantly <= 0) continue; // stays due: next tick
         budget.instantly--;

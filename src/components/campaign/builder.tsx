@@ -84,7 +84,7 @@ export function CampaignBuilder(p: Props) {
   const [owners, setOwners] = useState<string[]>(p.ownerIds);
   const [ownerNote, setOwnerNote] = useState(p.campaign.owner_note ?? "");
   const [emailAccountId, setEmailAccountId] = useState<string | null>(p.campaign.email_account_id ?? null);
-  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s), ai_mode: s.ai_mode ?? null, sender_mode: s.sender_mode ?? null, sender_ids: s.sender_ids ?? [] })));
+  const [steps, setSteps] = useState<StepInput[]>(p.steps.map((s) => ({ id: s.id, action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject, template_id: s.template_id, track: trackOf(s), ai_mode: s.ai_mode ?? null, ai_instructions: s.ai_instructions ?? null, sender_mode: s.sender_mode ?? null, sender_ids: s.sender_ids ?? [] })));
   const [triggers, setTriggers] = useState<CampaignTriggers>(triggersOf(p.campaign));
   const stepsFor = (t: StepTrack) => stepsForTrack(steps, t);
   const setStepsFor = (t: StepTrack, list: StepInput[]) => setSteps(STEP_TRACKS.flatMap((x) => (x === t ? list.map((s) => ({ ...s, track: t })) : stepsForTrack(steps, x))));

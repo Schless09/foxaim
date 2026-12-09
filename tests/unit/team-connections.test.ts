@@ -259,7 +259,7 @@ describe("message campaign for warm leads", () => {
 
   it("adds a starter message when the source sequence has none", () => {
     expect(warmSteps([{ action: "connection_request", delay_minutes: 0, body: "Hi", subject: null, template_id: null }])).toEqual([
-      { action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null, position: 0 },
+      { action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null, ai_instructions: null, position: 0 },
     ]);
   });
 

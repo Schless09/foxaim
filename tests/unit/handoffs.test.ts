@@ -30,6 +30,13 @@ describe("sequence validation", () => {
     const bad = validateSequence([{ action: "handoff", delay_minutes: 30, body: "", subject: "X", track: "accepted" }], { track: "accepted" });
     expect(bad.filter((i) => i.level === "error").length).toBe(2);
   });
+  it("a hand-off step can let the AI check first, and only that AI mode", () => {
+    const base = { action: "handoff" as const, delay_minutes: 30, body: ID, subject: "AIMFOX_API_KEY", track: "accepted" as const };
+    expect(validateSequence([{ ...base, ai_mode: "smart", ai_instructions: "Hand off anyone open to a move" }], { track: "accepted" }).filter((i) => i.level === "error")).toEqual([]);
+    expect(validateSequence([{ ...base, ai_mode: "review" }], { track: "accepted" }).map((i) => i.message)).toContain("A hand-off step can only use “AI checks first”.");
+    expect(validateSequence([{ ...base, ai_mode: "smart", body: "" }], { track: "accepted" }).some((i) => i.level === "error")).toBe(true); // still needs a target
+    expect(validateSequence([{ ...base, ai_mode: "smart" }], { track: "accepted", aiDrafting: false }).map((i) => i.level)).toEqual(["warning"]);
+  });
   it("validates a whole connect-then-hand-off campaign", () => {
     const issues = validateCampaign(
       [

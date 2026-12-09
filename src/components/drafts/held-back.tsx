@@ -17,6 +17,8 @@ export type HeldView = {
   prospectName: string;
   prospectLine: string | null;
   campaign: { id: string; name: string } | null;
+  /** Held on a hand-off step ("AI checks first"): pitching means handing them off. */
+  handoff?: boolean;
 };
 
 /** Leads the AI decided not to message for now, with a way to write to them anyway. */
@@ -57,7 +59,7 @@ function Row({ h, canReview }: { h: HeldView; canReview: boolean }) {
           <Button size="sm" variant="outline" disabled={pending} onClick={() => override("check_in")}>
             {pending ? <Loader2 className="animate-spin" /> : <MessageSquare />} Check in anyway
           </Button>
-          <Button size="sm" variant="ghost" disabled={pending} onClick={() => override("pitch")}>Pitch anyway</Button>
+          <Button size="sm" variant="ghost" disabled={pending} onClick={() => override("pitch")}>{h.handoff ? "Hand off anyway" : "Pitch anyway"}</Button>
         </div>
       )}
     </div>

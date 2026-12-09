@@ -9,7 +9,7 @@ import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type St
 
 /** AI-written steps are always reviewed by a person before sending. */
 export type AiMode = "review" | "smart";
-export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null; sender_mode?: SenderMode | null; sender_ids?: string[] };
+export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null; ai_instructions?: string | null; sender_mode?: SenderMode | null; sender_ids?: string[] };
 /** Step types the AI can write. */
 export const AI_WRITABLE: readonly StepAction[] = ["message", "inmail", "email"];
 export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string; track?: StepTrack };
@@ -52,6 +52,15 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
         if (gone.length === ids.length && s.sender_mode === "only") issues.push({ step: n, level: "warning", message: "None of the senders this step is limited to send in this campaign any more, so it never runs." });
       }
     }
+    if (s.action === "handoff") {
+      for (const m of handoffIssues(s)) issues.push({ step: n, level: "error", message: m });
+      if (track === "main") issues.push({ step: n, level: "warning", message: "Hand-offs usually go in “When they accept”, so only people who accepted and stayed quiet are handed off." });
+      if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
+      if (s.ai_mode && s.ai_mode !== "smart") issues.push({ step: n, level: "error", message: "A hand-off step can only use “AI checks first”." });
+      if (s.ai_mode && opts.aiDrafting === false) issues.push({ step: n, level: "warning", message: "AI drafting isn't configured on this deployment (OPENAI_API_KEY): leads will be handed off without the AI check." });
+      if ((s.ai_instructions ?? "").length > 4000) issues.push({ step: n, level: "error", message: "AI guidance can be at most 4000 characters." });
+      return;
+    }
     if (s.ai_mode) {
       // The body holds instructions for the AI, not message text: no spintax/variable/subject checks.
       if (!AI_WRITABLE.includes(s.action)) issues.push({ step: n, level: "error", message: "Only messages, InMails and emails can be written by AI." });
@@ -59,12 +68,6 @@ export function validateSequence(steps: StepInput[], opts: ValidateOpts = {}): S
       if (opts.aiDrafting === false) issues.push({ step: n, level: "warning", message: "AI drafting isn't configured on this deployment (OPENAI_API_KEY): prospects will pause at this step." });
       if (s.action === "email" && opts.hasEmailAccount === false) issues.push({ step: n, level: "error", message: "Choose an email account to send from (Senders step)." });
       if (s.action === "inmail" && !opts.anySenderCanInmail) issues.push({ step: n, level: "warning", message: "None of the selected senders reported InMail credits; this step will be skipped for prospects if InMail is unavailable." });
-      if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
-      return;
-    }
-    if (s.action === "handoff") {
-      for (const m of handoffIssues(s)) issues.push({ step: n, level: "error", message: m });
-      if (track === "main") issues.push({ step: n, level: "warning", message: "Hand-offs usually go in “When they accept”, so only people who accepted and stayed quiet are handed off." });
       if (s.delay_minutes < 0) issues.push({ step: n, level: "error", message: "Delay cannot be negative." });
       return;
     }

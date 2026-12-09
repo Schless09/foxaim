@@ -2,7 +2,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
-import { AlertTriangle, Check, ExternalLink, Forward, Inbox, Loader2, X } from "lucide-react";
+import { AlertTriangle, Check, ExternalLink, Forward, Inbox, Loader2, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -33,6 +33,8 @@ export type HandoffView = {
   source: "step" | "manual";
   movedBy: string | null;
   note: string | null;
+  /** "AI checks first" hand-off steps: why the AI handed them off. */
+  aiReason?: string | null;
 };
 
 const ago = (iso: string | null) => (iso ? `${formatDistanceToNowStrict(new Date(iso))} ago` : null);
@@ -130,6 +132,7 @@ export function HandoffList({ items, canDecide, targets }: { items: HandoffView[
                 : <>Aimfox campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span></>}
             </p>
             {h.note && <p className="text-xs text-muted-foreground">Note: “{h.note}”</p>}
+            {h.aiReason && <p className="flex items-start gap-1 text-xs"><Sparkles className="mt-0.5 size-3 shrink-0 text-brand" /><span><span className="font-medium">AI checked first:</span> {h.aiReason}</span></p>}
             {h.error && <p className="text-xs text-destructive">{h.error}</p>}
           </div>
           <div className="flex shrink-0 gap-1">

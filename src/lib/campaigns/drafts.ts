@@ -12,6 +12,7 @@ import { decideAndDraft, type Decision } from "@/lib/ai/decider";
 import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
 import { loadInsights, renderInsights, PLAY_LABEL, type Play } from "@/lib/intel/insights";
 import { normalizeEmail } from "@/lib/email/address";
+import { handoffDestinationName, queueHandoff } from "@/lib/handoffs";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
 export const REPLY_DRAFT_GUIDANCE =
@@ -80,13 +81,23 @@ async function senderOf(accountId: string, emailAccountId: string | null) {
   return { name: display, headline: (a?.headline as string) ?? null };
 }
 
+export const HANDOFF_CHECK_GUIDANCE =
+  "They accepted the invitation and haven't replied. Hand them off for the pitch if the timing fits. Otherwise check in with no ask, ask who they'd recommend, wait, or skip.";
+
+/** What the AI is told this step is for: the step's instructions, or on a hand-off check its guidance. */
+export const stepInstructions = (step: Pick<CampaignStep, "action" | "body" | "ai_instructions">) =>
+  step.action === "handoff" ? step.ai_instructions?.trim() || HANDOFF_CHECK_GUIDANCE : step.body;
+
+/** The action a step's AI draft is sent as: a hand-off check writes a LinkedIn message from the same sender. */
+export const draftAction = (step: Pick<CampaignStep, "action">) => (step.action === "handoff" ? "message" : step.action);
+
 /** Builds the drafter input for a campaign step. */
 async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, extra?: string | null, profile?: string | null): Promise<DraftInput> {
   const { data: rc } = await createAdminClient().from("reply_classifications").select("intent, summary").eq("prospect_id", p.id).order("created_at", { ascending: false }).limit(1);
   return {
     kind: step.action === "email" ? "email" : step.action === "inmail" ? "inmail" : "message",
     channel: step.action === "email" ? "email" : "linkedin",
-    instructions: step.body,
+    instructions: stepInstructions(step),
     extra,
     sender: await senderOf(cp.assigned_account_id!, step.action === "email" ? c.email_account_id : null),
     prospect: { name: name(p), company: p.company, title: p.job_title, headline: p.headline },
@@ -99,12 +110,12 @@ async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, 
   };
 }
 
-export type StepDraftOutcome = "waiting" | "drafted" | "retry" | "off" | "held" | "skipped";
+export type StepDraftOutcome = "waiting" | "drafted" | "retry" | "off" | "held" | "skipped" | "handed_off";
 
 /** The prospect's context for a step; null if it couldn't be built (the draft goes ahead without it). */
-async function contextFor(c: Campaign, step: Pick<CampaignStep, "body">, cp: CampaignProspect, p: Prospect, refresh: boolean): Promise<ProspectContext | null> {
+async function contextFor(c: Campaign, step: Pick<CampaignStep, "action" | "body" | "ai_instructions">, cp: CampaignProspect, p: Prospect, refresh: boolean): Promise<ProspectContext | null> {
   try {
-    return await buildProspectContext({ workspaceId: c.workspace_id, prospect: p, campaign: { id: c.id, name: c.name }, stepBodies: [step.body], accountId: cp.assigned_account_id, refresh });
+    return await buildProspectContext({ workspaceId: c.workspace_id, prospect: p, campaign: { id: c.id, name: c.name }, stepBodies: [stepInstructions(step)], accountId: cp.assigned_account_id, refresh });
   } catch (e) {
     logger.warn("drafts.context_failed", { cp: cp.id, error: (e as Error).message });
     return null;
@@ -133,6 +144,8 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { m
 export async function decideForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date } = {}): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   const now = opts.now ?? new Date();
+  const handoff = step.action === "handoff" ? await handoffCheck(c, step, cp, p, opts) : null;
+  if (handoff && "done" in handoff) return handoff.done;
   const { data: pending } = await admin.from("ai_drafts").select("id").eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "pending").maybeSingle();
   if (pending) {
     await admin.from("campaign_prospects").update({ next_action_at: null }).eq("id", cp.id);
@@ -147,6 +160,7 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
     insights: await insightsFor(c.workspace_id, ctx),
     forcedPlay: opts.forcedPlay ?? null,
     monthsInRole: ctx?.facts.monthsInRole ?? null,
+    handoffTo: handoff?.destination ?? null,
   });
   if (!decision) {
     const off = drafterMode() === "off";
@@ -156,17 +170,41 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
       .eq("id", cp.id);
     return off ? "off" : "retry";
   }
-  return applyDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now });
+  return applyDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now, steps: handoff?.steps });
 }
 
-async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: Decision, ctx: ProspectContext | null, o: { forced: boolean; now: Date }): Promise<StepDraftOutcome> {
+/**
+ * A hand-off step with "AI checks first". Leads the AI shouldn't judge go
+ * straight to queueHandoff, which skips or queues them exactly as without the
+ * check: a removed or do-not-contact lead, or one who replied. A person who
+ * chose "Hand off" needs no AI call either. Otherwise returns where a pitch
+ * would go and the campaign's steps (for queueing the hand-off).
+ */
+async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date }): Promise<{ done: StepDraftOutcome } | { destination: string; steps: CampaignStep[] }> {
   const admin = createAdminClient();
+  const { data } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
+  const steps = (data ?? []) as CampaignStep[];
+  if (p.deleted_at || p.do_not_contact || cp.replied_at) {
+    await queueHandoff(c, steps, step, cp);
+    return { done: "skipped" };
+  }
+  if (opts.forcedPlay === "pitch") {
+    await admin.from("outreach_decisions").update({ status: "woken", woken_at: (opts.now ?? new Date()).toISOString(), woken_by: "revisit" }).eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "waiting");
+    const d: Decision = { play: "pitch", reason: "Chosen by a person.", revisitAfterDays: null, draft: null, model: "person" };
+    return { done: await applyDecision(c, step, cp, p, d, null, { forced: true, now: opts.now ?? new Date(), steps }) };
+  }
+  return { destination: await handoffDestinationName(step), steps };
+}
+
+async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: Decision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[] }): Promise<StepDraftOutcome> {
+  const admin = createAdminClient();
+  const handsOff = step.action === "handoff" && d.play === "pitch";
   const revisitAt = d.play === "wait" ? new Date(o.now.getTime() + (d.revisitAfterDays ?? 90) * 86400_000).toISOString() : null;
   const { data: row, error } = await admin
     .from("outreach_decisions")
     .insert({
       workspace_id: c.workspace_id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id, prospect_id: p.id, account_id: cp.assigned_account_id,
-      play: d.play, reason: d.reason, revisit_at: revisitAt, status: d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
+      play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
       segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null },
       forced: o.forced, model: d.model,
     })
@@ -176,6 +214,10 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
   const decisionId = (row as { id: string }).id;
   const who = name(p) ?? "A prospect";
 
+  if (handsOff) {
+    await queueHandoff(c, o.steps ?? [], step, cp, { decisionId, reason: o.forced ? null : d.reason });
+    return "handed_off";
+  }
   if (d.play === "wait") {
     await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: revisitAt, last_error: `AI is waiting until ${shortDate(revisitAt!)}: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
     await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_wait", title: `AI holds off on ${who} until ${shortDate(revisitAt!)} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
@@ -190,7 +232,7 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
   const { data: inserted, error: draftErr } = await admin
     .from("ai_drafts")
     .insert({
-      workspace_id: c.workspace_id, source: "step", channel: step.action === "email" ? "email" : "linkedin", action: step.action, account_id: cp.assigned_account_id,
+      workspace_id: c.workspace_id, source: "step", channel: step.action === "email" ? "email" : "linkedin", action: draftAction(step), account_id: cp.assigned_account_id,
       email_account_id: step.action === "email" ? c.email_account_id : null, prospect_id: p.id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id,
       subject: draft.subject, body: draft.body, ai_subject: draft.subject, ai_body: draft.body, review_reason: draft.reviewReason, model: draft.model,
       status: "pending", decision_id: decisionId, play: d.play,
@@ -269,13 +311,14 @@ export async function draftForStep(c: Campaign, step: CampaignStep, cp: Campaign
   return "drafted";
 }
 
-async function insertStepJob(c: Pick<Campaign, "id" | "workspace_id" | "email_account_id">, step: Pick<CampaignStep, "id" | "action" | "body">, cp: Pick<CampaignProspect, "id" | "assigned_account_id">, p: Pick<Prospect, "id" | "provider_id" | "email">, key: string, subject: string | null, body: string): Promise<string | null> {
+async function insertStepJob(c: Pick<Campaign, "id" | "workspace_id" | "email_account_id">, step: Pick<CampaignStep, "id" | "action" | "body" | "ai_instructions">, cp: Pick<CampaignProspect, "id" | "assigned_account_id">, p: Pick<Prospect, "id" | "provider_id" | "email">, key: string, subject: string | null, body: string): Promise<string | null> {
+  const action = draftAction(step);
   const { data, error } = await createAdminClient()
     .from("sending_jobs")
     .insert({
-      workspace_id: c.workspace_id, account_id: cp.assigned_account_id, action: step.action, idempotency_key: key, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id,
-      prospect_id: p.id, target_provider_id: p.provider_id, template_body: `[AI instructions] ${step.body}`.slice(0, 8000), rendered_message: body, rendered_subject: subject,
-      ...(step.action === "email" ? { email_account_id: c.email_account_id, target_email: normalizeEmail(p.email) } : {}),
+      workspace_id: c.workspace_id, account_id: cp.assigned_account_id, action, idempotency_key: key, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id,
+      prospect_id: p.id, target_provider_id: p.provider_id, template_body: `[AI instructions] ${stepInstructions(step)}`.slice(0, 8000), rendered_message: body, rendered_subject: subject,
+      ...(action === "email" ? { email_account_id: c.email_account_id, target_email: normalizeEmail(p.email) } : {}),
       scheduled_at: new Date().toISOString(),
     })
     .select("id")
@@ -387,7 +430,7 @@ export async function approve(d: DraftRow, edit: { subject: string | null; body:
     if (d.source === "step") {
       const [{ data: c }, { data: step }, { data: cp }, { data: p }] = await Promise.all([
         admin.from("campaigns").select("id, workspace_id, email_account_id").eq("id", d.campaign_id).single(),
-        admin.from("campaign_steps").select("id, action, body").eq("id", d.step_id).single(),
+        admin.from("campaign_steps").select("id, action, body, ai_instructions").eq("id", d.step_id).single(),
         admin.from("campaign_prospects").select("id, assigned_account_id, status").eq("id", d.campaign_prospect_id).single(),
         admin.from("prospects").select("id, provider_id, email, do_not_contact").eq("id", d.prospect_id).single(),
       ]);
@@ -446,7 +489,10 @@ export async function regenerate(d: DraftRow, extra: string | null): Promise<voi
     const input = await stepInput(c as Campaign, step as CampaignStep, cp as CampaignProspect, p as Prospect, extra, ctx ? renderProspectContext(ctx, new Date()) : null);
     if (d.play) {
       // A smart draft keeps its play: only the wording changes.
-      const decision = await decideAndDraft({ ...input, forcedPlay: d.play as Play, monthsInRole: ctx?.facts.monthsInRole ?? null });
+      const decision = await decideAndDraft({
+        ...input, forcedPlay: d.play as Play, monthsInRole: ctx?.facts.monthsInRole ?? null,
+        handoffTo: (step as CampaignStep).action === "handoff" ? await handoffDestinationName(step as CampaignStep) : null,
+      });
       draft = decision?.draft ?? null;
     } else draft = await draftMessage(input);
   } else {

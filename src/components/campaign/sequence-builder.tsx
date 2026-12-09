@@ -171,7 +171,7 @@ export function SequenceBuilder({
                     </Select>
                   </div>
                 )}
-                {s.ai_mode ? (
+                {s.ai_mode && s.action !== "handoff" ? (
                   <div className="space-y-1.5">
                     <Textarea
                       value={s.body}
@@ -232,6 +232,29 @@ export function SequenceBuilder({
                     <Field label="API key variable" hint="Name of the server environment variable holding the Aimfox API key (never the key itself).">
                       <Input value={s.subject ?? ""} onChange={(e) => update(i, { subject: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "") })} placeholder={DEFAULT_AIMFOX_KEY_ENV} />
                     </Field>
+                  </div>
+                )}
+                {s.action === "handoff" && (
+                  <div className="space-y-2 rounded-lg border border-dashed p-3">
+                    <label className="flex items-start gap-2 text-sm">
+                      <Checkbox className="mt-0.5" checked={s.ai_mode === "smart"} onCheckedChange={(v) => update(i, { ai_mode: v === true ? "smart" : null, ai_instructions: v === true ? s.ai_instructions ?? null : null })} />
+                      <span>
+                        <span className="font-medium">AI checks first</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Before queueing each lead, the AI reads their LinkedIn profile, work history and the team&apos;s past outreach, then picks a play and tells you why: <span className="font-medium">hand off</span> for the pitch, <span className="font-medium">check in</span> (no ask, e.g. they just started a job) or <span className="font-medium">ask for referrals</span> as a draft from the same sender for you to review, <span className="font-medium">wait</span> (looks again on a date it sets, or sooner if they change jobs) or <span className="font-medium">skip</span>.
+                        </span>
+                      </span>
+                    </label>
+                    {s.ai_mode === "smart" && (
+                      <Textarea
+                        value={s.ai_instructions ?? ""}
+                        onChange={(e) => update(i, { ai_instructions: e.target.value })}
+                        rows={3}
+                        maxLength={4000}
+                        aria-label="Guidance for the AI check"
+                        placeholder="Optional guidance, e.g. Hand off anyone open to a move. If they started a new role in the last year, check in and congratulate them. If they're not technical enough for the role, ask who they'd recommend."
+                      />
+                    )}
                   </div>
                 )}
                 {s.action === "instantly" && (

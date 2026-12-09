@@ -18,7 +18,7 @@ export const metadata: Metadata = { title: "Drafts" };
 async function loadHeld(supabase: Awaited<ReturnType<typeof requirePageContext>>["supabase"], workspaceId: string) {
   const { data } = await supabase
     .from("outreach_decisions")
-    .select("id, play, reason, revisit_at, created_at, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
+    .select("id, play, reason, revisit_at, created_at, step_id, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
     .eq("workspace_id", workspaceId)
     .in("status", ["waiting", "skipped"])
     .gt("created_at", new Date(Date.now() - 30 * 86400_000).toISOString())
@@ -78,6 +78,10 @@ export default async function DraftsPage() {
   const reasonOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
 
   const heldRows = await loadHeld(supabase, workspace.id);
+  // Held leads on a hand-off step: "Pitch anyway" means handing them off.
+  const heldStepIds = [...new Set(heldRows.map((h) => h.step_id as string | null).filter((id): id is string => !!id && !stepById.has(id)))];
+  const { data: heldSteps } = heldStepIds.length ? await supabase.from("campaign_steps").select("id, action").in("id", heldStepIds) : { data: [] as { id: string; action: string }[] };
+  const handoffStep = new Set([...(steps ?? []), ...(heldSteps ?? [])].filter((s) => s.action === "handoff").map((s) => s.id as string));
   const held: HeldView[] = heldRows.map((h) => {
     const p = h.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
     return {
@@ -85,6 +89,7 @@ export default async function DraftsPage() {
       prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: h.campaigns as unknown as { id: string; name: string } | null,
+      handoff: handoffStep.has(h.step_id as string),
     };
   });
   let insights: Insights | null = null;
@@ -110,6 +115,7 @@ export default async function DraftsPage() {
       stepLabel: step ? `${step.track && step.track !== "main" ? `${TRACK_LABEL[step.track]}: ` : ""}${STEP_LABEL[step.action]}` : r.source === "reply" ? "Reply suggestion" : null,
       play: (r.play as Play | null) ?? null,
       playReason: r.decision_id ? reasonOf.get(r.decision_id as string) ?? null : null,
+      handoff: step?.action === "handoff",
     };
   });
   const mode = drafterMode();

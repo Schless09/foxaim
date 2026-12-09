@@ -36,6 +36,8 @@ export type DraftView = {
   /** "AI picks the play" steps: the play and why. */
   play?: Play | null;
   playReason?: string | null;
+  /** Written on a hand-off step ("AI checks first"): the pitch play hands the lead off instead. */
+  handoff?: boolean;
 };
 
 const ACTION_LABEL: Record<string, string> = { message: "LinkedIn message", inmail: "InMail", email: "Email", manual_message: "LinkedIn reply" };
@@ -126,7 +128,7 @@ function PlayBar({ draft: d, disabled, onChange }: { draft: DraftView; disabled:
         <SelectTrigger size="sm" className="h-7 w-44" aria-label="Change the play"><SelectValue /></SelectTrigger>
         <SelectContent>
           {PLAYS.map((p) => (
-            <SelectItem key={p} value={p}>{p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : `Rewrite as: ${PLAY_LABEL[p]}`}</SelectItem>
+            <SelectItem key={p} value={p}>{p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : p === "pitch" && d.handoff ? "Hand off instead (for the pitch)" : `Rewrite as: ${PLAY_LABEL[p]}`}</SelectItem>
           ))}
         </SelectContent>
       </Select>

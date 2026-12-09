@@ -206,6 +206,7 @@ const stepSchema = z.object({
   template_id: z.string().uuid().nullable().optional(),
   track: z.enum(STEP_TRACKS).default("main"),
   ai_mode: z.enum(["review", "smart"]).nullable().optional(),
+  ai_instructions: z.string().max(4000).nullable().optional(),
   sender_mode: z.enum(["only", "except"]).nullable().optional(),
   sender_ids: z.array(z.string().uuid()).max(100).optional(),
 });
@@ -278,7 +279,7 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   // positions are a deferrable unique constraint; shift existing out of the way first
   for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
   for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : null, ...normalizeSenderRule(s) };
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : s.action === "handoff" && s.ai_mode === "smart" ? "smart" : null, ai_instructions: s.action === "handoff" && s.ai_mode === "smart" ? s.ai_instructions?.trim() || null : null, ...normalizeSenderRule(s) };
     if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
     else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
   }

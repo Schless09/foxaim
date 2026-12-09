@@ -305,6 +305,15 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
    (the step is due again, and the AI decides again with the signal in its context). The daily pass also re-reads the
    profiles of waiting leads every 45 days (up to 25 per run) to spot job changes.
 
+**AI checks first on a hand-off step.** A hand-off step can turn on **AI checks first** (`ai_mode = 'smart'`, with
+optional guidance in `campaign_steps.ai_instructions`). This is where the split happens: instead of queueing every
+quiet acceptor for the hand-off, the AI picks the play first. `pitch` queues the hand-off as before (the decision is
+`handed_off` and linked from `handoffs.decision_id`, so the Hand-offs page and notification show why). `check_in` and
+`referral_ask` become a LinkedIn message draft from the same sender on the Drafts page; once it is sent, the lead moves
+past the step without being handed off. `wait` and `skip` work as on any smart step, and "Hand off anyway" or
+"Hand off instead" on the Drafts page queue the hand-off with no AI call. Leads who replied or are marked do not
+contact are skipped exactly as without the check. Without `OPENAI_API_KEY` the step hands off as if the check were off.
+
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn

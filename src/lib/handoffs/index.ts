@@ -81,7 +81,7 @@ const fullName = (p: Pick<Prospect, "first_name" | "last_name">) => [p.first_nam
  * (in the app and on Slack) and move the prospect past the step. Never contacts
  * anyone and never calls Aimfox. Safe to call twice (unique per prospect and step).
  */
-export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: CampaignStep, cp: CampaignProspect): Promise<"queued" | "skipped" | "exists"> {
+export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: CampaignStep, cp: CampaignProspect, opts: { decisionId?: string | null; reason?: string | null } = {}): Promise<"queued" | "skipped" | "exists"> {
   const admin = createAdminClient();
   const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
   const p = prospect as Prospect | null;
@@ -108,6 +108,7 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
         target_campaign_id: targetCampaignId,
         key_env: provider === "foxaim" ? FOXAIM_HANDOFF : AIMFOX_KEY_ENV_RE.test(keyEnv) ? keyEnv : "AIMFOX_API_KEY",
         profile_url: p.linkedin_url,
+        ...(opts.decisionId ? { decision_id: opts.decisionId } : {}),
       })
       .select("id")
       .maybeSingle();
@@ -129,9 +130,15 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
     )
     .eq("id", cp.id);
 
-  if (outcome === "queued" && p) await announce(c, cp, p, handoffId, await destinationOf(provider, targetCampaignId)).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
+  if (outcome === "queued" && p) await announce(c, cp, p, handoffId, await destinationOf(provider, targetCampaignId), opts.reason ?? null).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
   logger.info("handoff.queued", { campaign: c.id, cp: cp.id, outcome });
   return outcome;
+}
+
+/** Where a hand-off step sends leads: "Aimfox", or the target FoxAim campaign by name. */
+export async function handoffDestinationName(step: Pick<CampaignStep, "action" | "body" | "subject">): Promise<string> {
+  const { provider, targetCampaignId } = handoffConfig(step);
+  return destinationOf(provider, targetCampaignId);
 }
 
 /** "Aimfox", or the target FoxAim campaign by name. */
@@ -141,7 +148,7 @@ async function destinationOf(provider: string | null | undefined, targetCampaign
   return handoffDestination(provider, (data as { name: string } | null)?.name);
 }
 
-async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string | null, destination: string) {
+async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string | null, destination: string, aiReason: string | null) {
   const admin = createAdminClient();
   const name = fullName(p);
   const [{ data: sender }, { data: conv }] = await Promise.all([
@@ -151,7 +158,7 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffI
       : Promise.resolve({ data: null }),
   ]);
   const senderName = (sender as { display_name: string | null } | null)?.display_name ?? null;
-  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: destination === "Aimfox" ? `${name} is ready to hand off to Aimfox` : `${name} is ready to hand off`, body: `Accepted in ${c.name} and hasn't replied.`, link: handoffLink(handoffId) }, "member");
+  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: destination === "Aimfox" ? `${name} is ready to hand off to Aimfox` : `${name} is ready to hand off`, body: `Accepted in ${c.name} and hasn't replied.${aiReason ? ` AI checked first: ${aiReason}` : ""}`.slice(0, 500), link: handoffLink(handoffId) }, "member");
   await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
 
   if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, handoffId, destination);

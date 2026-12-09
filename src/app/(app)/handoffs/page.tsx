@@ -35,6 +35,11 @@ export default async function HandoffsPage() {
     ((targetRows ?? []) as unknown as { id: string; name: string; workspaces: { name: string } }[]).map((t) => [t.id, `${t.name} (${t.workspaces.name})`]),
   );
 
+  // "AI checks first": why the AI chose to hand each lead off.
+  const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
+  const { data: decisions } = decisionIds.length ? await supabase.from("outreach_decisions").select("id, reason").in("id", decisionIds) : { data: [] };
+  const aiReason = new Map(((decisions ?? []) as { id: string; reason: string | null }[]).map((d) => [d.id, d.reason]));
+
   // Who asked for each manual move.
   const movers = [...new Set(rows.filter((r) => r.source === "manual" && r.requested_by).map((r) => r.requested_by as string))];
   const { data: moverRows } = movers.length ? await createAdminClient().from("profiles").select("id, full_name, email").in("id", movers) : { data: [] };
@@ -67,6 +72,7 @@ export default async function HandoffsPage() {
       source: (r.source as string | null) === "manual" ? "manual" : "step",
       movedBy: r.source === "manual" ? (moverName.get(r.requested_by as string) ?? "A teammate") : null,
       note: (r.note as string | null) ?? null,
+      aiReason: r.decision_id ? aiReason.get(r.decision_id as string) ?? null : null,
     };
   });
 

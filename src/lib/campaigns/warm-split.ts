@@ -33,7 +33,7 @@ export function warmCampaignName(sourceName: string) {
   return sourceName.slice(0, 120 - suffix.length) + suffix;
 }
 
-type SourceStep = Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subject" | "template_id"> & Partial<Pick<CampaignStep, "track" | "ai_mode" | "position" | "sender_mode" | "sender_ids">>;
+type SourceStep = Pick<CampaignStep, "action" | "delay_minutes" | "body" | "subject" | "template_id"> & Partial<Pick<CampaignStep, "track" | "ai_mode" | "ai_instructions" | "position" | "sender_mode" | "sender_ids">>;
 
 /**
  * The sequence for leads who are already connected. Main track: the source's
@@ -46,12 +46,12 @@ export function warmSteps(source: SourceStep[], triggers: Partial<Pick<CampaignT
   // Main-sequence steps run for every sender, so accepted steps limited to some senders are left out.
   const accepted = stepsForTrack(source, "accepted").filter((s) => !s.sender_mode);
   const mainSource = triggers.on_accept === "branch" && accepted.length ? accepted : stepsForTrack(source, "main").filter((s) => s.action !== "connection_request");
-  const main = mainSource.map((s, i) => ({ action: s.action, delay_minutes: i === 0 ? 0 : s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: "main" as StepTrack, ai_mode: s.ai_mode ?? null }));
+  const main = mainSource.map((s, i) => ({ action: s.action, delay_minutes: i === 0 ? 0 : s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: "main" as StepTrack, ai_mode: s.ai_mode ?? null, ai_instructions: s.ai_instructions ?? null }));
   if (!main.some((s) => s.action === "message" || s.action === "email" || s.action === "inmail")) {
-    main.push({ action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null });
+    main.push({ action: "message", delay_minutes: 0, body: DEFAULT_WARM_MESSAGE, subject: null, template_id: null, track: "main", ai_mode: null, ai_instructions: null });
   }
   const followUps = STEP_TRACKS.filter((t) => t !== "main" && t !== "accepted" && t !== "not_accepted").flatMap((t) =>
-    stepsForTrack(source, t).map((s) => ({ action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: t, ai_mode: s.ai_mode ?? null, ...normalizeSenderRule(s) })),
+    stepsForTrack(source, t).map((s) => ({ action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, track: t, ai_mode: s.ai_mode ?? null, ai_instructions: s.ai_instructions ?? null, ...normalizeSenderRule(s) })),
   );
   return [...main, ...followUps].map((s, position) => ({ ...s, position }));
 }

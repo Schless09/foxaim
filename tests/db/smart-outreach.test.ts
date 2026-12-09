@@ -74,5 +74,24 @@ describe.skipIf(!dbEnabled)("smart outreach schema", () => {
     const { readFileSync } = await import("node:fs");
     const path = await import("node:path");
     await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261227000001_smart_outreach.sql"), "utf8"));
+    await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261228000001_handoff_ai_check.sql"), "utf8"));
+  });
+
+  it("hand-off checks: guidance on the step, a handed_off decision linked from its hand-off", async () => {
+    const h = (await pool.query(
+      "insert into campaign_steps (workspace_id, campaign_id, position, track, action, subject, body, ai_mode, ai_instructions) values ($1,$2,1,'accepted','handoff','FOXAIM',$3,'smart','Hand off anyone open to a move') returning id",
+      [ws, campaign, String(campaign)],
+    )).rows[0].id;
+    await expect(pool.query("update campaign_steps set ai_instructions = repeat('x', 4001) where id = $1", [h])).rejects.toThrow(/ai_instructions_len/);
+    const d = (await pool.query(
+      "insert into outreach_decisions (workspace_id, campaign_id, campaign_prospect_id, step_id, prospect_id, account_id, play, reason, status) values ($1,$2,$3,$4,$5,$6,'pitch','2 years in role','handed_off') returning id",
+      [ws, campaign, cp, h, prospect, account],
+    )).rows[0].id;
+    const ho = (await pool.query(
+      "insert into handoffs (workspace_id, campaign_id, campaign_prospect_id, step_id, prospect_id, account_id, provider, target_campaign_id, key_env, profile_url, decision_id) values ($1,$2,$3,$4,$5,$6,'foxaim',$8,'FOXAIM','u',$7) returning id",
+      [ws, campaign, cp, h, prospect, account, d, String(campaign)],
+    )).rows[0].id;
+    await pool.query("delete from outreach_decisions where id = $1", [d]);
+    expect((await pool.query("select decision_id from handoffs where id = $1", [ho])).rows[0].decision_id).toBeNull();
   });
 });

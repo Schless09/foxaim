@@ -25,7 +25,7 @@ const { saveProspectProfile } = await import("@/lib/intel/profiles");
 const { anniversaryWakes } = await import("@/lib/intel/signals");
 const { refreshProfile } = await import("@/lib/intel/profiles");
 const { __setHarvestFetch } = await import("@/lib/intel/harvest");
-const { draftForStep, replayStep } = await import("@/lib/campaigns/drafts");
+const { draftForStep, replayStep, approve, HANDOFF_CHECK_GUIDANCE } = await import("@/lib/campaigns/drafts");
 
 const TODAY = new Date("2026-12-09T12:00:00Z");
 
@@ -279,6 +279,77 @@ describe("smart steps", () => {
     expect(first.status).toBe("superseded");
     expect(db.tables.ai_drafts[1]).toMatchObject({ play: "referral_ask", status: "pending" });
     await expect(replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "pitch", userId: "u1", replacing: { draftId: first.id as string } })).rejects.toThrow(/already handled/);
+  });
+});
+
+describe("hand-off step with AI checks first", () => {
+  const campaign = { id: "c1", workspace_id: "w1", name: "Mithril MTS", description: null, ai_brief: "Member of Technical Staff at a Series B AI lab.", email_account_id: null };
+  const cp = { id: "cp1", workspace_id: "w1", campaign_id: "c1", prospect_id: "p1", assigned_account_id: "a1", status: "in_progress", current_step: 0, track: "accepted", replied_at: null };
+  const prospect = { id: "p1", workspace_id: "w1", first_name: "Blair", last_name: "G", company: "Mithril", job_title: "Member of Technical Staff", headline: null, provider_id: "ACo1", public_identifier: "blairgao", linkedin_url: "https://www.linkedin.com/in/blairgao/", email: null, do_not_contact: false, deleted_at: null };
+  const step = { id: "h1", workspace_id: "w1", campaign_id: "c1", action: "handoff", subject: "FOXAIM", body: "c2", ai_mode: "smart", ai_instructions: null, track: "accepted", position: 0, delay_minutes: 30 };
+  let parse: ReturnType<typeof vi.fn>;
+  let output: Record<string, unknown>;
+
+  beforeEach(() => {
+    envState.OPENAI_API_KEY = "sk-test";
+    db = createFakeDb({
+      campaigns: [campaign, { id: "c2", workspace_id: "w1", name: "Hiring manager outreach" }],
+      campaign_steps: [step],
+      campaign_prospects: [{ ...cp }],
+      prospects: [prospect],
+      linkedin_accounts: [{ id: "a1", workspace_id: "w1", display_name: "Alex", headline: null, status: "running", unipile_account_id: "acc1" }],
+      workspace_settings: [{ workspace_id: "w1", ai_knowledge: "We recruit engineers." }],
+      prospect_profiles: [{ workspace_id: "w1", prospect_id: "p1", source: "harvest", headline: "Building at Mithril", location: null, about: null, positions: snapshotFromHarvest(harvestBlair).positions, read_at: new Date().toISOString() }],
+    });
+    output = { play: "pitch", reason: "Three years at their last two jobs and 2 years in this one.", revisit_after_days: null, subject: null, body: null, needs_review: false, review_reason: null };
+    parse = vi.fn(async () => ({ model: DRAFT_MODEL, status: "completed", output_parsed: output }));
+    __setOpenAIClient({ responses: { parse } } as never);
+  });
+
+  it("pitch hands the lead off, with the AI's reason linked", async () => {
+    expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("handed_off");
+    const req = (parse.mock.calls[0] as unknown as [{ input: string }])[0];
+    expect(req.input).toContain("<handoff_check>");
+    expect(req.input).toContain("Hiring manager outreach");
+    expect(req.input).toContain(HANDOFF_CHECK_GUIDANCE);
+    const dec = db.tables.outreach_decisions[0];
+    expect(dec).toMatchObject({ play: "pitch", status: "handed_off" });
+    expect(db.tables.handoffs[0]).toMatchObject({ provider: "foxaim", target_campaign_id: "c2", decision_id: dec.id });
+    expect(db.tables.ai_drafts ?? []).toHaveLength(0);
+    expect(db.tables.campaign_prospects[0].status).toBe("completed"); // past the step, as without the check
+  });
+
+  it("a check-in is a LinkedIn message draft from the same sender, not a hand-off", async () => {
+    output = { ...output, play: "check_in", reason: "Two months into Mithril.", body: "Hi Blair, congrats on Mithril. No pitch, just keeping in touch." };
+    const withGuidance = { ...step, ai_instructions: "Congratulate anyone new in a role." };
+    expect(await draftForStep(campaign as never, withGuidance as never, cp as never, prospect as never)).toBe("drafted");
+    expect((parse.mock.calls[0] as unknown as [{ input: string }])[0].input).toContain("Congratulate anyone new in a role.");
+    expect(db.tables.handoffs ?? []).toHaveLength(0);
+    const draft = db.tables.ai_drafts[0];
+    expect(draft).toMatchObject({ action: "message", channel: "linkedin", account_id: "a1", play: "check_in", step_id: "h1" });
+
+    const { jobId } = await approve(draft as never, { subject: null, body: draft.body as string }, "u1");
+    expect(db.tables.sending_jobs.find((j) => j.id === jobId)).toMatchObject({ action: "message", step_id: "h1", rendered_message: draft.body, idempotency_key: "cp:cp1:step:h1" });
+  });
+
+  it("wait parks the lead on the hand-off step; a person can hand off anyway", async () => {
+    output = { ...output, play: "wait", reason: "Two months into a new job.", revisit_after_days: 120 };
+    expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("held");
+    expect(db.tables.handoffs ?? []).toHaveLength(0);
+    expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "in_progress", current_step: 0 });
+
+    const decisionId = db.tables.outreach_decisions[0].id as string;
+    expect(await replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "h1", play: "pitch", userId: "u1", replacing: { decisionId } })).toBe("handed_off");
+    expect(parse).toHaveBeenCalledTimes(1); // no AI call to hand off
+    expect(db.tables.outreach_decisions[1]).toMatchObject({ play: "pitch", forced: true, status: "handed_off" });
+    expect(db.tables.handoffs[0].decision_id).toBe(db.tables.outreach_decisions[1].id);
+  });
+
+  it("someone who replied skips the check, as a plain hand-off step does", async () => {
+    const replied = { ...cp, replied_at: "2026-12-01T00:00:00Z" };
+    expect(await draftForStep(campaign as never, step as never, replied as never, prospect as never)).toBe("skipped");
+    expect(parse).not.toHaveBeenCalled();
+    expect(db.tables.handoffs ?? []).toHaveLength(0);
   });
 });
 

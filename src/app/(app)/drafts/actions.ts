@@ -85,7 +85,7 @@ export const regenerateDraft = action(z.object({ draftId: z.string().uuid(), gui
 });
 
 const playOutcome = (o: string) =>
-  o === "drafted" ? "New draft ready" : o === "held" ? "The AI will look again on the date it set" : o === "skipped" ? "Skipped for this campaign" : o === "off" ? "AI drafting is off on this deployment" : "The AI couldn't write it right now: it retries shortly";
+  o === "drafted" ? "New draft ready" : o === "held" ? "The AI will look again on the date it set" : o === "skipped" ? "Skipped for this campaign" : o === "handed_off" ? "Queued on the Hand-offs page for approval" : o === "off" ? "AI drafting is off on this deployment" : "The AI couldn't write it right now: it retries shortly";
 
 /** A person picks another play for a pending "AI picks the play" draft. */
 export const changeDraftPlay = action(z.object({ draftId: z.string().uuid(), play: z.enum(PLAYS) }), async ({ draftId, play }) => {
