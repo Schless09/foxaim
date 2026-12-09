@@ -205,7 +205,7 @@ const stepSchema = z.object({
   subject: z.string().max(200).nullable().optional(),
   template_id: z.string().uuid().nullable().optional(),
   track: z.enum(STEP_TRACKS).default("main"),
-  ai_mode: z.literal("review").nullable().optional(),
+  ai_mode: z.enum(["review", "smart"]).nullable().optional(),
   sender_mode: z.enum(["only", "except"]).nullable().optional(),
   sender_ids: z.array(z.string().uuid()).max(100).optional(),
 });

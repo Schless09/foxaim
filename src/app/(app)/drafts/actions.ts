@@ -8,7 +8,8 @@ import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { executeJob, advanceCampaignProspect } from "@/lib/engine/executor";
 import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
-import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
+import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, replayStep, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
+import { PLAYS, PLAY_LABEL } from "@/lib/intel/insights";
 import type { SendingJob } from "@/lib/db/types";
 
 /** Loads a draft and checks the caller's role in ITS workspace (members can review drafts, like Unibox replies). */
@@ -60,6 +61,7 @@ export const discardDraft = action(z.object({ draftId: z.string().uuid() }), asy
   const admin = createAdminClient();
   const { data } = await admin.from("ai_drafts").update({ status: "discarded", decided_by: user.id, decided_at: new Date().toISOString() }).eq("id", d.id).eq("status", "pending").select("id");
   if (!data?.length) throw new UserFacingError("This draft was already handled");
+  if (d.decision_id) await admin.from("outreach_decisions").update({ status: "replaced" }).eq("id", d.decision_id);
   if (d.source === "step" && d.campaign_prospect_id) {
     await admin.from("campaign_prospects").update({ last_error: null }).eq("id", d.campaign_prospect_id);
     await advanceCampaignProspect({ job: { campaign_prospect_id: d.campaign_prospect_id, action: d.action } as SendingJob }, {});
@@ -80,6 +82,45 @@ export const regenerateDraft = action(z.object({ draftId: z.string().uuid(), gui
   }
   refresh();
   return { ok: true };
+});
+
+const playOutcome = (o: string) =>
+  o === "drafted" ? "New draft ready" : o === "held" ? "The AI will look again on the date it set" : o === "skipped" ? "Skipped for this campaign" : o === "off" ? "AI drafting is off on this deployment" : "The AI couldn't write it right now: it retries shortly";
+
+/** A person picks another play for a pending "AI picks the play" draft. */
+export const changeDraftPlay = action(z.object({ draftId: z.string().uuid(), play: z.enum(PLAYS) }), async ({ draftId, play }) => {
+  const { d, user, workspace } = await loadForReview(draftId);
+  if (d.source !== "step" || !d.campaign_prospect_id || !d.step_id) throw new UserFacingError("Only campaign step drafts have a play");
+  if (d.play === play) throw new UserFacingError(`This draft is already a ${PLAY_LABEL[play].toLowerCase()}`);
+  await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
+  let out: string;
+  try {
+    out = await replayStep({ workspaceId: d.workspace_id, campaignProspectId: d.campaign_prospect_id, stepId: d.step_id, play, userId: user.id, replacing: { draftId: d.id, decisionId: d.decision_id ?? null } });
+  } catch (e) {
+    throw new UserFacingError((e as Error).message);
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "ai_draft.play_changed", entityType: "ai_draft", entityId: d.id, metadata: { from: d.play ?? null, to: play } });
+  refresh();
+  return { message: playOutcome(out) };
+});
+
+/** Overrides the AI's "wait" or "skip" for one lead: it decides again with the chosen play. */
+export const overrideHeldPlay = action(z.object({ decisionId: z.string().uuid(), play: z.enum(PLAYS) }), async ({ decisionId, play }) => {
+  const admin = createAdminClient();
+  const { data: dec } = await admin.from("outreach_decisions").select("id, workspace_id, campaign_prospect_id, step_id, status").eq("id", decisionId).maybeSingle();
+  if (!dec) throw new UserFacingError("Decision not found");
+  const { user, workspace } = await requireWorkspace("member", dec.workspace_id as string);
+  if (!["waiting", "skipped"].includes(dec.status as string)) throw new UserFacingError("The AI already looked at this lead again");
+  await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
+  let out: string;
+  try {
+    out = await replayStep({ workspaceId: workspace.id, campaignProspectId: dec.campaign_prospect_id as string, stepId: dec.step_id as string, play, userId: user.id, replacing: { decisionId } });
+  } catch (e) {
+    throw new UserFacingError((e as Error).message);
+  }
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "ai_play.overridden", entityType: "outreach_decision", entityId: decisionId, metadata: { to: play } });
+  refresh();
+  return { message: playOutcome(out) };
 });
 
 /** "Draft with AI" in the Unibox: a suggested answer to the conversation, on demand. */

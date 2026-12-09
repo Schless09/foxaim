@@ -35,6 +35,11 @@ const schema = z.object({
   FOXAIM_DRAFTER: z.enum(["openai", "mock", "off"]).optional(),
   /** Model that writes drafts (default gpt-6.1-terra). */
   FOXAIM_DRAFT_MODEL: z.string().optional(),
+  /**
+   * HarvestAPI key (api.harvest-api.com): reads a full LinkedIn profile when no
+   * Unipile read is on record and the sender's daily limit has no room. Optional.
+   */
+  HARVEST_API_KEY: z.string().optional(),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
   /**

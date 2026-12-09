@@ -29,6 +29,7 @@ import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
 import { recordExistingConnection } from "@/lib/sync/connections";
 import { handOffProspect } from "@/lib/campaigns/handoff";
 import { saveProfilePosition } from "@/lib/companies/profile-positions";
+import { saveUnipileRead } from "@/lib/intel/profiles";
 import type { UnipileUserProfile } from "@/lib/unipile/types";
 
 export type ExecResult = { jobId: string; outcome: "succeeded" | "simulated" | "failed" | "unknown" | "deferred" | "blocked"; detail?: string };
@@ -190,6 +191,10 @@ async function resolveTarget(ctx: Ctx) {
   // Best effort: the lead's current employer for company matching. Never blocks the send.
   await saveProfilePosition(admin, ctx.job.workspace_id, profile).catch((e) =>
     logger.warn("executor.profile_position_failed", { job: ctx.job.id, error: e instanceof Error ? e.message : String(e) }),
+  );
+  // Best effort: the whole profile (work history with dates) for the AI's context. Never blocks the send.
+  await saveUnipileRead(ctx.job.workspace_id, ctx.prospect?.id, profile).catch((e) =>
+    logger.warn("executor.profile_save_failed", { job: ctx.job.id, error: e instanceof Error ? e.message : String(e) }),
   );
   if (ctx.prospect && (!ctx.prospect.provider_id || !ctx.prospect.avatar_url)) {
     await admin

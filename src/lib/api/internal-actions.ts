@@ -131,6 +131,8 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   approveDraft: { reason: "Sends an AI-written message: always a person's decision in the app." },
   discardDraft: { reason: "Part of the human review of AI drafts (skips a campaign step)." },
   regenerateDraft: { reason: "Part of the human review of AI drafts." },
+  changeDraftPlay: { reason: "Part of the human review of AI drafts: picks what the AI writes for a lead." },
+  overrideHeldPlay: { reason: "Overrides the AI's wait or skip for a lead, leading to a message: a person's decision in the app." },
   // Hand-offs to Aimfox: a person approves each one by design
   approveHandoffs: { reason: "Adds leads to another tool's outreach campaign (Aimfox); approval must stay a human action." },
   postHandoffsToSlack: { reason: "Posts waiting hand-offs to the team's Slack channel; a button for people checking Slack setup, not something clients need." },

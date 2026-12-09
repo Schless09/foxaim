@@ -8,6 +8,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import { draftMessage, drafterMode, type Draft, type DraftInput, type HistoryItem } from "@/lib/ai/drafter";
+import { decideAndDraft, type Decision } from "@/lib/ai/decider";
+import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
+import { loadInsights, renderInsights, PLAY_LABEL, type Play } from "@/lib/intel/insights";
 import { normalizeEmail } from "@/lib/email/address";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
@@ -20,6 +23,7 @@ export type DraftRow = {
   id: string; workspace_id: string; source: "step" | "reply"; channel: "linkedin" | "email"; action: string; account_id: string; email_account_id: string | null;
   conversation_id: string | null; prospect_id: string; campaign_id: string | null; campaign_prospect_id: string | null; step_id: string | null;
   reply_classification_id: string | null; subject: string | null; body: string; status: string; job_id: string | null;
+  decision_id?: string | null; play?: string | null;
 };
 
 const name = (p: { first_name?: string | null; last_name?: string | null } | null) => (p ? [p.first_name, p.last_name].filter(Boolean).join(" ") || null : null);
@@ -77,7 +81,7 @@ async function senderOf(accountId: string, emailAccountId: string | null) {
 }
 
 /** Builds the drafter input for a campaign step. */
-async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, extra?: string | null): Promise<DraftInput> {
+async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, extra?: string | null, profile?: string | null): Promise<DraftInput> {
   const { data: rc } = await createAdminClient().from("reply_classifications").select("intent, summary").eq("prospect_id", p.id).order("created_at", { ascending: false }).limit(1);
   return {
     kind: step.action === "email" ? "email" : step.action === "inmail" ? "inmail" : "message",
@@ -86,6 +90,7 @@ async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, 
     extra,
     sender: await senderOf(cp.assigned_account_id!, step.action === "email" ? c.email_account_id : null),
     prospect: { name: name(p), company: p.company, title: p.job_title, headline: p.headline },
+    profile: profile ?? null,
     campaign: { name: c.name, description: c.description, brief: c.ai_brief },
     knowledge: await knowledgeOf(c.workspace_id),
     history: await loadHistory(c.workspace_id, p.id, cp.assigned_account_id!),
@@ -94,20 +99,156 @@ async function stepInput(c: Campaign, step: CampaignStep, cp: CampaignProspect, 
   };
 }
 
-export type StepDraftOutcome = "waiting" | "drafted" | "retry" | "off";
+export type StepDraftOutcome = "waiting" | "drafted" | "retry" | "off" | "held" | "skipped";
+
+/** The prospect's context for a step; null if it couldn't be built (the draft goes ahead without it). */
+async function contextFor(c: Campaign, step: Pick<CampaignStep, "body">, cp: CampaignProspect, p: Prospect, refresh: boolean): Promise<ProspectContext | null> {
+  try {
+    return await buildProspectContext({ workspaceId: c.workspace_id, prospect: p, campaign: { id: c.id, name: c.name }, stepBodies: [step.body], accountId: cp.assigned_account_id, refresh });
+  } catch (e) {
+    logger.warn("drafts.context_failed", { cp: cp.id, error: (e as Error).message });
+    return null;
+  }
+}
+
+async function insightsFor(workspaceId: string, ctx: ProspectContext | null): Promise<string | null> {
+  try {
+    return renderInsights(await loadInsights(createAdminClient(), workspaceId), ctx?.segment);
+  } catch (e) {
+    logger.warn("drafts.insights_failed", { workspace: workspaceId, error: (e as Error).message });
+    return null;
+  }
+}
+
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+/**
+ * A step with ai_mode = 'smart': the AI picks the play from the prospect's full
+ * context (their profile is read again when missing or stale) and what has
+ * worked, then writes the message for it. Message plays wait on the Drafts
+ * page like any AI draft. "wait" parks the lead on this step until the revisit
+ * date (a timing signal can wake them sooner); "skip" ends the lead in this
+ * campaign. Nothing is ever sent without a person's approval.
+ */
+export async function decideForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date } = {}): Promise<StepDraftOutcome> {
+  const admin = createAdminClient();
+  const now = opts.now ?? new Date();
+  const { data: pending } = await admin.from("ai_drafts").select("id").eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "pending").maybeSingle();
+  if (pending) {
+    await admin.from("campaign_prospects").update({ next_action_at: null }).eq("id", cp.id);
+    return "waiting";
+  }
+  // Back from a wait: that decision is history now.
+  await admin.from("outreach_decisions").update({ status: "woken", woken_at: now.toISOString(), woken_by: "revisit" }).eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "waiting");
+
+  const ctx = await contextFor(c, step, cp, p, true);
+  const decision = await decideAndDraft({
+    ...(await stepInput(c, step, cp, p, null, ctx ? renderProspectContext(ctx, now) : null)),
+    insights: await insightsFor(c.workspace_id, ctx),
+    forcedPlay: opts.forcedPlay ?? null,
+    monthsInRole: ctx?.facts.monthsInRole ?? null,
+  });
+  if (!decision) {
+    const off = drafterMode() === "off";
+    await admin
+      .from("campaign_prospects")
+      .update(off ? { status: "paused", last_error: "AI drafting is not configured (OPENAI_API_KEY)", next_action_at: null } : { last_error: "AI couldn't pick a play, retrying", next_action_at: new Date(now.getTime() + 30 * 60_000).toISOString() })
+      .eq("id", cp.id);
+    return off ? "off" : "retry";
+  }
+  return applyDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now });
+}
+
+async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: Decision, ctx: ProspectContext | null, o: { forced: boolean; now: Date }): Promise<StepDraftOutcome> {
+  const admin = createAdminClient();
+  const revisitAt = d.play === "wait" ? new Date(o.now.getTime() + (d.revisitAfterDays ?? 90) * 86400_000).toISOString() : null;
+  const { data: row, error } = await admin
+    .from("outreach_decisions")
+    .insert({
+      workspace_id: c.workspace_id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id, prospect_id: p.id, account_id: cp.assigned_account_id,
+      play: d.play, reason: d.reason, revisit_at: revisitAt, status: d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
+      segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null },
+      forced: o.forced, model: d.model,
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(`decision insert failed: ${error.message}`);
+  const decisionId = (row as { id: string }).id;
+  const who = name(p) ?? "A prospect";
+
+  if (d.play === "wait") {
+    await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: revisitAt, last_error: `AI is waiting until ${shortDate(revisitAt!)}: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
+    await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_wait", title: `AI holds off on ${who} until ${shortDate(revisitAt!)} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
+    return "held";
+  }
+  if (d.play === "skip") {
+    await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Skipped by AI: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
+    await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_skip", title: `AI skipped ${who} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
+    return "skipped";
+  }
+  const draft = d.draft!;
+  const { data: inserted, error: draftErr } = await admin
+    .from("ai_drafts")
+    .insert({
+      workspace_id: c.workspace_id, source: "step", channel: step.action === "email" ? "email" : "linkedin", action: step.action, account_id: cp.assigned_account_id,
+      email_account_id: step.action === "email" ? c.email_account_id : null, prospect_id: p.id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id,
+      subject: draft.subject, body: draft.body, ai_subject: draft.subject, ai_body: draft.body, review_reason: draft.reviewReason, model: draft.model,
+      status: "pending", decision_id: decisionId, play: d.play,
+    })
+    .select("id")
+    .maybeSingle();
+  if (draftErr && draftErr.code !== "23505") throw new Error(`draft insert failed: ${draftErr.message}`);
+  if (inserted) await admin.from("outreach_decisions").update({ draft_id: (inserted as { id: string }).id }).eq("id", decisionId);
+  await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: null, last_error: `AI draft (${PLAY_LABEL[d.play]}) waiting for review` }).eq("id", cp.id);
+  return "drafted";
+}
+
+/**
+ * A person picked another play for a pending smart draft, or overrode a wait
+ * or skip: the old decision is replaced and the AI decides again with that
+ * play forced (a message play gives a new draft; wait or skip apply as usual).
+ */
+export async function replayStep(args: { workspaceId: string; campaignProspectId: string; stepId: string; play: Play; userId: string; replacing: { draftId?: string | null; decisionId?: string | null } }): Promise<StepDraftOutcome> {
+  const admin = createAdminClient();
+  const [{ data: cp }, { data: step }] = await Promise.all([
+    admin.from("campaign_prospects").select("*").eq("id", args.campaignProspectId).eq("workspace_id", args.workspaceId).single(),
+    admin.from("campaign_steps").select("*").eq("id", args.stepId).eq("workspace_id", args.workspaceId).single(),
+  ]);
+  if (!cp || !step) throw new Error("The campaign step no longer exists");
+  const [{ data: c }, { data: p }] = await Promise.all([
+    admin.from("campaigns").select("*").eq("id", (cp as CampaignProspect).campaign_id).single(),
+    admin.from("prospects").select("*").eq("id", (cp as CampaignProspect).prospect_id).single(),
+  ]);
+  if (!c || !p) throw new Error("The campaign step no longer exists");
+  if ((p as Prospect).do_not_contact) throw new Error("This prospect is marked do not contact");
+  const status = (cp as CampaignProspect).status;
+  const fromSkip = status === "skipped" && !!args.replacing.decisionId;
+  if (!fromSkip && !["pending", "in_progress"].includes(status)) throw new Error("This prospect is no longer active in the campaign");
+
+  if (args.replacing.draftId) {
+    const { data: gone } = await admin.from("ai_drafts").update({ status: "superseded", decided_by: args.userId, decided_at: new Date().toISOString() }).eq("id", args.replacing.draftId).eq("status", "pending").select("id");
+    if (!gone?.length) throw new Error("This draft was already handled");
+  }
+  if (args.replacing.decisionId) await admin.from("outreach_decisions").update({ status: "replaced" }).eq("id", args.replacing.decisionId);
+  if (fromSkip) await admin.from("campaign_prospects").update({ status: "in_progress", completed_at: null }).eq("id", args.campaignProspectId);
+  return decideForStep(c as Campaign, step as CampaignStep, { ...(cp as CampaignProspect), status: "in_progress" }, p as Prospect, { forcedPlay: args.play, userId: args.userId });
+}
 
 /**
  * Called by the scheduler for a due step with ai_mode. The draft always waits
  * for a person: nothing AI-written is sent without review.
  */
 export async function draftForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect): Promise<StepDraftOutcome> {
+  if (step.ai_mode === "smart") return decideForStep(c, step, cp, p);
   const admin = createAdminClient();
   const { data: pending } = await admin.from("ai_drafts").select("id").eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "pending").maybeSingle();
   if (pending) {
     await admin.from("campaign_prospects").update({ next_action_at: null }).eq("id", cp.id);
     return "waiting";
   }
-  const draft = await draftMessage(await stepInput(c, step, cp, p));
+  // What's on record about them (no extra profile read for plain AI steps).
+  const ctx = await contextFor(c, step, cp, p, false);
+  const draft = await draftMessage(await stepInput(c, step, cp, p, null, ctx ? renderProspectContext(ctx, new Date()) : null));
   if (!draft) {
     const off = drafterMode() === "off";
     await admin
@@ -165,6 +306,16 @@ export async function replyContextMissing(workspaceId: string, campaignId: strin
   return null;
 }
 
+/** Their profile and history for a reply draft: what's on record, no extra read. */
+async function replyProfile(workspaceId: string, p: Prospect, campaign: { id: string; name: string } | null): Promise<string | null> {
+  try {
+    return renderProspectContext(await buildProspectContext({ workspaceId, prospect: p, campaign }), new Date());
+  } catch (e) {
+    logger.warn("drafts.context_failed", { prospect: p.id, error: (e as Error).message });
+    return null;
+  }
+}
+
 /** A suggested answer to a hot reply, for review in the Unibox / Drafts page. */
 export async function draftForReply(args: { workspaceId: string; conversationId: string; prospectId: string; classificationId: string | null; intent: string | null; summary: string | null; extra?: string | null }) {
   const admin = createAdminClient();
@@ -183,6 +334,7 @@ export async function draftForReply(args: { workspaceId: string; conversationId:
     instructions: REPLY_DRAFT_GUIDANCE,
     sender: await senderOf(conv.account_id as string, null),
     prospect: { name: name(p as Prospect), company: p.company, title: p.job_title, headline: p.headline },
+    profile: await replyProfile(args.workspaceId, p as Prospect, conv.campaign_id ? { id: conv.campaign_id as string, name: (camp?.name as string) ?? "" } : null),
     campaign: camp ? { name: camp.name as string, description: camp.description as string | null, brief: camp.ai_brief as string | null } : null,
     knowledge: await knowledgeOf(args.workspaceId),
     history: await loadHistory(args.workspaceId, args.prospectId, conv.account_id as string, conv.id as string),
@@ -290,7 +442,13 @@ export async function regenerate(d: DraftRow, extra: string | null): Promise<voi
       admin.from("prospects").select("*").eq("id", d.prospect_id).single(),
     ]);
     if (!c || !step || !cp || !p) throw new Error("The campaign step no longer exists");
-    draft = await draftMessage(await stepInput(c as Campaign, step as CampaignStep, cp as CampaignProspect, p as Prospect, extra));
+    const ctx = await contextFor(c as Campaign, step as CampaignStep, cp as CampaignProspect, p as Prospect, false);
+    const input = await stepInput(c as Campaign, step as CampaignStep, cp as CampaignProspect, p as Prospect, extra, ctx ? renderProspectContext(ctx, new Date()) : null);
+    if (d.play) {
+      // A smart draft keeps its play: only the wording changes.
+      const decision = await decideAndDraft({ ...input, forcedPlay: d.play as Play, monthsInRole: ctx?.facts.monthsInRole ?? null });
+      draft = decision?.draft ?? null;
+    } else draft = await draftMessage(input);
   } else {
     const { data: rc } = d.reply_classification_id ? await admin.from("reply_classifications").select("intent, summary").eq("id", d.reply_classification_id).maybeSingle() : { data: null };
     const { data: conv } = await admin.from("conversations").select("account_id, campaign_id").eq("id", d.conversation_id).single();
@@ -303,6 +461,7 @@ export async function regenerate(d: DraftRow, extra: string | null): Promise<voi
       kind: "reply", channel: "linkedin", instructions: REPLY_DRAFT_GUIDANCE, extra,
       sender: await senderOf(conv.account_id as string, null),
       prospect: { name: name(p as Prospect), company: p.company, title: p.job_title, headline: p.headline },
+      profile: await replyProfile(d.workspace_id, p as Prospect, conv.campaign_id ? { id: conv.campaign_id as string, name: (camp?.name as string) ?? "" } : null),
       campaign: camp ? { name: camp.name as string, description: camp.description as string | null, brief: camp.ai_brief as string | null } : null,
       knowledge: await knowledgeOf(d.workspace_id),
       history: await loadHistory(d.workspace_id, d.prospect_id, conv.account_id as string, d.conversation_id),

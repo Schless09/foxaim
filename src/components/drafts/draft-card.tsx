@@ -2,13 +2,15 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
-import { AlertTriangle, Check, ExternalLink, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Compass, ExternalLink, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { approveDraft, discardDraft, regenerateDraft } from "@/app/(app)/drafts/actions";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { approveDraft, changeDraftPlay, discardDraft, regenerateDraft } from "@/app/(app)/drafts/actions";
+import { PLAYS, PLAY_LABEL, type Play } from "@/lib/intel/insights";
 
 export type DraftView = {
   id: string;
@@ -31,6 +33,9 @@ export type DraftView = {
   senderName?: string | null;
   /** Latest messages of the conversation, oldest first. */
   context?: { direction: "inbound" | "outbound"; body: string; sent_at: string }[];
+  /** "AI picks the play" steps: the play and why. */
+  play?: Play | null;
+  playReason?: string | null;
 };
 
 const ACTION_LABEL: Record<string, string> = { message: "LinkedIn message", inmail: "InMail", email: "Email", manual_message: "LinkedIn reply" };
@@ -67,6 +72,12 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
       </div>
       <div className="space-y-3 p-4">
         {!compact && <Context draft={d} />}
+        {d.play && <PlayBar draft={d} disabled={pending} onChange={(play) => start(async () => {
+          const r = await changeDraftPlay({ draftId: d.id, play });
+          if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
+          toast.success(r.data.message);
+          onDone?.();
+        })} />}
         {d.review_reason && (
           <p className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{d.review_reason}</p>
         )}
@@ -98,6 +109,27 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
           <span className="ml-auto text-[11px] text-muted-foreground">{edited ? "Edited · " : ""}{d.model === "mock" ? "placeholder (dev mode)" : `written by ${d.model}`}</span>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The play the AI picked and why; picking another one rewrites the draft for it (or holds / skips the lead). */
+function PlayBar({ draft: d, disabled, onChange }: { draft: DraftView; disabled: boolean; onChange: (p: Play) => void }) {
+  return (
+    <div className="flex flex-wrap items-start gap-2 rounded-lg border border-brand/30 bg-brand/5 px-3 py-2 text-xs">
+      <Compass className="mt-0.5 size-3.5 shrink-0 text-brand" />
+      <div className="min-w-0 flex-1">
+        <span className="font-medium">Play: {PLAY_LABEL[d.play!]}</span>
+        {d.playReason ? <span className="text-muted-foreground"> · {d.playReason}</span> : null}
+      </div>
+      <Select value={d.play!} disabled={disabled} onValueChange={(v) => v !== d.play && onChange(v as Play)}>
+        <SelectTrigger size="sm" className="h-7 w-44" aria-label="Change the play"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {PLAYS.map((p) => (
+            <SelectItem key={p} value={p}>{p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : `Rewrite as: ${PLAY_LABEL[p]}`}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

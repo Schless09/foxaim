@@ -8,7 +8,7 @@ import { sendersWithoutSteps, type SenderMode } from "./step-senders";
 import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type StepTrack } from "./triggers";
 
 /** AI-written steps are always reviewed by a person before sending. */
-export type AiMode = "review";
+export type AiMode = "review" | "smart";
 export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null; sender_mode?: SenderMode | null; sender_ids?: string[] };
 /** Step types the AI can write. */
 export const AI_WRITABLE: readonly StepAction[] = ["message", "inmail", "email"];

@@ -1,0 +1,78 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type pg from "pg";
+import { asUser, createTestDatabase, createUser, dbEnabled } from "./harness";
+
+describe.skipIf(!dbEnabled)("smart outreach schema", () => {
+  let db: Awaited<ReturnType<typeof createTestDatabase>>;
+  let pool: pg.Pool;
+  let ws: string, account: string, prospect: string, campaign: string, cp: string, step: string, member: string, outsider: string;
+
+  beforeAll(async () => {
+    db = await createTestDatabase("smart");
+    pool = db.pool;
+    member = await createUser(pool, "m@x.com");
+    ws = (await asUser(pool, member, (c) => c.query("select create_company('S') as r"))).rows[0].r.workspace_id;
+    outsider = await createUser(pool, "o@y.com");
+    await asUser(pool, outsider, (c) => c.query("select create_company('O') as r"));
+    account = (await pool.query("insert into linkedin_accounts (workspace_id, unipile_account_id, status) values ($1,'acc_s','running') returning id", [ws])).rows[0].id;
+    prospect = (await pool.query("insert into prospects (workspace_id, linkedin_url, linkedin_url_normalized) values ($1,'u','u') returning id", [ws])).rows[0].id;
+    campaign = (await pool.query("insert into campaigns (workspace_id, name) values ($1,'C') returning id", [ws])).rows[0].id;
+    cp = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id) values ($1,$2,$3,$4) returning id", [ws, campaign, prospect, account])).rows[0].id;
+    step = (await pool.query("insert into campaign_steps (workspace_id, campaign_id, position, action, body, ai_mode) values ($1,$2,0,'message','Pitch if the timing fits','smart') returning id", [ws, campaign])).rows[0].id;
+  });
+  afterAll(async () => db?.drop());
+
+  const decide = async (play: string, segment = { tenure: "under_6m", seniority: "senior" }) => {
+    const d = (await pool.query(
+      "insert into outreach_decisions (workspace_id, campaign_id, campaign_prospect_id, step_id, prospect_id, account_id, play, reason, segment) values ($1,$2,$3,$4,$5,$6,$7,'why',$8) returning id",
+      [ws, campaign, cp, step, prospect, account, play, segment],
+    )).rows[0].id as string;
+    return d;
+  };
+  const sendDraft = async (decision: string, play: string, sentAt: string) => {
+    const job = (await pool.query("insert into sending_jobs (workspace_id, account_id, action, idempotency_key, status, completed_at) values ($1,$2,'message',$3,'succeeded',$4) returning id", [ws, account, `k-${decision}`, sentAt])).rows[0].id;
+    const draft = (await pool.query(
+      "insert into ai_drafts (workspace_id, source, channel, action, account_id, prospect_id, campaign_id, campaign_prospect_id, step_id, body, ai_body, model, status, job_id, decision_id, play) values ($1,'step','linkedin','message',$2,$3,$4,$5,$6,'Congrats on the move','x','m','sent',$7,$8,$9) returning id",
+      [ws, account, prospect, campaign, cp, step, job, decision, play],
+    )).rows[0].id;
+    await pool.query("update outreach_decisions set draft_id = $1 where id = $2", [draft, decision]);
+  };
+
+  it("smart is a valid AI mode; plays are checked", async () => {
+    await expect(pool.query("update campaign_steps set ai_mode = 'auto' where id = $1", [step])).rejects.toThrow(/check/);
+    await expect(decide("spam")).rejects.toThrow(/check/);
+  });
+
+  it("outcomes: a sent play and the first real reply within 30 days", async () => {
+    const d = await decide("check_in");
+    await sendDraft(d, "check_in", "2026-11-01T10:00:00Z");
+    await pool.query("insert into reply_classifications (workspace_id, prospect_id, channel, intent, model, created_at) values ($1,$2,'linkedin','out_of_office','m','2026-11-01T11:00:00Z')", [ws, prospect]);
+    await pool.query("insert into reply_classifications (workspace_id, prospect_id, channel, intent, model, created_at) values ($1,$2,'linkedin','interested','m','2026-11-03T09:00:00Z')", [ws, prospect]);
+    await pool.query("insert into reply_classifications (workspace_id, prospect_id, channel, intent, model, created_at) values ($1,$2,'linkedin','not_interested','m','2026-12-20T09:00:00Z')", [ws, prospect]);
+    await decide("wait"); // no message: not an outcome row
+    const rows = (await asUser(pool, member, (c) => c.query("select play, sent_at, reply_intent, message, segment from outreach_play_outcomes"))).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ play: "check_in", reply_intent: "interested", message: "Congrats on the move", segment: { tenure: "under_6m", seniority: "senior" } });
+    expect((await asUser(pool, outsider, (c) => c.query("select 1 from outreach_play_outcomes"))).rowCount).toBe(0);
+  });
+
+  it("profiles and signals: members read, nobody writes, one signal per event", async () => {
+    await pool.query("insert into prospect_profiles (workspace_id, prospect_id, source, positions) values ($1,$2,'harvest','[{\"company\":\"Mithril\"}]')", [ws, prospect]);
+    await expect(pool.query("insert into prospect_profiles (workspace_id, prospect_id, source) values ($1,$2,'harvest')", [ws, prospect])).rejects.toThrow(/duplicate/);
+    const sig = "insert into prospect_signals (workspace_id, prospect_id, kind, dedupe_key) values ($1,$2,'job_change','newco')";
+    await pool.query(sig, [ws, prospect]);
+    await expect(pool.query(sig, [ws, prospect])).rejects.toThrow(/duplicate/);
+    expect((await asUser(pool, member, (c) => c.query("select 1 from prospect_profiles"))).rowCount).toBe(1);
+    expect((await asUser(pool, member, (c) => c.query("select 1 from outreach_decisions"))).rowCount).toBeGreaterThan(0);
+    await expect(asUser(pool, member, (c) => c.query("update prospect_profiles set headline = 'x'"))).rejects.toThrow(/permission denied/);
+    await expect(asUser(pool, member, (c) => c.query("update outreach_decisions set play = 'skip'"))).rejects.toThrow(/permission denied/);
+    expect((await asUser(pool, outsider, (c) => c.query("select 1 from prospect_signals"))).rowCount).toBe(0);
+    expect((await asUser(pool, outsider, (c) => c.query("select 1 from prospect_profiles"))).rowCount).toBe(0);
+  });
+
+  it("the migration can run twice", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261226000001_smart_outreach.sql"), "utf8"));
+  });
+});

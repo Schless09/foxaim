@@ -165,8 +165,8 @@ export type CampaignStep = {
   subject: string | null;
   body: string;
   track: import("@/lib/campaigns/triggers").StepTrack;
-  /** AI writes this step from `body` (the instructions); a person reviews every draft before it's sent. */
-  ai_mode?: "review" | null;
+  /** AI writes this step from `body` (the instructions); a person reviews every draft before it's sent. "smart": the AI first picks the play (pitch, check in, referral ask, wait, skip). */
+  ai_mode?: "review" | "smart" | null;
   /** Trigger steps only: run for these senders ('only') or for everyone but them ('except'); null = every sender. */
   sender_mode?: import("@/lib/campaigns/step-senders").SenderMode | null;
   sender_ids?: string[];

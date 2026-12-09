@@ -162,10 +162,11 @@ export function SequenceBuilder({
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="text-muted-foreground">Written by</span>
                     <Select value={s.ai_mode ?? "template"} onValueChange={(v) => update(i, { ai_mode: v === "template" ? null : (v as AiMode) })}>
-                      <SelectTrigger size="sm" className="w-64"><SelectValue /></SelectTrigger>
+                      <SelectTrigger size="sm" className="w-80"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="template">You (template with variables)</SelectItem>
                         <SelectItem value="review">AI (you review every draft before it&apos;s sent)</SelectItem>
+                        <SelectItem value="smart">AI picks the play: pitch, check in, ask for referrals, wait or skip (you review every draft)</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -178,11 +179,18 @@ export function SequenceBuilder({
                       rows={4}
                       maxLength={4000}
                       aria-label="Instructions for the AI"
-                      placeholder="What should this message do? e.g. Thank them for connecting, say we help recruiting teams book more interviews, and ask if a 15 minute call next week works. Our calendar: https://cal.example.com/alex"
+                      placeholder={s.ai_mode === "smart"
+                        ? "What is this step for? e.g. They just accepted. Pitch the Staff Engineer role if the timing fits; if they just started somewhere, check in with no ask; if they're not a fit, ask who they'd recommend."
+                        : "What should this message do? e.g. Thank them for connecting, say we help recruiting teams book more interviews, and ask if a 15 minute call next week works. Our calendar: https://cal.example.com/alex"}
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      The AI writes a message for each prospect from these instructions, your workspace AI knowledge (Settings), this campaign&apos;s context (Details step), their profile and the conversation so far. It only uses facts you give it and never uses em dashes. Every draft waits on the Drafts page for you to approve, edit or discard.
+                      The AI writes a message for each prospect from these instructions, your workspace AI knowledge (Settings), this campaign&apos;s context (Details step), their full LinkedIn profile and work history, the team&apos;s past outreach to them and the conversation so far. It only uses facts you give it and never uses em dashes. Every draft waits on the Drafts page for you to approve, edit or discard.
                     </p>
+                    {s.ai_mode === "smart" && (
+                      <p className="text-[11px] text-muted-foreground">
+                        First it picks a play for each person and tells you why: <span className="font-medium">pitch</span>, <span className="font-medium">check in</span> (no ask, e.g. they just started a job), <span className="font-medium">ask for referrals</span>, <span className="font-medium">wait</span> (looks again on a date it sets, or sooner if they change jobs or hit a work anniversary) or <span className="font-medium">skip</span>. It learns from which plays get replies. You can change the play on any draft, and send a message anyway to anyone it held back.
+                      </p>
+                    )}
                   </div>
                 ) : (s.action === "inmail" || s.action === "email") && (
                   <Field label="Subject" hint={s.action === "email" ? "Supports {{variables}} and spintax." : undefined}>

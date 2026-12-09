@@ -271,6 +271,40 @@ Configuration: `OPENAI_API_KEY` (`FOXAIM_DRAFTER=openai|mock|off`, `FOXAIM_DRAFT
 their prospects with a clear reason; in `UNIPILE_MODE=mock` a fixed placeholder text stands in for local development.
 At most 10 drafts are generated per engine tick.
 
+### Smart outreach: the AI picks the play (`lib/intel`, `lib/ai/decider.ts`)
+
+A message, InMail or email step can be set to **AI picks the play** (`campaign_steps.ai_mode = 'smart'`). Before
+writing, the AI decides what to do with this person right now, with a one-sentence reason a person can check:
+
+| Play | What happens |
+| --- | --- |
+| `pitch` | A draft that presents the campaign's offer (the role). |
+| `check_in` | A warm draft with no ask, e.g. they started a new job 3 months ago. |
+| `referral_ask` | A draft asking who they'd recommend, e.g. from a team they just left. |
+| `wait` | No message. The lead stays on this step until a revisit date the AI sets (14 to 540 days), or sooner on a timing signal. |
+| `skip` | No message. The lead ends in this campaign (`skipped`, reason in `last_error`). |
+
+Every message still waits on the Drafts page. Reviewers see the play and reason, can switch the play (the draft is
+rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI held back.
+
+1. **Full profile context.** Every profile read the engine already makes (invitation, visit, message; no extra
+   LinkedIn request) is saved whole in `prospect_profiles`: the raw JSON plus the work history normalized with dates
+   (`positions`). Before a smart step, a missing or stale (60+ days) profile is read again: Unipile first, within the
+   sender's daily action limit (`engine_consume_profile_reads`), then HarvestAPI (`HARVEST_API_KEY`, optional). The
+   context the AI gets (`lib/intel/context.ts`): current role and how long they've been in it, earlier roles, how long
+   they usually stay, recent moves, the team's past outreach to them, teammates already connected, past replies,
+   earlier plays and recent signals. Plain "Written by AI" steps and reply suggestions get the same context from what
+   is on record, without a new read.
+2. **Decisions.** Each play is a row in `outreach_decisions` with the segment it was made for (time in role,
+   seniority), linked to its draft.
+3. **Learning.** `outreach_play_outcomes` (view) joins each message play to its send and the first reply within 30
+   days. Reply and positive-reply rates per play, overall and per segment (5+ sends), plus up to 3 messages that got a
+   positive reply, go into the prompt as `<what_has_worked>` and show on the Drafts page.
+4. **Timing signals** (`prospect_signals`, `/api/cron/signals` daily). A new current employer between two profile
+   reads is a `job_change`; a work anniversary within 14 days is a `work_anniversary`. Either wakes a waiting lead now
+   (the step is due again, and the AI decides again with the signal in its context). The daily pass also re-reads the
+   profiles of waiting leads every 45 days (up to 25 per run) to spot job changes.
+
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn

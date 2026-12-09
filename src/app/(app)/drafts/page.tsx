@@ -4,12 +4,28 @@ import { requirePageContext } from "@/lib/auth/context";
 import { hasRole } from "@/lib/db/types";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { DraftCard, type DraftView } from "@/components/drafts/draft-card";
+import { HeldBack, type HeldView } from "@/components/drafts/held-back";
+import { PlayResults } from "@/components/drafts/play-results";
+import { loadInsights, type Insights, type Play } from "@/lib/intel/insights";
 import { STEP_LABEL } from "@/lib/campaigns/sequence";
 import { TRACK_LABEL, type StepTrack } from "@/lib/campaigns/triggers";
 import { drafterMode } from "@/lib/ai/drafter";
 import { DraftsRefresher } from "./refresher";
 
 export const metadata: Metadata = { title: "Drafts" };
+
+/** Leads the AI held back (wait / skip) in the last 30 days, newest first. */
+async function loadHeld(supabase: Awaited<ReturnType<typeof requirePageContext>>["supabase"], workspaceId: string) {
+  const { data } = await supabase
+    .from("outreach_decisions")
+    .select("id, play, reason, revisit_at, created_at, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
+    .eq("workspace_id", workspaceId)
+    .in("status", ["waiting", "skipped"])
+    .gt("created_at", new Date(Date.now() - 30 * 86400_000).toISOString())
+    .order("created_at", { ascending: false })
+    .limit(50);
+  return data ?? [];
+}
 
 export default async function DraftsPage() {
   const { supabase, workspace } = await requirePageContext();
@@ -54,6 +70,30 @@ export default async function DraftsPage() {
     if (list.length < CONTEXT) list.push({ direction: m.direction as "inbound" | "outbound", body: m.body as string, sent_at: m.sent_at as string });
     thread.set(m.conversation_id as string, list);
   }
+  // "AI picks the play" drafts: the reason behind each play.
+  const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
+  const { data: decisions } = decisionIds.length
+    ? await supabase.from("outreach_decisions").select("id, reason").in("id", decisionIds)
+    : { data: [] as { id: string; reason: string | null }[] };
+  const reasonOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
+
+  const heldRows = await loadHeld(supabase, workspace.id);
+  const held: HeldView[] = heldRows.map((h) => {
+    const p = h.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
+    return {
+      id: h.id as string, play: h.play as "wait" | "skip", reason: (h.reason as string | null) ?? null, revisitAt: (h.revisit_at as string | null) ?? null, createdAt: h.created_at as string,
+      prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
+      prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
+      campaign: h.campaigns as unknown as { id: string; name: string } | null,
+    };
+  });
+  let insights: Insights | null = null;
+  try {
+    insights = await loadInsights(supabase, workspace.id);
+  } catch {
+    insights = null; // results are a nice-to-have on this page
+  }
+
   const canReview = hasRole(workspace.role, "member");
   const drafts: DraftView[] = rows.map((r) => {
     const p = r.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
@@ -68,6 +108,8 @@ export default async function DraftsPage() {
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: r.campaigns as unknown as { id: string; name: string } | null,
       stepLabel: step ? `${step.track && step.track !== "main" ? `${TRACK_LABEL[step.track]}: ` : ""}${STEP_LABEL[step.action]}` : r.source === "reply" ? "Reply suggestion" : null,
+      play: (r.play as Play | null) ?? null,
+      playReason: r.decision_id ? reasonOf.get(r.decision_id as string) ?? null : null,
     };
   });
   const mode = drafterMode();
@@ -91,6 +133,18 @@ export default async function DraftsPage() {
           {!canReview && <p className="text-sm text-muted-foreground">You have read-only access to this workspace.</p>}
           {drafts.map((d) => (canReview ? <DraftCard key={`${d.id}:${d.ai_body}`} draft={d} /> : <pre key={d.id} className="rounded-xl border p-4 text-sm whitespace-pre-wrap">{d.body}</pre>))}
         </div>
+      )}
+      {held.length > 0 && (
+        <section className="mt-8 space-y-2">
+          <h2 className="text-sm font-medium">Held back by AI</h2>
+          <p className="text-xs text-muted-foreground">Leads the AI chose not to message for now. Waiting leads come back on their date, or sooner if they change jobs or hit a work anniversary.</p>
+          <HeldBack items={held} canReview={canReview} />
+        </section>
+      )}
+      {insights && insights.totalSent > 0 && (
+        <section className="mt-8">
+          <PlayResults insights={insights} />
+        </section>
       )}
     </PageBody>
   );
