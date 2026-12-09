@@ -3,6 +3,7 @@ import "server-only";
  * Works through atlas_sync_items: finds or creates each person in Atlas
  * (candidates for recruiting, contacts for business development), adds a note
  * with the LinkedIn conversation, and adds them to the configured list.
+ * Later messages are noted one by one (see ./reply-log.ts).
  * Runs from the engine tick; failures retry with backoff.
  */
 import { createAdminClient } from "@/lib/supabase/admin";

@@ -40,3 +40,27 @@ export function atlasNote(a: {
   if (body.length > room) body = "…" + body.slice(body.length - room + 1);
   return `${head}${body ? `\n\n${body}` : ""}${tail}`;
 }
+
+/** The note for one later message, once the person is already in Atlas. */
+export function atlasReplyNote(a: {
+  direction: "inbound" | "outbound";
+  channel: "linkedin" | "instantly";
+  senderName: string | null;
+  attendeeName: string | null;
+  campaignName: string | null;
+  at: string;
+  text: string;
+  link: string | null;
+}): string {
+  const them = a.attendeeName?.trim() || "They";
+  const us = a.senderName ?? "Our account";
+  const where = a.channel === "instantly" ? "by email" : "on LinkedIn";
+  const head =
+    (a.direction === "inbound" ? `${them} replied ${where} to ${us}` : `${us} replied ${where} to ${them}`) +
+    `${a.campaignName ? ` (campaign "${a.campaignName}")` : ""}, ${a.at.slice(0, 16).replace("T", " ")} UTC. Synced from Foxaim.`;
+  const tail = a.link ? `\n\nConversation: ${a.link}` : "";
+  const room = NOTE_LIMIT - head.length - tail.length - 2;
+  let body = a.text.trim();
+  if (body.length > room) body = body.slice(0, room - 1) + "…";
+  return `${head}\n\n${body}${tail}`;
+}
