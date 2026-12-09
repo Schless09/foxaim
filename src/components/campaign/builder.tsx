@@ -446,7 +446,7 @@ export function CampaignBuilder(p: Props) {
                 <Button variant="outline" disabled={pending} onClick={() => start(async () => {
                   const r = await addExistingProspects({ id: p.campaign.id, tagId: existingTag === "all" ? null : existingTag });
                   if (!r.ok) return void toast.error(r.error);
-                  toast.success(`Added ${r.data.added} prospects${r.data.skipped ? ` · ${r.data.skipped} were already in the campaign` : ""}`, {
+                  toast.success(`Added ${r.data.added} prospects${r.data.skipped ? ` · ${r.data.skipped} were already in the campaign` : ""}${r.data.skippedReplied ? ` · ${r.data.skippedReplied} who already replied left out` : ""}`, {
                     description: r.data.recentlyContacted ? `${r.data.recentlyContacted} were contacted by one of your accounts recently. They go to that same account if it sends for this campaign, otherwise they're skipped.` : undefined,
                   });
                   router.refresh();

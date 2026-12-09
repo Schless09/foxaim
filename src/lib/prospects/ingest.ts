@@ -10,6 +10,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { check, UserFacingError } from "@/lib/actions";
 import type { ImportCandidate } from "./csv-import";
+import { findPriorReplies } from "./prior-replies";
 
 /** Batch limit for one ingest call (matches the CSV importer's batch size). */
 export const MAX_INGEST_BATCH = 500;
@@ -36,6 +37,10 @@ export type IngestOptions = {
   source: string;
   /** Compute the outcome without writing anything. */
   dryRun?: boolean;
+  /** Enroll people who already replied to us (a teammate moving a live conversation on purpose). */
+  allowReplied?: boolean;
+  /** Wilbur client for the earlier-reply check; null skips Wilbur. Defaults to the configured one. */
+  wilbur?: SupabaseClient | null;
 };
 
 export type IngestResult = {
@@ -43,6 +48,8 @@ export type IngestResult = {
   existing: number;
   addedToCampaign: number;
   alreadyInCampaign: number;
+  /** Not enrolled because they already replied to us somewhere (FoxAim, Aimfox or Instantly). */
+  skippedReplied: number;
   /** Prospect ids touched (empty on dry runs for prospects that would be new). */
   prospectIds: string[];
 };
@@ -93,7 +100,7 @@ export async function ingestProspects(db: SupabaseClient, candidates: ImportCand
   if (candidates.length > MAX_INGEST_BATCH) {
     throw new IngestError("batch_too_large", `At most ${MAX_INGEST_BATCH} prospects per request`);
   }
-  const result: IngestResult = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, prospectIds: [] };
+  const result: IngestResult = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, skippedReplied: 0, prospectIds: [] };
   if (candidates.length === 0) return result;
   if (campaignId) await assertCampaignOpen(db, workspaceId, campaignId);
 
@@ -115,8 +122,15 @@ export async function ingestProspects(db: SupabaseClient, candidates: ImportCand
     const existingIds = [...existing.values()].map((r) => r.id);
     result.prospectIds = existingIds;
     if (campaignId) {
-      result.alreadyInCampaign = (await enrolledIn(db, workspaceId, campaignId, existingIds)).size;
-      result.addedToCampaign = unique.length - result.alreadyInCampaign;
+      const enrolled = await enrolledIn(db, workspaceId, campaignId, existingIds);
+      result.alreadyInCampaign = enrolled.size;
+      const idOf = (url: string) => existing.get(url)?.id ?? `new:${url}`;
+      const pending = unique.filter((c) => !enrolled.has(idOf(c.linkedin_url_normalized)));
+      if (!opts.allowReplied) {
+        const replied = await findPriorReplies(db, pending.map((c) => ({ prospectId: idOf(c.linkedin_url_normalized), url: c.linkedin_url_normalized, email: c.email })), { wilbur: opts.wilbur });
+        result.skippedReplied = replied.size;
+      }
+      result.addedToCampaign = pending.length - result.skippedReplied;
     }
     return result;
   }
@@ -163,34 +177,44 @@ export async function ingestProspects(db: SupabaseClient, candidates: ImportCand
   }
 
   if (campaignId) {
-    const r = await enrollProspects(db, workspaceId, campaignId, prospectIds, { campaignChecked: true });
+    const r = await enrollProspects(db, workspaceId, campaignId, prospectIds, { campaignChecked: true, allowReplied: opts.allowReplied, wilbur: opts.wilbur });
     result.addedToCampaign = r.added;
     result.alreadyInCampaign = r.alreadyInCampaign;
+    result.skippedReplied = r.skippedReplied;
   }
   return result;
 }
 
 /**
  * Enrolls existing prospects (by id) in a campaign. Ids that are unknown,
- * deleted or belong to another workspace are skipped.
+ * deleted or belong to another workspace are skipped, and so is anyone who
+ * already replied to us (see prior-replies.ts) unless `allowReplied` is set.
  */
 export async function enrollProspects(
   db: SupabaseClient,
   workspaceId: string,
   campaignId: string,
   ids: string[],
-  opts: { campaignChecked?: boolean } = {},
-): Promise<{ added: number; alreadyInCampaign: number; skipped: number }> {
+  opts: { campaignChecked?: boolean; allowReplied?: boolean; wilbur?: SupabaseClient | null } = {},
+): Promise<{ added: number; alreadyInCampaign: number; skipped: number; skippedReplied: number }> {
   if (!opts.campaignChecked) await assertCampaignOpen(db, workspaceId, campaignId);
   const requested = [...new Set(ids)];
 
-  const valid: string[] = [];
+  const rows: { id: string; linkedin_url_normalized: string | null; email: string | null }[] = [];
   for (const part of chunks(requested)) {
-    const rows = check(await db.from("prospects").select("id").eq("workspace_id", workspaceId).is("deleted_at", null).in("id", part)) as { id: string }[];
-    valid.push(...rows.map((r) => r.id));
+    rows.push(
+      ...(check(
+        await db.from("prospects").select("id, linkedin_url_normalized, email").eq("workspace_id", workspaceId).is("deleted_at", null).in("id", part),
+      ) as typeof rows),
+    );
   }
+  const valid = rows.map((r) => r.id);
   const already = await enrolledIn(db, workspaceId, campaignId, valid);
-  const add = valid.filter((id) => !already.has(id));
+  const fresh = rows.filter((r) => !already.has(r.id));
+  const replied = opts.allowReplied
+    ? new Map()
+    : await findPriorReplies(db, fresh.map((r) => ({ prospectId: r.id, url: r.linkedin_url_normalized, email: r.email })), { wilbur: opts.wilbur });
+  const add = fresh.filter((r) => !replied.has(r.id)).map((r) => r.id);
   let added = 0;
   for (const part of chunks(add)) {
     const rows = check(
@@ -204,5 +228,5 @@ export async function enrollProspects(
     ) as { id: string }[];
     added += rows.length;
   }
-  return { added, alreadyInCampaign: already.size, skipped: requested.length - valid.length + (add.length - added) };
+  return { added, alreadyInCampaign: already.size, skipped: requested.length - valid.length + (add.length - added), skippedReplied: replied.size };
 }

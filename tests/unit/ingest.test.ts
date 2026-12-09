@@ -96,10 +96,73 @@ describe("enrollProspects", () => {
   it("skips unknown, deleted, foreign and already-enrolled prospects", async () => {
     const db = seed();
     const r = await enrollProspects(db.client, WS, "c-open", ["p-existing", "p-deleted", "p-foreign", "missing"]);
-    expect(r).toEqual({ added: 0, alreadyInCampaign: 1, skipped: 3 });
+    expect(r).toEqual({ added: 0, alreadyInCampaign: 1, skipped: 3, skippedReplied: 0 });
 
     db.tables.prospects.push({ id: "p-new", workspace_id: WS, linkedin_url_normalized: "x", deleted_at: null });
     const r2 = await enrollProspects(db.client, WS, "c-open", ["p-new", "p-new"]);
-    expect(r2).toEqual({ added: 1, alreadyInCampaign: 0, skipped: 0 });
+    expect(r2).toEqual({ added: 1, alreadyInCampaign: 0, skipped: 0, skippedReplied: 0 });
+  });
+});
+
+describe("leads who already replied", () => {
+  const url = (slug: string) => `https://www.linkedin.com/in/${slug}`;
+  function withReplies() {
+    const db = createFakeDb({
+      campaigns: [{ id: "c-open", workspace_id: WS, status: "active", deleted_at: null }],
+      prospects: [
+        { id: "p-fox", workspace_id: WS, linkedin_url_normalized: url("person-0"), email: null, deleted_at: null },
+        { id: "p-aimfox", workspace_id: WS, linkedin_url_normalized: url("person-1"), email: null, deleted_at: null },
+        { id: "p-mail", workspace_id: WS, linkedin_url_normalized: url("person-2"), email: "Lead@Example.com", deleted_at: null },
+        { id: "p-cold", workspace_id: WS, linkedin_url_normalized: url("person-3"), email: null, deleted_at: null },
+        // The same person as p-fox, replied in another workspace (e.g. Nirat's).
+        { id: "p-fox-other", workspace_id: OTHER, linkedin_url_normalized: url("person-0"), email: null, deleted_at: null },
+      ],
+      campaign_prospects: [{ id: "cp-x", workspace_id: OTHER, campaign_id: "c-x", prospect_id: "p-fox-other", replied_at: "2026-11-19T00:00:00Z" }],
+    });
+    const wilbur = createFakeDb({
+      unibox_conversations: [
+        // Aimfox reply stored with a trailing slash, as some rows are.
+        { lead_linkedin_url: `${url("person-1")}/`, lead_email: null, campaign_name: "healthleap_builder", replied_at: "2026-11-19T00:00:00Z" },
+        // Instantly email reply, no LinkedIn URL.
+        { lead_linkedin_url: null, lead_email: "lead@example.com", campaign_name: "Instantly", replied_at: "2026-11-20T00:00:00Z" },
+        // Contacted but never answered: still fine to enroll.
+        { lead_linkedin_url: url("person-3"), lead_email: null, campaign_name: "healthleap_builder", replied_at: null },
+      ],
+    });
+    return { db, wilbur };
+  }
+
+  it("enrollProspects leaves out anyone who replied in FoxAim, Aimfox or by email", async () => {
+    const { db, wilbur } = withReplies();
+    const r = await enrollProspects(db.client, WS, "c-open", ["p-fox", "p-aimfox", "p-mail", "p-cold"], { wilbur: wilbur.client });
+    expect(r).toEqual({ added: 1, alreadyInCampaign: 0, skipped: 0, skippedReplied: 3 });
+    expect(db.tables.campaign_prospects.filter((cp) => cp.campaign_id === "c-open").map((cp) => cp.prospect_id)).toEqual(["p-cold"]);
+  });
+
+  it("allowReplied lets a teammate's deliberate move through", async () => {
+    const { db, wilbur } = withReplies();
+    const r = await enrollProspects(db.client, WS, "c-open", ["p-fox", "p-aimfox"], { wilbur: wilbur.client, allowReplied: true });
+    expect(r).toMatchObject({ added: 2, skippedReplied: 0 });
+  });
+
+  it("ingestProspects reports them on real runs and dry runs", async () => {
+    const plan = buildImportPlan(
+      [{ url: "linkedin.com/in/person-1/" }, { url: "linkedin.com/in/person-3" }, { url: "linkedin.com/in/brand-new" }],
+      { url: "linkedin_url" },
+    ).valid;
+    const dry = withReplies();
+    const d = await ingestProspects(dry.db.client, plan, { workspaceId: WS, campaignId: "c-open", source: "api", dryRun: true, wilbur: dry.wilbur.client });
+    expect(d).toMatchObject({ addedToCampaign: 2, skippedReplied: 1 });
+
+    const real = withReplies();
+    const r = await ingestProspects(real.db.client, plan, { workspaceId: WS, campaignId: "c-open", source: "api", wilbur: real.wilbur.client });
+    expect(r).toMatchObject({ created: 1, existing: 2, addedToCampaign: 2, skippedReplied: 1 });
+  });
+
+  it("refuses to enroll anyone when Wilbur can't be read", async () => {
+    const { db } = withReplies();
+    const broken = { from: () => ({ select: () => ({ in: () => ({ not: async () => ({ data: null, error: { message: "boom" } }) }) }) }) };
+    await expect(enrollProspects(db.client, WS, "c-open", ["p-cold"], { wilbur: broken as never })).rejects.toThrow(/earlier replies/);
+    expect(db.tables.campaign_prospects.filter((cp) => cp.campaign_id === "c-open")).toHaveLength(0);
   });
 });

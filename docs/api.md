@@ -158,8 +158,8 @@ Response (`201`, or `200` for dry runs):
   "dry_run": false,
   "campaign": { "id": "…", "name": "Founders", "status": "active", "sending": "…" },
   "summary": { "received": 5, "valid": 3, "invalid": 1, "duplicates_in_request": 1, "created": 2, "existing": 1,
-               "added_to_campaign": 2, "already_in_campaign": 1, "missing_variables": 1, "first_degree": 1,
-               "recently_contacted": 1 },
+               "added_to_campaign": 2, "already_in_campaign": 1, "skipped_already_replied": 0, "missing_variables": 1,
+               "first_degree": 1, "recently_contacted": 1 },
   "first_degree": {
     "count": 1, "connected_to_campaign_sender": 0, "mode": "keep", "handled": "kept in this campaign",
     "by_teammate": [{ "account_id": "…", "name": "Sarah", "count": 1, "is_campaign_sender": false, "is_primary_sender": true }],
@@ -182,6 +182,10 @@ Response (`201`, or `200` for dry runs):
 
 Behaviour:
 
+- Anyone who already replied to us is never enrolled: a reply in any FoxAim
+  campaign, or an Aimfox or Instantly conversation in Wilbur's unibox (matched
+  on LinkedIn URL or email). They're counted in `skipped_already_replied`. If
+  Wilbur can't be read, the request fails and nobody is added.
 - Prospects are deduplicated by LinkedIn URL across the workspace, and nobody is
   enrolled in the same campaign twice, so retrying a request is safe.
 - Existing prospects are reused as they are. Their custom fields are updated

@@ -55,6 +55,7 @@ export function ProspectsTable(p: { rows: Row[]; total: number; page: number; pa
     }
     const parts = [`Added ${r.data.added} to campaign`];
     if (r.data.skippedFirstDegree) parts.push(`${r.data.skippedFirstDegree} 1st connections left out`);
+    if (r.data.skippedReplied) parts.push(`${r.data.skippedReplied} who already replied left out`);
     if (r.data.skippedRecent) parts.push(`${r.data.skippedRecent} recently contacted left out`);
     if (r.data.skipped > 0) parts.push(`${r.data.skipped} already there`);
     if (r.data.split) {

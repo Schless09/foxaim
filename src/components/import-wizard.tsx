@@ -15,7 +15,7 @@ import { importProspectsBatch } from "@/app/(app)/prospects/actions";
 const FIELD_LABEL: Record<string, string> = { first_name: "First name", last_name: "Last name", linkedin_url: "LinkedIn URL", company: "Company", job_title: "Job title", email: "Email" };
 const BATCH = 500;
 
-type Summary = { created: number; existing: number; addedToCampaign: number; alreadyInCampaign: number; firstDegree: number; recentlyContacted: number; duplicatesInFile: number; errors: { row: number; error: string }[] };
+type Summary = { created: number; existing: number; addedToCampaign: number; alreadyInCampaign: number; skippedReplied: number; firstDegree: number; recentlyContacted: number; duplicatesInFile: number; errors: { row: number; error: string }[] };
 
 export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDone?: (s: Summary) => void }) {
   const [csv, setCsv] = useState<ParsedCsv | null>(null);
@@ -43,7 +43,7 @@ export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDo
 
   const run = async () => {
     if (!csv) return;
-    const total: Summary = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, firstDegree: 0, recentlyContacted: 0, duplicatesInFile: plan?.duplicatesInFile.length ?? 0, errors: [] };
+    const total: Summary = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, skippedReplied: 0, firstDegree: 0, recentlyContacted: 0, duplicatesInFile: plan?.duplicatesInFile.length ?? 0, errors: [] };
     setProgress(0);
     for (let i = 0; i < csv.rows.length; i += BATCH) {
       const r = await importProspectsBatch({ rows: csv.rows.slice(i, i + BATCH), mapping, rowOffset: i, campaignId, tagName: tag || undefined });
@@ -56,6 +56,7 @@ export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDo
       total.existing += r.data.existing;
       total.addedToCampaign += r.data.addedToCampaign;
       total.alreadyInCampaign += r.data.alreadyInCampaign;
+      total.skippedReplied += r.data.skippedReplied;
       total.firstDegree += r.data.firstDegree;
       total.recentlyContacted += r.data.recentlyContacted;
       total.errors.push(...r.data.errors);
@@ -80,6 +81,12 @@ export function ImportWizard({ campaignId, onDone }: { campaignId?: string; onDo
             </p>
           </div>
         </div>
+        {campaignId && summary.skippedReplied > 0 && (
+          <p className="rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">
+            <span className="font-medium">{summary.skippedReplied === 1 ? "1 lead wasn't" : `${summary.skippedReplied} leads weren't`} added: they already replied to us.</span>{" "}
+            <span className="text-muted-foreground">They answered an earlier FoxAim, Aimfox or email campaign, so they&apos;re a conversation, not a cold lead.</span>
+          </p>
+        )}
         {campaignId && summary.firstDegree > 0 && (
           <p className="rounded-lg border bg-muted/40 p-3 text-sm">
             <span className="font-medium">{summary.firstDegree === 1 ? "1 lead is" : `${summary.firstDegree} leads are`} already 1st connections of your team.</span>{" "}
