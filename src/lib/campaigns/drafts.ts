@@ -164,7 +164,7 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
     ...(await stepInput(c, step, cp, p, null, ctx ? renderProspectContext(ctx, now) : null)),
     insights: await insightsFor(c.workspace_id, ctx),
     forcedPlay: opts.forcedPlay ?? null,
-    monthsInRole: ctx?.facts.monthsInRole ?? null,
+    monthsInRole: ctx?.facts.monthsAtCompany ?? ctx?.facts.monthsInRole ?? null,
     handoffTo: handoff?.destination ?? null,
   });
   if (!decision) {
@@ -210,7 +210,7 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
     .insert({
       workspace_id: c.workspace_id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id, prospect_id: p.id, account_id: cp.assigned_account_id,
       play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
-      segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null, raise: ctx?.segment.raise ?? "unknown" },
+      segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null, months_at_company: ctx?.facts.monthsAtCompany ?? null, raise: ctx?.segment.raise ?? "unknown" },
       company: ctx?.company ?? null,
       forced: o.forced, model: d.model,
     })
@@ -496,7 +496,7 @@ export async function regenerate(d: DraftRow, extra: string | null): Promise<voi
     if (d.play) {
       // A smart draft keeps its play: only the wording changes.
       const decision = await decideAndDraft({
-        ...input, forcedPlay: d.play as Play, monthsInRole: ctx?.facts.monthsInRole ?? null,
+        ...input, forcedPlay: d.play as Play, monthsInRole: ctx?.facts.monthsAtCompany ?? ctx?.facts.monthsInRole ?? null,
         handoffTo: (step as CampaignStep).action === "handoff" ? await handoffDestinationName(step as CampaignStep) : null,
       });
       draft = decision?.draft ?? null;

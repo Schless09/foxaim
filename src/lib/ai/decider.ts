@@ -84,6 +84,7 @@ Play rules:
 - <instructions> say what this step is for: follow them within the play you pick.
 - If they replied not interested in the last 6 months, don't pitch.
 - If the team messaged them in the last 30 days and got no reply, prefer wait.
+- Tenure means time at their current company: a promotion or new title there doesn't restart it.
 - If their work history is missing, don't guess their tenure: decide from what you have and say so in the reason.
 - <what_has_worked> is evidence from this team's results, not a rule: small numbers mislead.
 - reason: one short sentence a recruiter can check, citing the facts (for example "Started at Mithril 2 months ago after 1.5 years at TollBit, so a pitch would land badly now").

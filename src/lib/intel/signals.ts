@@ -22,7 +22,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import type { Prospect } from "@/lib/db/types";
-import { employerKey, nextAnniversary, type Position } from "./positions";
+import { employerKey, nextAnniversary, profileFacts, type Position } from "./positions";
 import { BRIEF_MAX_AGE_DAYS, getCompanyBrief } from "./company";
 import { newsKey, newsSince } from "./company-brief";
 import { refreshProfile } from "./profiles";
@@ -67,13 +67,13 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
 
   // 1. Anniversaries.
   for (const w of waiting) {
-    const current = profiles.get(w.prospect_id)?.positions?.find((p) => p.current) ?? null;
-    const a = anniversaryWakes(current?.start ?? null, w.revisit_at, now);
+    const facts = profileFacts(profiles.get(w.prospect_id)?.positions ?? [], now);
+    const a = anniversaryWakes(facts.companySince ?? facts.current?.start ?? null, w.revisit_at, now);
     if (!a) continue;
     const { data: fresh } = await admin
       .from("prospect_signals")
       .upsert(
-        { workspace_id: w.workspace_id, prospect_id: w.prospect_id, kind: "work_anniversary", dedupe_key: a.on, detail: { on: a.on, years: a.years, company: current?.company ?? null }, occurred_at: now.toISOString() },
+        { workspace_id: w.workspace_id, prospect_id: w.prospect_id, kind: "work_anniversary", dedupe_key: a.on, detail: { on: a.on, years: a.years, company: facts.current?.company ?? null }, occurred_at: now.toISOString() },
         { onConflict: "prospect_id,kind,dedupe_key", ignoreDuplicates: true },
       )
       .select("id");

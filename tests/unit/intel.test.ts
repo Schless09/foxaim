@@ -101,6 +101,36 @@ describe("profile parsing", () => {
     expect(tenureBucket(40)).toBe("over_36m");
   });
 
+  it("counts tenure at the company across promotions", () => {
+    const pos = (company: string, title: string, start: string, end: string | null) =>
+      ({ company, companyKey: company.toLowerCase(), title, start, end, current: end === null, location: null, description: null }) as Position;
+    // Matt: three roles at Checksum since Nov 2024, Acme and Beta (with a promotion at Beta) before that.
+    const f = profileFacts(
+      [
+        pos("Checksum", "Software Engineer", "2026-08", null),
+        pos("Checksum", "Senior Solutions Engineer", "2025-09", "2026-08"),
+        pos("Checksum", "Forward-Deployed Engineer", "2024-11", "2025-09"),
+        pos("Acme", "Engineer", "2022-11", "2024-10"),
+        pos("Beta", "Senior Engineer", "2021-06", "2022-10"),
+        pos("Beta", "Engineer", "2020-06", "2021-06"),
+      ],
+      TODAY,
+    );
+    expect(f.monthsInRole).toBe(4);
+    expect(f.companySince).toBe("2024-11");
+    expect(f.monthsAtCompany).toBe(25);
+    expect(f.rolesAtCompany).toBe(3);
+    expect(f.avgTenureMonths).toBe(24); // Acme 23 months, Beta 28 months as one stay
+    const ctx = { profile: { positions: [] }, facts: f, company: null, segment: { tenure: tenureBucket(f.monthsAtCompany), seniority: "unknown", raise: "unknown" }, touches: [], connectedTeammates: [], replies: [], plays: [], signals: [] };
+    ctx.profile.positions = [f.current] as never;
+    const text = renderProspectContext(ctx as never, TODAY);
+    expect(text).toContain("At Checksum since 2024-11 (2y 1m) across 3 roles");
+    expect(text).toContain("per employer");
+    // A gap of years at the same employer is two stays.
+    const back = profileFacts([pos("Google", "SWE", "2024-01", null), pos("Google", "SWE", "2018-01", "2020-01")], TODAY);
+    expect(back.companySince).toBe("2024-01");
+  });
+
   it("buckets seniority from the title", () => {
     expect(seniorityOf("Member of Technical Staff")).toBe("mid");
     expect(seniorityOf("Senior Software Engineer")).toBe("senior");
@@ -145,7 +175,7 @@ describe("context text", () => {
     const t = renderProspectContext(ctx(snapshotFromHarvest(harvestBlair).positions), TODAY);
     expect(t).toContain("Current role: Member of Technical Staff at Mithril, since 2026-10 (2 months)");
     expect(t).toContain("- Software Engineer at TollBit, 2025-05 to 2026-10 (1y 5m)");
-    expect(t).toContain("usually stays about 2y 1m per role");
+    expect(t).toContain("usually stays about 2y 1m per employer");
     expect(t).toContain("2026-12-01: Invited (Mithril MTS)");
     expect(t).toContain("Teammates already connected to them: Sam.");
     expect(t).toContain("job change: TollBit to Mithril");

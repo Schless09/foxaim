@@ -195,9 +195,15 @@ export type ProfileFacts = {
   current: Position | null;
   /** Null when the current role has no start date. */
   monthsInRole: number | null;
+  /** When they joined their current employer: promotions and new titles there don't reset it. */
+  companySince: string | null;
+  /** Months at the current employer (null without a start date). What timing is judged on. */
+  monthsAtCompany: number | null;
+  /** Roles held at the current employer, the current one included. */
+  rolesAtCompany: number;
   /** Earlier roles, newest first, with how long each lasted. */
   previous: (Position & { months: number | null })[];
-  /** Average length of finished roles that started in the last 12 years (needs 2+). */
+  /** Average time per employer (consecutive roles at one company count as one stay) over finished stays that started in the last 12 years (needs 2+). */
   avgTenureMonths: number | null;
   /** Roles started in the last 5 years (job changes, including the current one). */
   movesLast5y: number;
@@ -206,7 +212,9 @@ export type ProfileFacts = {
 export function profileFacts(positions: Position[], today: Date): ProfileFacts {
   const current = positions.find((p) => p.current && (p.company || p.title)) ?? null;
   const previous = positions.filter((p) => p !== current && !p.current).map((p) => ({ ...p, months: monthsBetween(p.start, p.end) }));
-  const recent = previous.filter((p) => p.months !== null && (monthsSince(p.start, today) ?? 999) <= 144);
+  const { since: companySince, roles: rolesAtCompany, earlier } = currentStay(current, positions);
+  const stays = employerStays(previous.filter((p) => !earlier.includes(p)));
+  const recent = stays.filter((s) => s.months !== null && (monthsSince(s.start, today) ?? 999) <= 144);
   const avg = recent.length >= 2 ? Math.round(recent.reduce((s, p) => s + (p.months ?? 0), 0) / recent.length) : null;
   // A company counts once: promotions inside one employer aren't moves.
   const starts = new Map<string, number>();
@@ -216,7 +224,53 @@ export function profileFacts(positions: Position[], today: Date): ProfileFacts {
     const key = (p.companyKey ?? p.company ?? p.title ?? "").toLowerCase();
     if (key && !starts.has(key)) starts.set(key, age);
   }
-  return { current, monthsInRole: current ? monthsSince(current.start, today) : null, previous, avgTenureMonths: avg, movesLast5y: starts.size };
+  return {
+    current,
+    monthsInRole: current ? monthsSince(current.start, today) : null,
+    companySince,
+    monthsAtCompany: monthsSince(companySince, today),
+    rolesAtCompany,
+    previous,
+    avgTenureMonths: avg,
+    movesLast5y: starts.size,
+  };
+}
+
+/** Roles next to each other count as one stay when there's at most this gap between them. */
+const SAME_STAY_GAP_MONTHS = 3;
+const sameEmployer = (a: Position, b: Position) => !!employerKey(a) && employerKey(a) === employerKey(b);
+const adjoins = (later: Pick<Position, "start">, earlier: Pick<Position, "end">) => {
+  const gap = earlier.end && later.start ? monthsBetween(earlier.end, later.start) : 0;
+  return gap === null || gap <= SAME_STAY_GAP_MONTHS;
+};
+
+/** Their current stay: the current role plus the roles right before it at the same employer. */
+function currentStay(current: Position | null, positions: Position[]) {
+  if (!current) return { since: null, roles: 0, earlier: [] as Position[] };
+  const earlier: Position[] = [];
+  let first: Position = current;
+  for (const p of positions) {
+    if (p === current || p.current || !sameEmployer(p, current)) continue;
+    if (!p.start || (first.start && p.start > first.start)) continue;
+    if (!adjoins(first, p)) break;
+    earlier.push(p);
+    first = p;
+  }
+  return { since: first.start ?? current.start, roles: 1 + earlier.length, earlier };
+}
+
+/** Finished roles (newest first) merged into stays per employer. */
+function employerStays(previous: (Position & { months: number | null })[]): { start: string | null; months: number | null }[] {
+  const stays: { key: string | null; start: string | null; end: string | null; months: number | null; last: Position }[] = [];
+  for (const p of previous) {
+    const s = stays[stays.length - 1];
+    if (s && s.key && s.key === employerKey(p) && adjoins(s.last, p)) {
+      s.start = p.start ?? s.start;
+      s.months = monthsBetween(s.start, s.end);
+      s.last = p;
+    } else stays.push({ key: employerKey(p), start: p.start, end: p.end, months: p.months, last: p });
+  }
+  return stays;
 }
 
 export type TenureBucket = "under_6m" | "6_18m" | "18_36m" | "over_36m" | "unknown";

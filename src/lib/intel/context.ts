@@ -97,7 +97,7 @@ export async function buildProspectContext(args: {
     facts,
     company,
     companyPending,
-    segment: { tenure: tenureBucket(facts.monthsInRole), seniority: seniorityOf(facts.current?.title ?? prospect.job_title), raise: raiseBucket(company, today) },
+    segment: { tenure: tenureBucket(facts.monthsAtCompany ?? facts.monthsInRole), seniority: seniorityOf(facts.current?.title ?? prospect.job_title), raise: raiseBucket(company, today) },
     touches,
     connectedTeammates,
     replies,
@@ -128,15 +128,16 @@ export function renderProspectContext(c: ProspectContext, today: Date): string {
   } else {
     if (f.current) {
       out.push(`Current role: ${role(f.current)}${f.current.start ? `, since ${f.current.start} (${span(f.monthsInRole)})` : " (start date unknown)"}${f.current.location ? `, ${f.current.location}` : ""}.`);
+      if (f.rolesAtCompany > 1 && f.companySince) out.push(`  At ${f.current.company ?? "this company"} since ${f.companySince} (${span(f.monthsAtCompany)}) across ${f.rolesAtCompany} roles: a promotion or new title there is not a new job, so judge timing on time at the company.`);
       if (f.current.description) out.push(`  About this role: ${f.current.description}`);
     } else out.push("Current role: none listed (possibly between jobs).");
     if (f.previous.length) {
       out.push("Previous roles (newest first):");
       for (const p of f.previous.slice(0, 6)) out.push(`- ${role(p)}, ${p.start ?? "?"} to ${p.end ?? "?"} (${span(p.months)})`);
     }
-    const pattern = [f.avgTenureMonths !== null ? `usually stays about ${span(f.avgTenureMonths)} per role` : null, `${f.movesLast5y} employer(s) started in the last 5 years`].filter(Boolean).join("; ");
+    const pattern = [f.avgTenureMonths !== null ? `usually stays about ${span(f.avgTenureMonths)} per employer` : null, `${f.movesLast5y} employer(s) started in the last 5 years`].filter(Boolean).join("; ");
     out.push(`Pattern: ${pattern}.`);
-    const ann = nextAnniversary(f.current?.start ?? null, today);
+    const ann = nextAnniversary(f.companySince ?? f.current?.start ?? null, today);
     if (ann && ann.inDays <= 120) out.push(`Next work anniversary: ${ann.years} year(s) at ${f.current?.company ?? "their company"} on ${ann.on} (in ${ann.inDays} days).`);
   }
   if (c.profile?.headline) out.push(`Headline: ${c.profile.headline}`);
