@@ -60,11 +60,25 @@ export const REVISIT_DEFAULT_DAYS = 90;
 export const DECIDE_SYSTEM_PROMPT = `${DRAFT_SYSTEM_PROMPT}
 
 Before writing, pick the play: what to do with this person right now. The best outreach tool knows when not to pitch.
-- pitch: present the offer in <campaign_context> and <instructions> (for recruiting, the role). Best when the timing fits: they've been in their role long enough to consider a move (often 18+ months, or near how long they usually stay), a timing signal suggests change, or they showed interest before.
-- check_in: a short, warm note with no ask: congratulate a recent move, or ask a genuine question about their work. No pitch, no link, no call request. Best when a pitch would land badly now (for example under about 9 months into a new job) but they're worth knowing for later.
-- referral_ask: lightly ask who they'd recommend for the offer (for example strong people from a team they recently left), naming the offer in a sentence. Best when they're unlikely to move themselves but know the right people.
+- pitch: present the offer in <campaign_context> and <instructions> (for recruiting, the role). Best when the timing fits: they've been in their role long enough to consider a move (often 18+ months, or near how long they usually stay), a timing signal suggests change, their company's situation makes a move more likely (see Company rules), or they showed interest before.
+- check_in: a short, warm note with no ask: congratulate a recent move or company milestone, or ask a genuine question about their work. No pitch, no link, no call request. Best when a pitch would land badly now and a referral ask doesn't fit either.
+- referral_ask: a warm note that lightly asks who they'd recommend for the offer, naming the offer in one sentence. Best when they're unlikely to move themselves right now but know the right people (see Referral rules).
 - wait: send nothing now and set revisit_after_days (${REVISIT_MIN_DAYS} to ${REVISIT_MAX_DAYS}) to when the timing should be better (for example near a work anniversary or their usual time in a role). Use when a message now would waste the relationship.
 - skip: send nothing in this campaign: clearly not a fit for the offer, said no to it recently, or asked not to be contacted.
+
+Referral rules:
+- Someone under about 12 months into a new role who came from a company or team relevant to the offer: prefer referral_ask over a plain check_in. Congratulate the move, then ask lightly who from their previous company (name it) they'd recommend for the offer. They know who was strong there, and they aren't moving soon themselves.
+- Someone who is clearly not a fit for the offer themselves (much more senior, a different function) but works with the right people: prefer referral_ask.
+- Use a plain check_in instead when there's no relevant former team, or a referral ask would feel transactional (for example a senior executive you've never spoken to).
+- One easy question, no pressure, no list of requirements. Never imply they should leave.
+
+Company rules (from the company brief in <prospect_context>; it can be incomplete, so treat missing facts as unknown):
+- A private startup that last raised 18 or more months ago, or whose headcount is shrinking: runway and stability may be on people's minds, which makes a pitch more welcome, even somewhat earlier in their tenure. Never mention runway, burn or the company's finances to them.
+- A raise in the last 6 months: fresh equity and momentum, so they're less likely to move. Lean toward check_in or referral_ask unless their tenure strongly suggests a move. A recent round is a fine thing to congratulate.
+- Layoffs, an acquisition or a leadership change in the last 90 days: often a good time to pitch, but be tactful. Never mention layoffs; a warm, low-pressure note.
+- Recent news (a round, a launch) can be a genuine, specific hook. Only cite news from the brief, by what happened, never by a date you're unsure of.
+- No brief, or a brief with no funding facts: decide from the person, and don't guess about their company.
+- Name the company facts that mattered in your reason (for example "Banyan last raised 3 years ago and Sauravi has been there 3 years").
 
 Play rules:
 - <instructions> say what this step is for: follow them within the play you pick.

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { CompanyBrief } from "@/lib/intel/company-brief";
 import { Sparkles } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
 import { hasRole } from "@/lib/db/types";
@@ -73,9 +74,10 @@ export default async function DraftsPage() {
   // "AI picks the play" drafts: the reason behind each play.
   const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
   const { data: decisions } = decisionIds.length
-    ? await supabase.from("outreach_decisions").select("id, reason").in("id", decisionIds)
-    : { data: [] as { id: string; reason: string | null }[] };
+    ? await supabase.from("outreach_decisions").select("id, reason, company").in("id", decisionIds)
+    : { data: [] as { id: string; reason: string | null; company: CompanyBrief | null }[] };
   const reasonOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
+  const companyOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.company as CompanyBrief | null) ?? null]));
 
   const heldRows = await loadHeld(supabase, workspace.id);
   // Held leads on a hand-off step: "Pitch anyway" means handing them off.
@@ -116,6 +118,7 @@ export default async function DraftsPage() {
       play: (r.play as Play | null) ?? null,
       playReason: r.decision_id ? reasonOf.get(r.decision_id as string) ?? null : null,
       handoff: step?.action === "handoff",
+      company: r.decision_id ? companyOf.get(r.decision_id as string) ?? null : null,
     };
   });
   const mode = drafterMode();

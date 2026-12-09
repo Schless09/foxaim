@@ -82,7 +82,7 @@ async function senderOf(accountId: string, emailAccountId: string | null) {
 }
 
 export const HANDOFF_CHECK_GUIDANCE =
-  "They accepted the invitation and haven't replied. Hand them off for the pitch if the timing fits. Otherwise check in with no ask, ask who they'd recommend, wait, or skip.";
+  "They accepted the invitation and haven't replied. Hand them off for the pitch if the timing fits, for them and for their company. Otherwise ask who they'd recommend (best when they recently moved from a relevant team), check in with no ask, wait, or skip.";
 
 /** What the AI is told this step is for: the step's instructions, or on a hand-off check its guidance. */
 export const stepInstructions = (step: Pick<CampaignStep, "action" | "body" | "ai_instructions">) =>
@@ -155,6 +155,11 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
   await admin.from("outreach_decisions").update({ status: "woken", woken_at: now.toISOString(), woken_by: "revisit" }).eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "waiting");
 
   const ctx = await contextFor(c, step, cp, p, true);
+  if (ctx?.companyPending && !opts.forcedPlay) {
+    // Their company is next in line for research: decide once the brief is in.
+    await admin.from("campaign_prospects").update({ last_error: "Looking up their company before the AI decides", next_action_at: new Date(now.getTime() + 2 * 60_000).toISOString() }).eq("id", cp.id);
+    return "retry";
+  }
   const decision = await decideAndDraft({
     ...(await stepInput(c, step, cp, p, null, ctx ? renderProspectContext(ctx, now) : null)),
     insights: await insightsFor(c.workspace_id, ctx),
@@ -205,7 +210,8 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
     .insert({
       workspace_id: c.workspace_id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id, prospect_id: p.id, account_id: cp.assigned_account_id,
       play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
-      segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null },
+      segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null, raise: ctx?.segment.raise ?? "unknown" },
+      company: ctx?.company ?? null,
       forced: o.forced, model: d.model,
     })
     .select("id")

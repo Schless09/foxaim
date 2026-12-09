@@ -7,7 +7,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 
-export type WakeReason = "revisit" | "job_change" | "work_anniversary";
+export type WakeReason = "revisit" | "job_change" | "work_anniversary" | "company_news";
 
 /** Wakes every waiting decision of this prospect. Returns how many enrollments were woken. */
 export async function wakeWaiting(workspaceId: string, prospectId: string, reason: WakeReason, now = new Date()): Promise<number> {

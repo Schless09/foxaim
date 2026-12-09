@@ -1,4 +1,6 @@
 "use client";
+import { CompanyBriefLine } from "@/components/intel/company-brief";
+import type { CompanyBrief } from "@/lib/intel/company-brief";
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
@@ -38,6 +40,8 @@ export type DraftView = {
   playReason?: string | null;
   /** Written on a hand-off step ("AI checks first"): the pitch play hands the lead off instead. */
   handoff?: boolean;
+  /** The company brief the AI decided with. */
+  company?: CompanyBrief | null;
 };
 
 const ACTION_LABEL: Record<string, string> = { message: "LinkedIn message", inmail: "InMail", email: "Email", manual_message: "LinkedIn reply" };
@@ -80,6 +84,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
           toast.success(r.data.message);
           onDone?.();
         })} />}
+        {d.company?.name && <CompanyBriefLine brief={d.company} />}
         {d.review_reason && (
           <p className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{d.review_reason}</p>
         )}

@@ -17,6 +17,7 @@ import { nextStepIndex } from "@/lib/campaigns/step-senders";
 import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
 import { drafterMode } from "@/lib/ai/drafter";
+import { limitResearch } from "@/lib/intel/company";
 import { normalizeEmail } from "@/lib/email/address";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
 
@@ -39,6 +40,20 @@ export async function scheduleCampaigns(now = new Date()) {
   const { data: campaigns } = await admin.from("campaigns").select("*").eq("status", "active").is("deleted_at", null);
   const stats = { campaigns: 0, jobs: 0, completed: 0 };
   const budget: TickBudget = { drafts: MAX_DRAFTS_PER_TICK, instantly: MAX_INSTANTLY_PUSHES_PER_TICK };
+  // Company research is a slow web search: at most one per tick, so the tick ends in time.
+  limitResearch(MAX_COMPANY_RESEARCH_PER_TICK);
+  try {
+    await scheduleEach(campaigns as Campaign[] | null, now, budget, stats);
+  } finally {
+    limitResearch(null);
+  }
+  return stats;
+}
+
+/** Companies researched (web search) per engine tick. */
+export const MAX_COMPANY_RESEARCH_PER_TICK = 1;
+
+async function scheduleEach(campaigns: Campaign[] | null, now: Date, budget: TickBudget, stats: { campaigns: number; jobs: number; completed: number }) {
   for (const c of (campaigns ?? []) as Campaign[]) {
     try {
       if (c.end_at && Date.parse(c.end_at) <= now.getTime()) {

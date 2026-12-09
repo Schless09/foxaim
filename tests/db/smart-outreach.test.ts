@@ -75,6 +75,16 @@ describe.skipIf(!dbEnabled)("smart outreach schema", () => {
     const path = await import("node:path");
     await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261227000001_smart_outreach.sql"), "utf8"));
     await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261228000001_handoff_ai_check.sql"), "utf8"));
+    await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261229000001_company_briefs.sql"), "utf8"));
+  });
+
+  it("company briefs: anyone signed in reads them, only the server writes; company news is a signal", async () => {
+    await pool.query("insert into company_briefs (company_key, name, via, brief) values ('93593729', 'Checksum', 'web', '{\"name\":\"Checksum\"}')");
+    expect((await asUser(pool, outsider, (c) => c.query("select name from company_briefs"))).rows).toEqual([{ name: "Checksum" }]);
+    await expect(asUser(pool, member, (c) => c.query("update company_briefs set name = 'x'"))).rejects.toThrow(/permission denied/);
+    await expect(pool.query("insert into company_briefs (company_key, name, via) values ('k', 'n', 'rumor')")).rejects.toThrow(/check/);
+    await pool.query("insert into prospect_signals (workspace_id, prospect_id, kind, dedupe_key) values ($1,$2,'company_news','2026-11-20:layoffs:x')", [ws, prospect]);
+    await pool.query("update outreach_decisions set company = '{\"name\":\"Checksum\"}' where workspace_id = $1", [ws]);
   });
 
   it("hand-off checks: guidance on the step, a handed_off decision linked from its hand-off", async () => {

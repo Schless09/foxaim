@@ -1,4 +1,6 @@
 "use client";
+import { CompanyBriefLine } from "@/components/intel/company-brief";
+import type { CompanyBrief } from "@/lib/intel/company-brief";
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
@@ -35,6 +37,8 @@ export type HandoffView = {
   note: string | null;
   /** "AI checks first" hand-off steps: why the AI handed them off. */
   aiReason?: string | null;
+  /** The company brief the AI decided with. */
+  company?: CompanyBrief | null;
 };
 
 const ago = (iso: string | null) => (iso ? `${formatDistanceToNowStrict(new Date(iso))} ago` : null);
@@ -133,6 +137,7 @@ export function HandoffList({ items, canDecide, targets }: { items: HandoffView[
             </p>
             {h.note && <p className="text-xs text-muted-foreground">Note: “{h.note}”</p>}
             {h.aiReason && <p className="flex items-start gap-1 text-xs"><Sparkles className="mt-0.5 size-3 shrink-0 text-brand" /><span><span className="font-medium">AI checked first:</span> {h.aiReason}</span></p>}
+            {h.company?.name && <CompanyBriefLine brief={h.company} />}
             {h.error && <p className="text-xs text-destructive">{h.error}</p>}
           </div>
           <div className="flex shrink-0 gap-1">

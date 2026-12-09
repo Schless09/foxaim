@@ -14,6 +14,8 @@ import type { Prospect } from "@/lib/db/types";
 import { findPriorOutreach } from "@/lib/campaigns/prior-outreach";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
 import { loadProfile, refreshProfile, type ProfileRow } from "./profiles";
+import { getCompanyBrief } from "./company";
+import { raiseBucket, renderCompanyBrief, type CompanyBrief } from "./company-brief";
 import { nextAnniversary, profileFacts, seniorityOf, tenureBucket, type ProfileFacts, type Segment } from "./positions";
 
 export type ContextTouch = { at: string | null; label: string; campaignName: string | null; replied: boolean; preview?: string | null };
@@ -24,7 +26,11 @@ export type ContextSignal = { at: string; kind: string; detail: Record<string, u
 export type ProspectContext = {
   profile: Pick<ProfileRow, "source" | "headline" | "location" | "about" | "positions" | "read_at"> | null;
   facts: ProfileFacts;
-  segment: Segment;
+  segment: Segment & { raise: ReturnType<typeof raiseBucket> };
+  /** Their current employer: funding and recent news (null when unknown). */
+  company: CompanyBrief | null;
+  /** Their company's brief is due a web search that couldn't run yet (the engine's per-tick cap). */
+  companyPending?: boolean;
   touches: ContextTouch[];
   connectedTeammates: string[];
   replies: ContextReply[];
@@ -48,7 +54,7 @@ export async function buildProspectContext(args: {
   campaign?: { id: string; name: string } | null;
   stepBodies?: string[];
   accountId?: string | null;
-  /** Read the profile again when missing or stale (costs a read). */
+  /** Read the profile again when missing or stale (costs a read), and research their company when its brief is missing or stale (a web search). */
   refresh?: boolean;
   today?: Date;
 }): Promise<ProspectContext> {
@@ -83,10 +89,15 @@ export async function buildProspectContext(args: {
   ]);
 
   const facts = profileFacts(profile?.positions ?? [], today);
+  const { brief: company, pending: companyPending } = await part("company", { brief: null, pending: false }, () =>
+    getCompanyBrief({ position: facts.current, hints: { location: profile?.location ?? null }, research: !!args.refresh, now: today }),
+  );
   return {
     profile,
     facts,
-    segment: { tenure: tenureBucket(facts.monthsInRole), seniority: seniorityOf(facts.current?.title ?? prospect.job_title) },
+    company,
+    companyPending,
+    segment: { tenure: tenureBucket(facts.monthsInRole), seniority: seniorityOf(facts.current?.title ?? prospect.job_title), raise: raiseBucket(company, today) },
     touches,
     connectedTeammates,
     replies,
@@ -104,6 +115,7 @@ const role = (p: { title: string | null; company: string | null }) => [p.title, 
 function signalLine(s: ContextSignal): string {
   if (s.kind === "job_change") return `job change: ${String(s.detail.from ?? "?")} to ${String(s.detail.to ?? "?")}`;
   if (s.kind === "work_anniversary") return `work anniversary: ${String(s.detail.years ?? "?")} year(s) on ${String(s.detail.on ?? "?")}`;
+  if (s.kind === "company_news") return `company news at ${String(s.detail.company ?? "their company")}: ${String(s.detail.kind ?? "")}: ${String(s.detail.headline ?? "")}`;
   return s.kind;
 }
 
@@ -131,6 +143,7 @@ export function renderProspectContext(c: ProspectContext, today: Date): string {
   if (c.profile?.location) out.push(`Location: ${c.profile.location}`);
   if (c.profile?.about) out.push(`About: ${c.profile.about.slice(0, 600)}`);
   out.push(`Segment: ${c.segment.seniority} seniority, ${c.segment.tenure.replace(/_/g, " ")}.`);
+  if (f.current?.company) out.push(renderCompanyBrief(c.company, today));
 
   out.push(c.touches.length ? "The team's outreach to them so far (newest first):" : "The team's outreach to them so far: none on record.");
   for (const t of c.touches) out.push(`- ${day(t.at)}: ${t.label}${t.campaignName ? ` (${t.campaignName})` : ""}${t.replied ? ", they replied" : ""}${t.preview ? `: "${t.preview.slice(0, 160)}"` : ""}`);

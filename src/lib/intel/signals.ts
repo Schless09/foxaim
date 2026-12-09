@@ -10,21 +10,30 @@ import "server-only";
  *     HarvestAPI). A new current employer is recorded and wakes them
  *     (lib/intel/profiles).
  *
+ *  3. Company news: each waiting lead's current employer gets a company brief
+ *     (lib/intel/company; a web search when the stored one is older than 30
+ *     days, up to MAX_COMPANY_RESEARCH_PER_RUN companies). A raise, layoffs,
+ *     an acquisition or a leadership change dated after the AI decided to
+ *     wait wakes the lead, with the news as a signal in its context.
+ *
  * The revisit date itself needs nothing here: the enrollment's next_action_at
  * is that date, so the scheduler brings them back on its own.
  */
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import type { Prospect } from "@/lib/db/types";
-import { nextAnniversary, type Position } from "./positions";
+import { employerKey, nextAnniversary, type Position } from "./positions";
+import { BRIEF_MAX_AGE_DAYS, getCompanyBrief } from "./company";
+import { newsKey, newsSince } from "./company-brief";
 import { refreshProfile } from "./profiles";
 import { wakeWaiting } from "./wake";
 
 export const ANNIVERSARY_LEAD_DAYS = 14;
 export const REFRESH_AFTER_DAYS = 45;
 export const MAX_REFRESHES_PER_RUN = 25;
+export const MAX_COMPANY_RESEARCH_PER_RUN = 15;
 
-type Waiting = { id: string; workspace_id: string; prospect_id: string; account_id: string | null; revisit_at: string | null };
+type Waiting = { id: string; workspace_id: string; prospect_id: string; account_id: string | null; revisit_at: string | null; created_at: string };
 
 /** Should a waiting lead be woken for this anniversary? Pure. */
 export function anniversaryWakes(start: string | null, revisitAt: string | null, today: Date): { on: string; years: number } | null {
@@ -40,13 +49,13 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
   const deadline = opts.deadline ?? Date.now() + 240_000;
   const { data, error } = await admin
     .from("outreach_decisions")
-    .select("id, workspace_id, prospect_id, account_id, revisit_at")
+    .select("id, workspace_id, prospect_id, account_id, revisit_at, created_at")
     .eq("status", "waiting")
     .order("revisit_at", { ascending: true })
     .limit(2000);
   if (error) throw new Error(`waiting decisions failed: ${error.message}`);
   const waiting = (data ?? []) as Waiting[];
-  const result = { waiting: waiting.length, anniversaries: 0, refreshed: 0, jobChanges: 0 };
+  const result = { waiting: waiting.length, anniversaries: 0, refreshed: 0, jobChanges: 0, companies: 0, companyNews: 0 };
   if (!waiting.length) return result;
 
   const prospectIds = [...new Set(waiting.map((w) => w.prospect_id))];
@@ -95,8 +104,64 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
       logger.warn("signals.refresh_failed", { prospect: w.prospect_id, error: (e as Error).message });
     }
   }
+  // 3. Company news.
+  try {
+    Object.assign(result, await companyNewsWakes(waiting, profiles, now, deadline));
+  } catch (e) {
+    logger.warn("signals.company_news_failed", { error: (e as Error).message });
+  }
+
   const { count } = await admin.from("outreach_decisions").select("id", { count: "exact", head: true }).eq("woken_by", "job_change").gt("woken_at", new Date(now.getTime() - 3600_000).toISOString());
   result.jobChanges = count ?? 0;
   logger.info("signals.run", result);
   return result;
+}
+
+/** Wakes waiting leads whose company had notable news since the AI decided to wait. */
+async function companyNewsWakes(waiting: Waiting[], profiles: Map<string, { positions: Position[] }>, now: Date, deadline: number) {
+  const admin = createAdminClient();
+  const byCompany = new Map<string, { position: Position; leads: Waiting[] }>();
+  for (const w of waiting) {
+    const current = profiles.get(w.prospect_id)?.positions?.find((p) => p.current) ?? null;
+    const key = employerKey(current);
+    if (!current?.company || !key) continue;
+    const g = byCompany.get(key) ?? { position: current, leads: [] };
+    if (!g.leads.some((x) => x.prospect_id === w.prospect_id)) g.leads.push(w);
+    byCompany.set(key, g);
+  }
+  const keys = [...byCompany.keys()];
+  const researched = new Map<string, string>();
+  for (let i = 0; i < keys.length; i += 200) {
+    const { data } = await admin.from("company_briefs").select("company_key, researched_at").in("company_key", keys.slice(i, i + 200));
+    for (const r of (data ?? []) as { company_key: string; researched_at: string }[]) researched.set(r.company_key, r.researched_at);
+  }
+  // Missing or oldest briefs are researched first; the rest use what's stored.
+  const staleBefore = now.getTime() - BRIEF_MAX_AGE_DAYS * 86400_000;
+  keys.sort((a, b) => Date.parse(researched.get(a) ?? "1970-01-01") - Date.parse(researched.get(b) ?? "1970-01-01"));
+  let researchLeft = MAX_COMPANY_RESEARCH_PER_RUN;
+  const out = { companies: 0, companyNews: 0 };
+  for (const key of keys) {
+    if (Date.now() > deadline) break;
+    const { position, leads } = byCompany.get(key)!;
+    const stale = !researched.has(key) || Date.parse(researched.get(key)!) < staleBefore;
+    const research = stale && researchLeft > 0;
+    if (research) researchLeft--;
+    const { brief } = await getCompanyBrief({ position, research, now });
+    if (research) out.companies++;
+    if (!brief) continue;
+    for (const w of leads) {
+      for (const n of newsSince(brief, w.created_at, now)) {
+        const { data: fresh } = await admin
+          .from("prospect_signals")
+          .upsert(
+            { workspace_id: w.workspace_id, prospect_id: w.prospect_id, kind: "company_news", dedupe_key: newsKey(n), detail: { company: brief.name, kind: n.kind, headline: n.headline, date: n.date, url: n.url }, occurred_at: now.toISOString() },
+            { onConflict: "prospect_id,kind,dedupe_key", ignoreDuplicates: true },
+          )
+          .select("id");
+        if (!fresh?.length) continue;
+        out.companyNews += await wakeWaiting(w.workspace_id, w.prospect_id, "company_news", now);
+      }
+    }
+  }
+  return out;
 }

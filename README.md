@@ -305,6 +305,22 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
    (the step is due again, and the AI decides again with the signal in its context). The daily pass also re-reads the
    profiles of waiting leads every 45 days (up to 25 per run) to spot job changes.
 
+5. **Company briefs** (`company_briefs`, `lib/intel/company.ts`). Before a smart decision the AI gets a brief on the
+   person's current employer: funding stage, last round (type, amount, date) and months since, total raised, size and
+   headcount trend, and public news from the last 90 days (funding, layoffs, acquisitions, leadership, launches) with
+   sources. `market_companies` is read first (exact LinkedIn page, else a unique name match); a web search (OpenAI
+   Responses `web_search`, model `FOXAIM_RESEARCH_MODEL`, default the draft model) fills the rest. Briefs are shared
+   across workspaces and kept 30 days; the engine researches at most one company per tick and defers the lead two
+   minutes rather than deciding without it. The prompt's company rules: a startup that last raised 18+ months ago or is
+   shrinking makes a pitch more welcome; a raise in the last 6 months makes people less likely to move; layoffs, an
+   acquisition or a leadership change are a good time to pitch, tactfully. Each decision keeps the brief it saw
+   (`outreach_decisions.company`, shown on the Drafts and Hand-offs cards), and its segment records how long ago the
+   company raised. The daily signals pass refreshes waiting leads' company briefs (up to 15 searches) and wakes a lead
+   when notable news is dated after the AI decided to wait (`company_news` signal).
+6. **Referral asks.** Someone under about 12 months into a new role who came from a relevant team gets a referral ask
+   about their former company rather than a plain check-in, as does someone who isn't a fit but works with the right
+   people.
+
 **AI checks first on a hand-off step.** A hand-off step can turn on **AI checks first** (`ai_mode = 'smart'`, with
 optional guidance in `campaign_steps.ai_instructions`). This is where the split happens: instead of queueing every
 quiet acceptor for the hand-off, the AI picks the play first. `pitch` queues the hand-off as before (the decision is

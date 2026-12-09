@@ -22,12 +22,20 @@ const { renderProspectContext } = await import("@/lib/intel/context");
 const { toDecision, buildDecideInput, REVISIT_MAX_DAYS, DECIDE_SYSTEM_PROMPT } = await import("@/lib/ai/decider");
 const { DRAFT_MODEL, __setOpenAIClient } = await import("@/lib/ai/drafter");
 const { saveProspectProfile } = await import("@/lib/intel/profiles");
-const { anniversaryWakes } = await import("@/lib/intel/signals");
+const { anniversaryWakes, runSignals } = await import("@/lib/intel/signals");
+const { limitResearch, getCompanyBrief } = await import("@/lib/intel/company");
+const { mergeBrief, briefLine, raiseBucket, renderCompanyBrief, newsSince, normalizeCompanyName } = await import("@/lib/intel/company-brief");
 const { refreshProfile, loadProfile } = await import("@/lib/intel/profiles");
 const { __setHarvestFetch } = await import("@/lib/intel/harvest");
 const { draftForStep, replayStep, approve, HANDOFF_CHECK_GUIDANCE } = await import("@/lib/campaigns/drafts");
 
 const TODAY = new Date("2026-12-09T12:00:00Z");
+
+/** What the company web search returns in tests (Checksum-like: a small seed round years ago). */
+let research: Record<string, unknown> = {};
+const noResearch = { found: false, summary: null, is_public: null, acquired_by: null, funding_stage: null, total_funding_usd: null, last_round: null, employee_count: null, headcount_trend: null, news: [] };
+/** The decide calls (not company research), in order. */
+const decideCalls = (parse: ReturnType<typeof vi.fn>) => parse.mock.calls.map((c) => c[0] as { input: string; instructions: string; tools?: unknown }).filter((r) => !r.tools);
 
 // Blair's profile, as HarvestAPI returns it.
 const harvestBlair = {
@@ -123,7 +131,8 @@ describe("context text", () => {
     return {
       profile: positions.length ? { source: "harvest" as const, headline: "Building at Mithril", location: null, about: null, positions, read_at: "2026-12-08T00:00:00Z" } : null,
       facts,
-      segment: { tenure: tenureBucket(facts.monthsInRole), seniority: seniorityOf(facts.current?.title) },
+      segment: { tenure: tenureBucket(facts.monthsInRole), seniority: seniorityOf(facts.current?.title), raise: "unknown" as const },
+      company: null,
       touches: [{ at: "2026-12-01T10:00:00Z", label: "Invited", campaignName: "Mithril MTS", replied: false }],
       connectedTeammates: ["Sam"],
       replies: [],
@@ -220,14 +229,15 @@ describe("smart steps", () => {
       workspace_settings: [{ workspace_id: "w1", ai_knowledge: "We recruit engineers." }],
       prospect_profiles: [{ workspace_id: "w1", prospect_id: "p1", source: "harvest", headline: "Building at Mithril", location: null, about: null, positions: snapshotFromHarvest(harvestBlair).positions, read_at: new Date().toISOString() }],
     });
+    research = noResearch;
     output = { play: "check_in", reason: "Started at Mithril 2 months ago after TollBit.", revisit_after_days: null, subject: null, body: "Hi Blair, congrats on the move to Mithril. Curious what pulled you over from TollBit. No pitch, just keeping in touch.", needs_review: false, review_reason: null };
-    parse = vi.fn(async () => ({ model: DRAFT_MODEL, status: "completed", output_parsed: output }));
+    parse = vi.fn(async (req: { tools?: unknown }) => ({ model: DRAFT_MODEL, status: "completed", output_parsed: req.tools ? research : output, output: [] }));
     __setOpenAIClient({ responses: { parse } } as never);
   });
 
   it("gives the AI the full profile and records the play with its draft", async () => {
     expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("drafted");
-    const req = (parse.mock.calls[0] as unknown as [{ input: string; instructions: string }])[0];
+    const req = decideCalls(parse)[0];
     expect(req.input).toContain("Current role: Member of Technical Staff at Mithril, since 2026-10");
     expect(req.input).toContain("Software Engineer at TollBit");
     expect(req.instructions).toMatch(/pick the play/);
@@ -269,7 +279,7 @@ describe("smart steps", () => {
     expect(db.tables.outreach_decisions[1]).toMatchObject({ play: "check_in", forced: true });
     expect(db.tables.campaign_prospects[0].status).toBe("in_progress");
     expect(db.tables.ai_drafts[0]).toMatchObject({ play: "check_in", status: "pending" });
-    const req = (parse.mock.calls[1] as unknown as [{ input: string }])[0];
+    const req = decideCalls(parse)[1];
     expect(req.input).toContain('The sender chose the play "check_in"');
   });
 
@@ -303,14 +313,15 @@ describe("hand-off step with AI checks first", () => {
       workspace_settings: [{ workspace_id: "w1", ai_knowledge: "We recruit engineers." }],
       prospect_profiles: [{ workspace_id: "w1", prospect_id: "p1", source: "harvest", headline: "Building at Mithril", location: null, about: null, positions: snapshotFromHarvest(harvestBlair).positions, read_at: new Date().toISOString() }],
     });
+    research = noResearch;
     output = { play: "pitch", reason: "Three years at their last two jobs and 2 years in this one.", revisit_after_days: null, subject: null, body: null, needs_review: false, review_reason: null };
-    parse = vi.fn(async () => ({ model: DRAFT_MODEL, status: "completed", output_parsed: output }));
+    parse = vi.fn(async (req: { tools?: unknown }) => ({ model: DRAFT_MODEL, status: "completed", output_parsed: req.tools ? research : output, output: [] }));
     __setOpenAIClient({ responses: { parse } } as never);
   });
 
   it("pitch hands the lead off, with the AI's reason linked", async () => {
     expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("handed_off");
-    const req = (parse.mock.calls[0] as unknown as [{ input: string }])[0];
+    const req = decideCalls(parse)[0];
     expect(req.input).toContain("<handoff_check>");
     expect(req.input).toContain("Hiring manager outreach");
     expect(req.input).toContain(HANDOFF_CHECK_GUIDANCE);
@@ -325,7 +336,7 @@ describe("hand-off step with AI checks first", () => {
     output = { ...output, play: "check_in", reason: "Two months into Mithril.", body: "Hi Blair, congrats on Mithril. No pitch, just keeping in touch." };
     const withGuidance = { ...step, ai_instructions: "Congratulate anyone new in a role." };
     expect(await draftForStep(campaign as never, withGuidance as never, cp as never, prospect as never)).toBe("drafted");
-    expect((parse.mock.calls[0] as unknown as [{ input: string }])[0].input).toContain("Congratulate anyone new in a role.");
+    expect(decideCalls(parse)[0].input).toContain("Congratulate anyone new in a role.");
     expect(db.tables.handoffs ?? []).toHaveLength(0);
     const draft = db.tables.ai_drafts[0];
     expect(draft).toMatchObject({ action: "message", channel: "linkedin", account_id: "a1", play: "check_in", step_id: "h1" });
@@ -342,7 +353,7 @@ describe("hand-off step with AI checks first", () => {
 
     const decisionId = db.tables.outreach_decisions[0].id as string;
     expect(await replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "h1", play: "pitch", userId: "u1", replacing: { decisionId } })).toBe("handed_off");
-    expect(parse).toHaveBeenCalledTimes(1); // no AI call to hand off
+    expect(decideCalls(parse)).toHaveLength(1); // no AI call to hand off
     expect(db.tables.outreach_decisions[1]).toMatchObject({ play: "pitch", forced: true, status: "handed_off" });
     expect(db.tables.handoffs[0].decision_id).toBe(db.tables.outreach_decisions[1].id);
   });
@@ -352,6 +363,107 @@ describe("hand-off step with AI checks first", () => {
     expect(await draftForStep(campaign as never, step as never, replied as never, prospect as never)).toBe("skipped");
     expect(parse).not.toHaveBeenCalled();
     expect(db.tables.handoffs ?? []).toHaveLength(0);
+  });
+});
+
+describe("company briefs", () => {
+  const checksumWeb = { found: true, summary: "AI test automation.", is_public: false, acquired_by: null, funding_stage: "seed", total_funding_usd: 2_000_000, last_round: { type: "Seed", amount_usd: null, date: "2022-09" }, employee_count: 25, headcount_trend: null, news: [] };
+
+  it("market data first, the web fills gaps and wins with a newer round", () => {
+    const market = { name: "Checksum", funding_stage: "pre_seed", total_funding_usd: null, last_round_type: "Pre-seed", last_round_amount_usd: 500_000, last_round_date: "2022-01-10", employee_count: 12 };
+    const web = { summary: "AI test automation.", isPublic: false, acquiredBy: null, fundingStage: "seed", totalFundingUsd: 2_000_000, lastRound: { type: "Seed", amountUsd: null, date: "2022-09" }, employeeCount: null, headcountTrend: null, news: [], sources: [] };
+    const b = mergeBrief("Checksum.ai", market, web, TODAY);
+    expect(b).toMatchObject({ via: "market+web", fundingStage: "seed", totalFundingUsd: 2_000_000, employeeCount: 12, lastRound: { type: "Seed", date: "2022-09" } });
+    expect(briefLine(b, TODAY)).toBe("Seed · last raised Seed 2022-09 (4 years ago) · $2M raised in total · ~12 people");
+    expect(raiseBucket(b, TODAY)).toBe("over_24m");
+    expect(renderCompanyBrief(b, TODAY)).toContain("Months since the last raise: 51.");
+    expect(renderCompanyBrief(null, TODAY)).toMatch(/no brief on record. Don't guess/);
+    expect(normalizeCompanyName("The Checksum.ai, Inc.")).toBe("checksum ai");
+  });
+
+  it("only notable news after the AI decided to wait counts", () => {
+    const b = { news: [
+      { date: "2026-11-20", kind: "layoffs" as const, headline: "Cuts 20% of staff", url: null },
+      { date: "2026-11-25", kind: "launch" as const, headline: "Ships v2", url: null },
+      { date: "2026-10-01", kind: "funding" as const, headline: "Raises Series B", url: null },
+    ] };
+    expect(newsSince(b, "2026-11-01T00:00:00Z", TODAY).map((n) => n.headline)).toEqual(["Cuts 20% of staff"]);
+  });
+
+  describe("in a decision", () => {
+    const campaign = { id: "c1", workspace_id: "w1", name: "Checksum", description: null, ai_brief: "Founding engineer role.", email_account_id: null };
+    const cp = { id: "cp1", workspace_id: "w1", campaign_id: "c1", prospect_id: "p1", assigned_account_id: "a1", status: "in_progress", current_step: 1 };
+    const prospect = { id: "p1", workspace_id: "w1", first_name: "Matt", last_name: "P", company: "Checksum.ai", job_title: "Software Engineer", headline: null, provider_id: "ACo1", public_identifier: "mattp", linkedin_url: "https://www.linkedin.com/in/mattp/", email: null, do_not_contact: false };
+    const step = { id: "s1", workspace_id: "w1", campaign_id: "c1", action: "message", body: "Pitch the role if the timing fits.", ai_mode: "smart", track: "accepted", position: 1, delay_minutes: 0 };
+    const positions = [{ title: "Software Engineer", company: "Checksum.ai", companyKey: "93593729", start: "2026-08", end: null, current: true, location: null, description: null }];
+    let parse: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      envState.OPENAI_API_KEY = "sk-test";
+      db = createFakeDb({
+        campaigns: [campaign], campaign_steps: [step], campaign_prospects: [{ ...cp }], prospects: [prospect],
+        linkedin_accounts: [{ id: "a1", workspace_id: "w1", display_name: "Alex", headline: null, status: "running", unipile_account_id: "acc1" }],
+        prospect_profiles: [{ workspace_id: "w1", prospect_id: "p1", source: "harvest", headline: null, location: null, about: null, positions, read_at: new Date().toISOString() }],
+        market_companies: [],
+        company_briefs: [],
+      });
+      research = checksumWeb;
+      parse = vi.fn(async (req: { tools?: unknown }) => ({
+        model: DRAFT_MODEL, status: "completed", output: [],
+        output_parsed: req.tools ? research : { play: "pitch", reason: "Checksum last raised a $2M seed in 2022.", revisit_after_days: null, subject: null, body: "Hi Matt, a quick note about a founding role.", needs_review: false, review_reason: null },
+      }));
+      __setOpenAIClient({ responses: { parse } } as never);
+    });
+
+    it("researches the company once, tells the AI, and keeps what it saw", async () => {
+      expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("drafted");
+      const searches = parse.mock.calls.map((c) => c[0] as { tools?: { type: string }[]; input: string }).filter((r) => r.tools);
+      expect(searches).toHaveLength(1);
+      expect(searches[0].tools![0].type).toBe("web_search");
+      expect(searches[0].input).toContain("LinkedIn page: https://www.linkedin.com/company/93593729/");
+      expect(decideCalls(parse)[0].input).toContain("last raised Seed 2022-09 (4 years ago)");
+      expect(db.tables.company_briefs[0]).toMatchObject({ company_key: "93593729", via: "web" });
+      const dec = db.tables.outreach_decisions[0];
+      expect((dec.segment as Record<string, unknown>).raise).toBe("over_24m");
+      expect((dec.company as { totalFundingUsd: number }).totalFundingUsd).toBe(2_000_000);
+
+      // Within 30 days the stored brief is reused: no second search.
+      await getCompanyBrief({ position: positions[0], research: true });
+      expect(parse.mock.calls.filter((c) => (c[0] as { tools?: unknown }).tools)).toHaveLength(1);
+    });
+
+    it("the engine's research cap defers the lead instead of deciding blind", async () => {
+      limitResearch(0);
+      try {
+        expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("retry");
+      } finally {
+        limitResearch(null);
+      }
+      expect(parse).not.toHaveBeenCalled();
+      expect(db.tables.campaign_prospects[0].last_error).toBe("Looking up their company before the AI decides");
+    });
+  });
+
+  it("news at a waiting lead's company wakes them, once", async () => {
+    db = createFakeDb({
+      prospects: [{ id: "p1", workspace_id: "w1" }],
+      campaign_prospects: [{ id: "cp1", workspace_id: "w1", status: "in_progress", next_action_at: "2027-09-01T00:00:00Z" }],
+      outreach_decisions: [{ id: "d1", workspace_id: "w1", prospect_id: "p1", campaign_prospect_id: "cp1", status: "waiting", revisit_at: "2027-09-01T00:00:00Z", created_at: "2026-11-01T00:00:00Z" }],
+      prospect_profiles: [{ workspace_id: "w1", prospect_id: "p1", source: "harvest", positions: snapshotFromHarvest(harvestBlair).positions, read_at: "2026-12-01T00:00:00Z" }],
+      company_briefs: [{ company_key: "mithril", name: "Mithril", via: "web", researched_at: "2026-12-05T00:00:00Z", error: null,
+        brief: { ...mergeBrief("Mithril", null, null, TODAY), via: "web", news: [{ date: "2026-11-20", kind: "layoffs", headline: "Mithril cuts 15% of staff", url: "https://example.com/m" }] } }],
+    });
+    const r = await runSignals({ now: TODAY });
+    expect(r.companyNews).toBe(1);
+    expect(db.tables.prospect_signals[0]).toMatchObject({ kind: "company_news", detail: { company: "Mithril", kind: "layoffs" } });
+    expect(db.tables.outreach_decisions[0]).toMatchObject({ status: "woken", woken_by: "company_news" });
+    expect((await runSignals({ now: TODAY })).companyNews).toBe(0);
+  });
+
+  it("the AI is told to prefer referral asks after a recent move, and to weigh funding and news", () => {
+    expect(DECIDE_SYSTEM_PROMPT).toContain("prefer referral_ask over a plain check_in");
+    expect(DECIDE_SYSTEM_PROMPT).toContain("last raised 18 or more months ago");
+    expect(DECIDE_SYSTEM_PROMPT).toContain("Never mention layoffs");
   });
 });
 

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { CompanyBrief } from "@/lib/intel/company-brief";
 import { Forward } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -37,8 +38,9 @@ export default async function HandoffsPage() {
 
   // "AI checks first": why the AI chose to hand each lead off.
   const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
-  const { data: decisions } = decisionIds.length ? await supabase.from("outreach_decisions").select("id, reason").in("id", decisionIds) : { data: [] };
+  const { data: decisions } = decisionIds.length ? await supabase.from("outreach_decisions").select("id, reason, company").in("id", decisionIds) : { data: [] };
   const aiReason = new Map(((decisions ?? []) as { id: string; reason: string | null }[]).map((d) => [d.id, d.reason]));
+  const aiCompany = new Map(((decisions ?? []) as { id: string; company: CompanyBrief | null }[]).map((d) => [d.id, d.company]));
 
   // Who asked for each manual move.
   const movers = [...new Set(rows.filter((r) => r.source === "manual" && r.requested_by).map((r) => r.requested_by as string))];
@@ -73,6 +75,7 @@ export default async function HandoffsPage() {
       movedBy: r.source === "manual" ? (moverName.get(r.requested_by as string) ?? "A teammate") : null,
       note: (r.note as string | null) ?? null,
       aiReason: r.decision_id ? aiReason.get(r.decision_id as string) ?? null : null,
+      company: r.decision_id ? aiCompany.get(r.decision_id as string) ?? null : null,
     };
   });
 
