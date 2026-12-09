@@ -20,6 +20,13 @@ describe("currentPosition", () => {
     });
   });
 
+  it("reads Unipile's month/day/year dates when picking the current position", () => {
+    const p = currentPosition(profile([
+      { job_title: "Advisor", company: { name: "Old Board" }, started_on: "01/01/2019", ended_on: null },
+      { job_title: "MTS", company: { name: "Mithril" }, started_on: "10/01/2026", ended_on: null },
+    ]));
+    expect(p?.companyName).toBe("Mithril");
+  });
   it("reads a numeric slug or URL as the company id", () => {
     expect(currentPosition(profile([{ job_title: "CTO", company: { name: "StoneX", profile_url: "https://www.linkedin.com/company/65706971" } }]))).toMatchObject({
       companyLinkedinKey: null, companyLinkedinId: "65706971",

@@ -14,7 +14,7 @@ import { getUnipile } from "@/lib/unipile";
 import { logger } from "@/lib/logger";
 import type { UnipileUserProfile } from "@/lib/unipile/types";
 import type { Prospect } from "@/lib/db/types";
-import { employerKey, snapshotFromHarvest, snapshotFromUnipile, type Position, type ProfileSnapshot } from "./positions";
+import { employerKey, positionsFromUnipile, snapshotFromHarvest, snapshotFromUnipile, type Position, type ProfileSnapshot } from "./positions";
 import { harvestConfigured, harvestProfile } from "./harvest";
 import { wakeWaiting } from "./wake";
 
@@ -31,8 +31,16 @@ export type ProfileRow = {
 const COLS = "prospect_id, source, headline, location, about, positions, read_at";
 
 export async function loadProfile(workspaceId: string, prospectId: string, db: SupabaseClient = createAdminClient()): Promise<ProfileRow | null> {
-  const { data } = await db.from("prospect_profiles").select(COLS).eq("workspace_id", workspaceId).eq("prospect_id", prospectId).maybeSingle();
-  return (data as ProfileRow | null) ?? null;
+  const { data } = await db.from("prospect_profiles").select(`${COLS}, raw`).eq("workspace_id", workspaceId).eq("prospect_id", prospectId).maybeSingle();
+  if (!data) return null;
+  const { raw, ...row } = data as ProfileRow & { raw?: unknown };
+  // Work history is re-read from the saved Unipile response, so a parsing fix
+  // (e.g. Unipile's "10/01/2026" dates) applies to profiles read before it.
+  if (row.source === "unipile" && raw && typeof raw === "object") {
+    const positions = positionsFromUnipile(raw as UnipileUserProfile);
+    if (positions.length) row.positions = positions;
+  }
+  return row;
 }
 
 /**

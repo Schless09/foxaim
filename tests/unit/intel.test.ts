@@ -23,7 +23,7 @@ const { toDecision, buildDecideInput, REVISIT_MAX_DAYS, DECIDE_SYSTEM_PROMPT } =
 const { DRAFT_MODEL, __setOpenAIClient } = await import("@/lib/ai/drafter");
 const { saveProspectProfile } = await import("@/lib/intel/profiles");
 const { anniversaryWakes } = await import("@/lib/intel/signals");
-const { refreshProfile } = await import("@/lib/intel/profiles");
+const { refreshProfile, loadProfile } = await import("@/lib/intel/profiles");
 const { __setHarvestFetch } = await import("@/lib/intel/harvest");
 const { draftForStep, replayStep, approve, HANDOFF_CHECK_GUIDANCE } = await import("@/lib/campaigns/drafts");
 
@@ -51,6 +51,8 @@ describe("profile parsing", () => {
     expect(parseDate({ year: 2023, month: "May" })).toBe("2023-05");
     expect(parseDate({ text: "Oct 2026" })).toBe("2026-10");
     expect(parseDate("September 2024")).toBe("2024-09");
+    expect(parseDate("10/01/2026")).toBe("2026-10"); // Unipile: month/day/year
+    expect(parseDate("3/2021")).toBe("2021-03");
     expect(parseDate({ text: "Present" })).toBeNull();
     expect(parseDate(null)).toBeNull();
   });
@@ -390,6 +392,21 @@ describe("signals", () => {
     expect(anniversaryWakes("2024-01", "2026-12-28T00:00:00Z", dec20)).toBeNull(); // back before it anyway
     expect(anniversaryWakes("2024-01", null, TODAY)).toBeNull(); // 23 days away: too early
     expect(anniversaryWakes("2026-01", null, dec20)).toEqual({ on: "2027-01-01", years: 1 });
+  });
+});
+
+describe("stored Unipile profiles", () => {
+  it("re-read their work history from the saved response, so a parsing fix reaches old reads", async () => {
+    const raw = { specifics: { experience: [
+      { job_title: "Member of Technical Staff", company: { id: "100542114", name: "Mithril" }, started_on: "10/01/2026" },
+      { job_title: "Software Engineer", company: { name: "TollBit" }, started_on: "05/01/2025", ended_on: "10/01/2026" },
+    ] } };
+    const stale = [{ title: "Member of Technical Staff", company: "Mithril", companyKey: "100542114", start: null, end: null, current: true, location: null, description: null }];
+    db = createFakeDb({ prospect_profiles: [{ workspace_id: "w1", prospect_id: "p1", source: "unipile", headline: null, location: null, about: null, positions: stale, raw, read_at: TODAY.toISOString() }] });
+    const row = await loadProfile("w1", "p1");
+    expect(row?.positions.map((p) => [p.company, p.start, p.end])).toEqual([["Mithril", "2026-10", null], ["TollBit", "2025-05", "2026-10"]]);
+    expect(row && "raw" in row).toBe(false);
+    expect(profileFacts(row!.positions, TODAY).monthsInRole).toBe(2);
   });
 });
 

@@ -28,9 +28,11 @@ export function linkedinCompanyKey(url: string | null | undefined): string | nul
   return m?.[1] ? m[1].toLowerCase() : null;
 }
 
-/** "2023-05", "2023-05-01", {year: 2023, month: 5}, {year: 2023} -> sortable number; null when unknown. */
+/** "2023-05", "2023-05-01", "05/01/2023" (Unipile), {year: 2023, month: 5}, {year: 2023} -> sortable number; null when unknown. */
 function dateValue(v: unknown): number | null {
   if (typeof v === "string") {
+    const us = v.trim().match(/^(\d{1,2})\/(?:\d{1,2}\/)?(\d{4})$/);
+    if (us) return Number(us[2]) * 100 + Number(us[1]);
     const m = v.match(/^(\d{4})(?:-(\d{1,2}))?/);
     return m ? Number(m[1]) * 100 + Number(m[2] ?? 0) : null;
   }

@@ -67,6 +67,9 @@ export function parseDate(v: unknown): string | null {
     const s = v.trim();
     let m = s.match(/^(\d{4})(?:-(\d{1,2}))?/);
     if (m) return fmt(Number(m[1]), m[2] ? monthOf(m[2]) : null);
+    // Unipile: "10/01/2026" (month/day/year), or "10/2026".
+    m = s.match(/^(\d{1,2})\/(?:\d{1,2}\/)?(\d{4})$/);
+    if (m) return fmt(Number(m[2]), monthOf(m[1]));
     m = s.match(/^([A-Za-z]{3,9})\.?\s+(\d{4})$/);
     if (m && monthOf(m[1])) return fmt(Number(m[2]), monthOf(m[1]));
     return null;
