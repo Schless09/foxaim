@@ -12,6 +12,9 @@ import "server-only";
  *    RECENT_ROUND_DAYS days, source "foxaim_research", left unresolved so
  *    Wilbur's own resolver links it to a company. Older rounds never go there:
  *    campaigns treat that feed as fresh funding.
+ * 3. ats_board_leads: the job board or careers page the research found (else
+ *    https://<domain>/careers), when Wilbur polls no board for the domain. Wilbur's handy-jobs cron resolves it
+ *    with its own resolvers and registers the board for polling.
  *
  * Off when Wilbur isn't configured or FOXAIM_WILBUR_SHARE is "off".
  */
@@ -155,9 +158,17 @@ export function recentRoundEvent(brief: CompanyBrief, linkedinUrl: string | null
   };
 }
 
+/**
+ * The ats_board_leads row. Without a URL from the search, the careers page at
+ * the domain: Wilbur unwraps it, else probes Greenhouse by name. Pure.
+ */
+export function boardLead(brief: CompanyBrief, now: Date) {
+  return { company_domain: brief.domain!, company_name: brief.name, board_url: brief.jobBoardUrl ?? `https://${brief.domain}/careers`, source: EVENT_SOURCE, found_at: now.toISOString(), attempts: 0, resolved_at: null, outcome: null, provider: null, board_key: null };
+}
+
 /** Writes what FoxAim learned to Wilbur. Throws on a Wilbur error (the caller logs it). */
-export async function shareWithWilbur(brief: CompanyBrief, opts: { linkedinUrl: string | null; now: Date }): Promise<{ companies: number; event: boolean }> {
-  const out = { companies: 0, event: false };
+export async function shareWithWilbur(brief: CompanyBrief, opts: { linkedinUrl: string | null; now: Date }): Promise<{ companies: number; event: boolean; boardLead: boolean }> {
+  const out = { companies: 0, event: false, boardLead: false };
   const w = env().FOXAIM_WILBUR_SHARE === "off" ? null : wilburClient();
   if (!w) return out;
   if (brief.domain) {
@@ -181,6 +192,15 @@ export async function shareWithWilbur(brief: CompanyBrief, opts: { linkedinUrl: 
     if (error) throw new Error(`funding_events upsert: ${error.message}`);
     out.event = true;
   }
-  if (out.companies || out.event) logger.info("company.wilbur_shared", { company: brief.name, domain: brief.domain ?? null, ...out });
+  if (brief.domain) {
+    const { data: boards, error } = await w.from("company_ats_boards").select("provider").eq("company_domain", brief.domain).limit(1);
+    if (error) throw new Error(`company_ats_boards read: ${error.message}`);
+    if (!boards?.length) {
+      const { error: leadErr } = await w.from("ats_board_leads").upsert(boardLead(brief, opts.now), { onConflict: "company_domain" });
+      if (leadErr) throw new Error(`ats_board_leads upsert: ${leadErr.message}`);
+      out.boardLead = true;
+    }
+  }
+  if (out.companies || out.event || out.boardLead) logger.info("company.wilbur_shared", { company: brief.name, domain: brief.domain ?? null, ...out });
   return out;
 }

@@ -327,7 +327,9 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
      research updates the matching `jobo_companies` rows (by domain) with Wilbur's own precedence (fill empty fields; a
      later stage or a larger total wins; a newer last round replaces an older one), tagged
      `funding_event:foxaim_research`, and a round announced in the last 60 days goes into `funding_events` (source
-     `foxaim_research`, unresolved) for Wilbur's resolver. Older rounds never go into that feed.
+     `foxaim_research`, unresolved) for Wilbur's resolver. Older rounds never go into that feed. When Wilbur polls no job
+     board for the domain, the board or careers page the search found (else `https://<domain>/careers`) goes into
+     Wilbur's `ats_board_leads`; its handy-jobs cron resolves it with Wilbur's resolvers and registers the board.
 6. **Referral asks.** Someone under about 12 months into a new role who came from a relevant team gets a referral ask
    about their former company rather than a plain check-in, as does someone who isn't a fit but works with the right
    people.

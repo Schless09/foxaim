@@ -4,7 +4,8 @@ import { renderOpenRoles, summarizeRoles } from "@/lib/intel/open-roles-summary"
 
 const envState: Record<string, unknown> = {};
 vi.mock("@/lib/env", () => ({ env: () => envState }));
-const { EVIDENCE_SOURCE, joboPatch, recentRoundEvent, shareWithWilbur, stageNorm, usdLabel } = await import("@/lib/companies/wilbur-share");
+const { jobBoardUrl } = await import("@/lib/intel/company");
+const { boardLead, EVIDENCE_SOURCE, joboPatch, recentRoundEvent, shareWithWilbur, stageNorm, usdLabel } = await import("@/lib/companies/wilbur-share");
 
 const NOW = new Date("2026-12-09T12:00:00Z");
 const brief = (over: Partial<CompanyBrief> = {}): CompanyBrief => ({
@@ -89,11 +90,24 @@ describe("sharing research with Wilbur", () => {
   });
 
   it("does nothing without Wilbur configured or when turned off", async () => {
-    expect(await shareWithWilbur(brief(), { linkedinUrl: null, now: NOW })).toEqual({ companies: 0, event: false });
+    expect(await shareWithWilbur(brief(), { linkedinUrl: null, now: NOW })).toEqual({ companies: 0, event: false, boardLead: false });
     envState.WILBUR_SUPABASE_URL = "https://wilbur.example.com";
     envState.WILBUR_SUPABASE_SECRET_KEY = "secret-key-123";
     envState.FOXAIM_WILBUR_SHARE = "off";
-    expect(await shareWithWilbur(brief(), { linkedinUrl: null, now: NOW })).toEqual({ companies: 0, event: false });
+    expect(await shareWithWilbur(brief(), { linkedinUrl: null, now: NOW })).toEqual({ companies: 0, event: false, boardLead: false });
+  });
+
+  it("hands Wilbur a job board lead to resolve, skipping aggregators", () => {
+    expect(jobBoardUrl("https://jobs.ashbyhq.com/dagger")).toBe("https://jobs.ashbyhq.com/dagger");
+    expect(jobBoardUrl("https://dagger.io/careers")).toBe("https://dagger.io/careers");
+    expect(jobBoardUrl("https://www.linkedin.com/company/dagger-io/jobs")).toBeNull();
+    expect(jobBoardUrl("https://wellfound.com/company/dagger/jobs")).toBeNull();
+    expect(jobBoardUrl("dagger.io/careers")).toBeNull();
+    expect(boardLead(brief({ name: "Dagger", domain: "dagger.io", jobBoardUrl: "https://jobs.ashbyhq.com/dagger" }), NOW)).toMatchObject({
+      company_domain: "dagger.io", company_name: "Dagger", board_url: "https://jobs.ashbyhq.com/dagger", source: "foxaim_research", attempts: 0, resolved_at: null,
+    });
+    // Nothing found: Wilbur starts from the careers page.
+    expect(boardLead(brief({ name: "Uptool", domain: "uptool.com", jobBoardUrl: null }), NOW).board_url).toBe("https://uptool.com/careers");
   });
 });
 

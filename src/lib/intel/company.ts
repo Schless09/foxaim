@@ -98,6 +98,7 @@ const ResearchSchema = z.object({
   found: z.boolean(),
   summary: z.string().nullable(),
   domain: z.string().nullable(),
+  job_board_url: z.string().nullable(),
   is_public: z.boolean().nullable(),
   acquired_by: z.string().nullable(),
   funding_stage: z.enum(FUNDING_STAGES).nullable(),
@@ -127,6 +128,7 @@ Report only facts you found in a source; use null when you couldn't find somethi
 - Make sure it's the right company: several companies share names. Match the LinkedIn company page, the domain, what the company does and where it is, from the hints. If you can't tell which company it is, set found to false and leave the rest null or empty.
 - summary: one sentence on what the company does.
 - domain: the company's own website domain, like "checksum.ai" (no "www.", no path).
+- job_board_url: run a search for their jobs page (for example "<company> careers" or "<company> jobs greenhouse OR lever OR ashby") and give where the company lists its open jobs: preferably its board on an applicant tracking system (Greenhouse, Lever, Ashby, Workable, Workday and so on, e.g. "https://jobs.ashbyhq.com/acme"), else its own careers page. Null if you didn't find one. Never a job aggregator (LinkedIn, Indeed, Wellfound).
 - Funding: the most recent priced round (type such as "Series A", amount in US dollars, date as YYYY-MM-DD or YYYY-MM), total raised, and the stage. Public companies: is_public true. Acquired: acquired_by.
 - employee_count: the latest figure you can find. headcount_trend: only if a source says it is growing or shrinking (e.g. layoffs, hiring sprees).
 - news: up to 6 items from the last ${NEWS_WINDOW_DAYS} days before today, most important first: funding, layoffs, acquisition (of or by them), leadership changes, notable launches or hiring news. Each with its date, a short factual headline and its URL. Nothing older.
@@ -326,10 +328,12 @@ function toResearch(
       news: [],
       sources,
       domain: null,
+      jobBoardUrl: null,
     };
   return {
     summary: o.summary?.trim().slice(0, 300) || null,
     domain: cleanDomain(o.domain),
+    jobBoardUrl: jobBoardUrl(o.job_board_url),
     isPublic: o.is_public,
     acquiredBy: o.acquired_by?.trim() || null,
     fundingStage: o.funding_stage,
@@ -361,6 +365,19 @@ function toResearch(
       })),
     sources,
   };
+}
+
+const AGGREGATORS = /(^|\.)(linkedin\.com|indeed\.com|wellfound\.com|angel\.co|glassdoor\.com|ziprecruiter\.com|builtin\.com|ycombinator\.com|workatastartup\.com|google\.com)$/i;
+
+/** A job board or careers URL worth handing to Wilbur: http(s), not an aggregator. */
+export function jobBoardUrl(u: string | null | undefined): string | null {
+  const s = safeUrl(u);
+  if (!s) return null;
+  try {
+    return AGGREGATORS.test(new URL(s).hostname) ? null : s;
+  } catch {
+    return null;
+  }
 }
 
 /** "https://www.Checksum.ai/about" -> "checksum.ai". Null unless it looks like a domain. */

@@ -52,6 +52,8 @@ export type CompanyBrief = {
   sources: string[];
   /** The company's website domain (e.g. "checksum.ai"): matches it in Wilbur. Missing on older briefs. */
   domain?: string | null;
+  /** Where it lists jobs (an ATS board, else its careers page), from the web search. */
+  jobBoardUrl?: string | null;
   via: "market" | "web" | "market+web";
   researchedAt: string;
 };
@@ -133,6 +135,7 @@ export function mergeBrief(
     news: (web?.news ?? []).slice(0, 6),
     sources: (web?.sources ?? []).slice(0, 8),
     domain: web?.domain ?? market?.domain ?? null,
+    jobBoardUrl: web?.jobBoardUrl ?? null,
     via: market && web ? "market+web" : web ? "web" : "market",
     researchedAt: now.toISOString(),
   };

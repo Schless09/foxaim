@@ -397,7 +397,7 @@ describe("hand-off step with AI checks first", () => {
 });
 
 describe("company briefs", () => {
-  const checksumWeb = { found: true, summary: "AI test automation.", domain: "https://www.Checksum.ai/", is_public: false, acquired_by: null, funding_stage: "seed", total_funding_usd: 2_000_000, last_round: { type: "Seed", amount_usd: null, date: "2022-09" }, employee_count: 25, headcount_trend: null, news: [] };
+  const checksumWeb = { found: true, summary: "AI test automation.", domain: "https://www.Checksum.ai/", job_board_url: "https://jobs.ashbyhq.com/checksum", is_public: false, acquired_by: null, funding_stage: "seed", total_funding_usd: 2_000_000, last_round: { type: "Seed", amount_usd: null, date: "2022-09" }, employee_count: 25, headcount_trend: null, news: [] };
 
   it("market data first, the web fills gaps and wins with a newer round", () => {
     const market = { name: "Checksum", funding_stage: "pre_seed", total_funding_usd: null, last_round_type: "Pre-seed", last_round_amount_usd: 500_000, last_round_date: "2022-01-10", employee_count: 12 };
@@ -480,7 +480,7 @@ describe("company briefs", () => {
       __setResearchGeminiClient({ models: { generateContent } } as never);
       try {
         const r = await researchCompany("Checksum.ai", {}, TODAY);
-        expect(r).toMatchObject({ totalFundingUsd: 3_000_000, sources: ["https://example.com/checksum-seed"] });
+        expect(r).toMatchObject({ totalFundingUsd: 3_000_000, sources: ["https://example.com/checksum-seed"], domain: "checksum.ai", jobBoardUrl: "https://jobs.ashbyhq.com/checksum" });
         expect((generateContent.mock.calls[0] as unknown as [{ config: { tools: unknown[] } }])[0].config.tools).toEqual([{ googleSearch: {} }]);
         expect(parse.mock.calls.filter((c) => (c[0] as { tools?: unknown }).tools)).toHaveLength(0);
 
