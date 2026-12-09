@@ -131,7 +131,10 @@ describe("approving a lead a teammate moved (manual hand-off)", () => {
   it("says who moved them in Slack", () => {
     const m = handoffSlackMessage({ prospectName: "Jane Doe", profileUrl: "u", senderName: "Dev Shah", campaignName: "Procense_Full-stack SWE", waitedMinutes: 30, reviewUrl: "/handoffs", handoffId: "h1", destination: handoffDestination("foxaim", "HealthLeap SWE"), movedBy: "Andy", note: "Different role" });
     expect(m.text).toBe("Andy wants to move Jane Doe from Procense_Full-stack SWE to the FoxAim campaign “HealthLeap SWE”. Approve the hand-off?");
-    expect(JSON.stringify(m.blocks)).toContain("Note: “Different role”");
+    const blocks = m.blocks as { type: string; text?: { text: string }; elements?: { text: string }[] }[];
+    expect(blocks[0].text?.text).toContain("*Andy* wants to move *<u|Jane Doe>*");
+    // The note sits in its own context line under the headline.
+    expect(blocks.find((b) => b.type === "context")?.elements?.[0].text).toBe(":memo: “Different role”");
   });
 });
 
