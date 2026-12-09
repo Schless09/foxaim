@@ -8,6 +8,7 @@ import { processPendingWebhooks } from "@/lib/sync/webhooks";
 import { processPendingInstantlyEvents } from "@/lib/instantly/inbox";
 import { processInstantlyRemovals } from "@/lib/instantly/cross-stop";
 import { processAtlasQueue } from "@/lib/atlas/sync";
+import { retryReplyAlerts } from "@/lib/inbox/slack-alert";
 import { runDueBackfills } from "@/lib/sync/connections";
 
 /**
@@ -64,6 +65,8 @@ export async function runEngineTick({ budgetMs = 50_000 } = {}) {
   summary.executed = results;
   // CRM sync after sending, with whatever time is left.
   if (timeLeft() > 10_000) summary.atlas = await processAtlasQueue({ timeLeft }).catch((e) => ({ error: (e as Error).message }));
+  // Slack reply alerts that Slack refused, retried with backoff.
+  if (timeLeft() > 10_000) summary.slackAlerts = await retryReplyAlerts({ timeLeft }).catch((e) => ({ error: (e as Error).message }));
   // Connection import, at each account's own random minute (see runDueBackfills).
   if (timeLeft() > 15_000) summary.backfill = await runDueBackfills().catch((e) => ({ error: (e as Error).message }));
   summary.ms = Date.now() - started;
