@@ -8,6 +8,7 @@ import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { clearHandoffNotifications, markHandoffsDecidedInSlack, queueManualHandoffs, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
+import { handoffAllowsReplied } from "@/lib/handoffs/shared";
 
 const ids = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) });
 
@@ -42,7 +43,7 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
   const decided: string[] = [];
   const toSlack: { id: string; status: "sent"; note: string }[] = [];
   for (const h of rows) {
-    if (h.source !== "manual" && h.campaign_prospects?.replied_at) {
+    if (!handoffAllowsReplied(h.source) && h.campaign_prospects?.replied_at) {
       replied++;
       continue;
     }

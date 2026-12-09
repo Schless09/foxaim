@@ -31,8 +31,8 @@ export type HandoffView = {
   provider: string;
   /** FoxAim targets: "<campaign> (<workspace>)". */
   targetName: string | null;
-  /** "step": a hand-off step queued it; "manual": a teammate moved the lead. */
-  source: "step" | "manual";
+  /** "step": a hand-off step queued it; "manual": a teammate moved the lead; "booking": they replied and were sent a booking link. */
+  source: "step" | "manual" | "booking";
   movedBy: string | null;
   note: string | null;
   /** "AI checks first" hand-off steps: why the AI handed them off. */
@@ -127,7 +127,9 @@ export function HandoffList({ items, canDecide, targets }: { items: HandoffView[
             </div>
             {h.headline && <p className="truncate text-xs text-muted-foreground">{h.headline}</p>}
             <p className="text-xs text-muted-foreground">
-              {h.source === "manual"
+              {h.source === "booking"
+                ? <>Replied to {h.sender ? <span className="font-medium text-brand">{h.sender}</span> : "the SDR"} and was sent a booking link · {ago(h.queuedAt)}</>
+                : h.source === "manual"
                 ? <>Moved by <span className="font-medium text-brand">{h.movedBy}</span>{h.sender ? <> · was with <span className="font-medium">{h.sender}</span></> : null} · {ago(h.queuedAt)}</>
                 : <>Accepted {h.sender ? <><span className="font-medium text-brand">{h.sender}</span>&apos;s invitation</> : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}</>}
               {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="font-medium text-success hover:underline">{h.campaign.name}</Link></>}

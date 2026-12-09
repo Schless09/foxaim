@@ -25,7 +25,9 @@ import {
   handoffDecidedNote,
   handedOffLine,
   handoffDestination,
+  handoffAllowsReplied,
   handoffSlackMessage,
+  hasBookingLink,
   readAimfoxResponse,
 } from "./shared";
 
@@ -43,7 +45,7 @@ export type HandoffRow = {
   created_at: string;
   /** "aimfox" (default) or "foxaim" (another FoxAim campaign, same company). */
   provider?: string | null;
-  /** "step" (a hand-off step queued it) or "manual" (a person moved the lead). */
+  /** "step" (a hand-off step queued it), "manual" (a person moved the lead) or "booking" (sent a booking link after they replied). */
   source?: string | null;
   /** Manual moves: an optional line for the new campaign's copy, as {{redirect_note}}. */
   note?: string | null;
@@ -178,6 +180,7 @@ export async function handedOffNote(campaignProspectId: string): Promise<string 
     from: (from as { name: string } | null)?.name ?? null,
     sdr: (sender as { display_name: string | null } | null)?.display_name ?? null,
     manual: h.source === "manual",
+    booking: h.source === "booking",
     note: h.note,
     decision: decision as { play: Play; reason: string | null; revisit_at: string | null } | null,
   });
@@ -294,8 +297,12 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
       h.account_id ? admin.from("conversations").select("id").eq("account_id", h.account_id).eq("prospect_id", p.id).limit(1).maybeSingle() : Promise.resolve({ data: null }),
     ]);
     const destination = await destinationOf(h.provider as string | null, h.target_campaign_id as string);
-    const moved = h.source === "manual" ? { by: await personName(h.requested_by as string | null), note: (h.note as string | null) ?? null } : null;
-    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string, destination, moved);
+    const senderName = (sender as { display_name: string | null } | null)?.display_name ?? null;
+    const moved =
+      h.source === "manual" ? { by: await personName(h.requested_by as string | null), note: (h.note as string | null) ?? null }
+      : h.source === "booking" ? { by: senderName ?? "The SDR", note: BOOKING_NOTE }
+      : null;
+    const r = await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, h.id as string, destination, moved);
     if (!r.ok) return { posted, error: r.error };
     posted++;
   }
@@ -411,7 +418,7 @@ export async function sendFoxaimHandoff(h: HandoffRow, userId: string): Promise<
       admin,
       [{ first_name: p.first_name, last_name: p.last_name, linkedin_url: p.linkedin_url, linkedin_url_normalized: normalizedUrl, public_identifier: publicIdentifier, company: p.company, job_title: p.job_title, email: p.email, custom }],
       // A teammate's move is deliberate; an automatic hand-off never reaches someone who already replied.
-      { workspaceId: t.workspace_id, campaignId: t.id, source: "handoff", allowReplied: h.source === "manual" },
+      { workspaceId: t.workspace_id, campaignId: t.id, source: "handoff", allowReplied: handoffAllowsReplied(h.source) },
     );
   } catch (e) {
     return { ok: false, error: `Could not add the lead to “${t.name}”: ${(e as Error).message}` }; // stays pending: retry
@@ -427,13 +434,13 @@ export async function sendFoxaimHandoff(h: HandoffRow, userId: string): Promise<
   if (result.addedToCampaign && targetProspectId) {
     await admin.from("campaign_prospects").update({ handoff_id: h.id }).eq("campaign_id", t.id).eq("prospect_id", targetProspectId).is("handoff_id", null);
   }
-  if (h.source === "manual") await endSourceEnrollment(h);
+  if (handoffAllowsReplied(h.source)) await endSourceEnrollment(h);
   await admin
     .from("handoffs")
     .update({ status: "sent", error: null, response: { target_workspace_id: t.workspace_id, target_prospect_id: targetProspectId, added: result.addedToCampaign }, ...decided })
     .eq("id", h.id)
     .in("status", ["pending", "failed"]);
-  const via = h.source === "manual" ? " (moved by a teammate)" : sdr ? ` (accepted ${sdr}'s invitation)` : "";
+  const via = h.source === "manual" ? " (moved by a teammate)" : h.source === "booking" ? ` (replied${sdr ? ` to ${sdr}` : ""} and was sent a booking link)` : sdr ? ` (accepted ${sdr}'s invitation)` : "";
   await recordActivity({ workspaceId: t.workspace_id, kind: "handoff_received", title: `${fullName(p)} was handed off to ${t.name}${via}`, campaignId: t.id, prospectId: targetProspectId }).catch(() => {});
   return { ok: true, note: t.status === "draft" ? `${note} (a draft: they start when it launches)` : note };
 }
@@ -462,7 +469,7 @@ export async function decideHandoff(handoffId: string, workspaceId: string, user
     await clearHandoffNotifications(workspaceId, [h.id]);
     return { ok: true, status: "dismissed", note: "Dismissed" };
   }
-  if (h.source !== "manual" && h.campaign_prospects?.replied_at) return { ok: true, status: "skipped", note: "They replied in the meantime, so they weren't handed off. Answer them in the Unibox." };
+  if (!handoffAllowsReplied(h.source) && h.campaign_prospects?.replied_at) return { ok: true, status: "skipped", note: "They replied in the meantime, so they weren't handed off. Answer them in the Unibox." };
   const r = await sendHandoff(h, userId);
   if (r.ok) await clearHandoffNotifications(workspaceId, [h.id]);
   return r.ok ? { ok: true, status: "sent", note: r.note } : { ok: false, error: r.error };
@@ -573,4 +580,81 @@ async function announceMove(c: Campaign, cp: CampaignProspect, p: Prospect, hand
   if (slackConfigured()) {
     await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, handoffId, destination, { by: mover, note });
   }
+}
+
+const BOOKING_NOTE = "Replied, and was sent a link to book a call";
+
+/**
+ * The SDR answered someone who replied with a booking link (e.g. Andy's
+ * cal.com page). A reply stops the hand-off step, so queue the hand-off now,
+ * to the hand-off step's FoxAim campaign, for approval like any other. Once
+ * per enrollment and target; never if a hand-off there is already pending or
+ * sent. Never throws.
+ */
+export async function queueHandoffOnBookingLink(a: { conversationId: string; text: string }): Promise<"queued" | "skipped"> {
+  if (!hasBookingLink(a.text)) return "skipped";
+  try {
+    const admin = createAdminClient();
+    const { data: conv } = await admin.from("conversations").select("id, workspace_id, account_id, prospect_id").eq("id", a.conversationId).maybeSingle();
+    if (!conv?.prospect_id || !conv.account_id) return "skipped";
+    const { data: enrollments } = await admin
+      .from("campaign_prospects")
+      .select("*, prospects(*), campaigns(*)")
+      .eq("workspace_id", conv.workspace_id)
+      .eq("prospect_id", conv.prospect_id)
+      .eq("assigned_account_id", conv.account_id)
+      .order("created_at", { ascending: false })
+      .limit(5);
+    for (const row of (enrollments ?? []) as (CampaignProspect & { prospects: Prospect | null; campaigns: Campaign | null })[]) {
+      const c = row.campaigns;
+      const p = row.prospects;
+      if (!c || !p || (c as Campaign & { deleted_at?: string | null }).deleted_at || p.deleted_at || p.do_not_contact) continue;
+      const { data: steps } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).eq("action", "handoff").order("position");
+      const step = ((steps ?? []) as CampaignStep[]).find((s) => handoffConfig(s).provider === "foxaim");
+      if (!step) continue;
+      const target = handoffConfig(step).targetCampaignId;
+      const { data: open } = await admin
+        .from("handoffs")
+        .select("id")
+        .eq("campaign_prospect_id", row.id)
+        .eq("target_campaign_id", target)
+        .in("status", ["pending", "failed", "sent"])
+        .limit(1);
+      if (open?.length) return "skipped";
+      const { data: inserted, error } = await admin
+        .from("handoffs")
+        .insert({
+          workspace_id: c.workspace_id,
+          campaign_id: c.id,
+          campaign_prospect_id: row.id,
+          prospect_id: p.id,
+          account_id: row.assigned_account_id,
+          provider: "foxaim",
+          source: "booking",
+          target_campaign_id: target,
+          key_env: FOXAIM_HANDOFF,
+          profile_url: p.linkedin_url,
+        })
+        .select("id")
+        .maybeSingle();
+      if (error?.code === "23505") return "skipped"; // already queued once for this enrollment
+      if (error || !inserted) throw new Error(error?.message ?? "no row");
+      const id = (inserted as { id: string }).id;
+      await announceBooking(c, row, p, id, conv.id as string, await destinationOf("foxaim", target)).catch((e) => logger.warn("handoff.announce_failed", { cp: row.id, error: (e as Error).message }));
+      logger.info("handoff.booking_queued", { campaign: c.id, cp: row.id, handoff: id });
+      return "queued";
+    }
+  } catch (e) {
+    logger.warn("handoff.booking_queue_failed", { conversation: a.conversationId, error: (e as Error).message });
+  }
+  return "skipped";
+}
+
+async function announceBooking(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string, conversationId: string, destination: string) {
+  const { data: sender } = cp.assigned_account_id ? await createAdminClient().from("linkedin_accounts").select("display_name").eq("id", cp.assigned_account_id).maybeSingle() : { data: null };
+  const senderName = (sender as { display_name: string | null } | null)?.display_name ?? null;
+  const name = fullName(p);
+  await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: `${name} is ready to hand off`, body: `Replied in ${c.name} and ${senderName ?? "the SDR"} sent them a booking link. Hand off to ${destination}?`, link: handoffLink(handoffId) }, "member");
+  await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} was sent a booking link and is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
+  if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, conversationId, handoffId, destination, { by: senderName ?? "The SDR", note: BOOKING_NOTE });
 }

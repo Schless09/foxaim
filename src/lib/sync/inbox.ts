@@ -11,6 +11,7 @@ import { getUnipile } from "@/lib/unipile";
 import { handOffIfSentByPerson } from "@/lib/campaigns/handoff";
 import { afterInboundReply } from "@/lib/inbox/after-reply";
 import { logReplyToAts } from "@/lib/inbox/ats-log";
+import { queueHandoffOnBookingLink } from "@/lib/handoffs";
 
 type Attendee = {
   providerId: string;
@@ -272,6 +273,8 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
     const { count: inboundCount } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", conversation.id).eq("direction", "inbound");
     if ((inboundCount ?? 0) > 0) {
       await logReplyToAts({ conversationId: conversation.id, direction: "outbound", messageKey: msg.id, text: msg.text ?? "", at: msg.timestamp ?? new Date().toISOString() });
+      // Sent them a booking link (e.g. Andy's cal.com page): their reply stopped the hand-off step, so queue it now.
+      await queueHandoffOnBookingLink({ conversationId: conversation.id, text: msg.text ?? "" });
       // Answered straight from LinkedIn: the Slack alert stops offering Send.
       await import("@/lib/inbox/draft-sent")
         .then((m) => m.closeIfRepliedOutside({ conversationId: conversation.id, senderName: account.display_name ?? null, at: msg.timestamp ?? new Date().toISOString() }))
