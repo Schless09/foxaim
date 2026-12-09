@@ -3,7 +3,7 @@ import { htmlToText, leadDisplayName, parseEmail, parseWebhook, replySubject, st
 import { ccList, replyHtml, replyText, signatureToText } from "@/lib/instantly/format";
 import { candidateIdFromResults, normalizeLinkedIn } from "@/lib/ashby/match";
 import { SOFT_REJECT_DEFAULT, greetingName } from "@/lib/inbox/soft-reject";
-import { alertBlocks, editModal, parseActionValue, parseEditSubmission, sendValue, INBOX_ACTIONS, type AlertView } from "@/lib/inbox/slack-blocks";
+import { alertBlocks, editModal, inboxActionBase, parseActionValue, parseEditSubmission, sendValue, INBOX_ACTIONS, type AlertView } from "@/lib/inbox/slack-blocks";
 import { addedCandidateId, doverComments, doverJobIdFromLink, doverNote, pickCandidate, responseStageId, splitName } from "@/lib/dover/match";
 import { toolJson } from "@/lib/dover/mcp";
 
@@ -137,8 +137,16 @@ describe("Slack reply alert", () => {
     const send = els.find((e) => e.action_id === INBOX_ACTIONS.send)!;
     expect(send.text!.text).toBe("Send (test mode)");
     expect(parseActionValue(send.value)).toEqual({ conversationId: CONV, extra: view.draft!.stamp });
-    expect(els.find((e) => e.action_id === INBOX_ACTIONS.template)!.value).toBe(`${CONV}:${A}`);
+    expect(els.find((e) => inboxActionBase(e.action_id!) === INBOX_ACTIONS.template)!.value).toBe(`${CONV}:${A}`);
     expect(els.some((e) => e.action_id === INBOX_ACTIONS.acknowledge)).toBe(true);
+  });
+
+  it("gives every button its own action_id, or Slack rejects the message (invalid_blocks)", () => {
+    const quickReplies = [1, 2, 3].map((n) => ({ id: `t${n}`, name: `Template ${n}`, isDefault: false }));
+    const ids = actions(alertBlocks({ ...view, quickReplies }).blocks).map((e) => e.action_id!);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((a) => inboxActionBase(a) === INBOX_ACTIONS.template)).toEqual(["inbox_template:0", "inbox_template:1", "inbox_template:2"]);
+    expect(inboxActionBase("inbox_send")).toBe("inbox_send");
   });
 
   it("links the lead's name to their LinkedIn profile when known", () => {
