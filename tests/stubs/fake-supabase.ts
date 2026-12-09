@@ -153,6 +153,10 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         filters.push((r) => r[c] != null && (r[c] as string | number) >= v);
         return b;
       },
+      lte(c: string, v: string | number) {
+        filters.push((r) => r[c] != null && (r[c] as string | number) <= v);
+        return b;
+      },
       is(c: string, v: unknown) {
         filters.push((r) => (r[c] ?? null) === v);
         return b;

@@ -306,6 +306,10 @@ export type Conversation = {
   draft_updated_at?: string | null;
   slack_channel?: string | null;
   slack_ts?: string | null;
+  // A reply alert Slack refused: the engine retries it until slack_alert_next_at is cleared
+  slack_alert_error?: string | null;
+  slack_alert_attempts?: number;
+  slack_alert_next_at?: string | null;
   replied_at?: string | null;
 };
 

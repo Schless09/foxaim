@@ -113,6 +113,12 @@ export function alertBlocks(v: AlertView): { text: string; blocks: unknown[] } {
   return { text, blocks };
 }
 
+/** Minutes before retrying a reply alert Slack refused, after `attempts` tries; null once we give up. */
+const ALERT_RETRY_MINUTES = [1, 5, 15, 60, 180];
+export function alertRetryDelayMinutes(attempts: number): number | null {
+  return attempts >= 1 && attempts <= ALERT_RETRY_MINUTES.length ? ALERT_RETRY_MINUTES[attempts - 1] : null;
+}
+
 /** Send button value: the conversation and the draft's version. */
 export function sendValue(conversationId: string, stamp?: string | null): string {
   return stamp ? `${conversationId}|${stamp}` : conversationId;
