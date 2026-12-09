@@ -6,6 +6,7 @@ import "server-only";
  */
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
+import { atsWorkspaceFor } from "./ats-workspace";
 import { addCandidateNote } from "@/lib/ashby/client";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -32,8 +33,13 @@ export async function logReplyToAshby(args: { conversationId: string; direction:
     .eq("id", args.conversationId)
     .maybeSingle();
   if (!c) return;
-  const { data: ws } = await admin.from("workspace_settings").select("ashby_key_env").eq("workspace_id", c.workspace_id).maybeSingle();
-  const keyEnv = ws?.ashby_key_env as string | null;
+  // Its workspace's Ashby, or (an SDR workspace) its client's.
+  const keyEnvOf = async (workspaceId: string) => {
+    const { data: ws } = await admin.from("workspace_settings").select("ashby_key_env").eq("workspace_id", workspaceId).maybeSingle();
+    return (ws?.ashby_key_env as string | null) || null;
+  };
+  const ashbyWs = await atsWorkspaceFor(c as { workspace_id: string; campaign_id: string | null; prospect_id: string | null; account_id: string | null }, async (w) => Boolean(await keyEnvOf(w)));
+  const keyEnv = ashbyWs ? await keyEnvOf(ashbyWs) : null;
   if (!keyEnv) return;
 
   const { data: claim } = await admin

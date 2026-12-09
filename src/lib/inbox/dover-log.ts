@@ -17,6 +17,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { normalizeLinkedIn } from "@/lib/ashby/match";
 import { DoverNotConnected, withDover, type DoverCall } from "@/lib/dover/mcp";
+import { atsWorkspaceFor } from "./ats-workspace";
 import { addedCandidateId, doverComments, doverJobIdFromLink, doverNote, pickCandidate, responseStageId, splitName } from "@/lib/dover/match";
 
 export type DoverStatus = {
@@ -36,10 +37,13 @@ async function connected(workspaceId: string): Promise<boolean> {
   return Boolean(data);
 }
 
+/** Whose Dover this conversation uses: its workspace's, or (an SDR workspace) its client's. Null when neither is connected. */
+const doverWorkspace = (c: Conv) => atsWorkspaceFor(c, connected);
+
 export async function doverStatus(conversationId: string): Promise<DoverStatus> {
   const admin = createAdminClient();
-  const { data: c } = await admin.from("conversations").select("workspace_id").eq("id", conversationId).maybeSingle();
-  if (!c || !(await connected(c.workspace_id as string))) return { connected: false, status: null, error: null, candidateUrl: null };
+  const c = await loadConv(conversationId);
+  if (!c || !(await doverWorkspace(c))) return { connected: false, status: null, error: null, candidateUrl: null };
   const { data: row } = await admin.from("dover_candidate_syncs").select("status, error, candidate_url").eq("conversation_id", conversationId).maybeSingle();
   return { connected: true, status: (row?.status as DoverStatus["status"]) ?? null, error: (row?.error as string | null) ?? null, candidateUrl: (row?.candidate_url as string | null) ?? null };
 }
@@ -137,12 +141,13 @@ async function loadConv(conversationId: string): Promise<Conv | null> {
 /** "Add to Dover" in the Unibox: find or add them now (retries a failed or skipped one). */
 export async function addConversationToDover(conversationId: string): Promise<DoverStatus> {
   const c = await loadConv(conversationId);
-  if (!c || !(await connected(c.workspace_id))) return { connected: false, status: null, error: null, candidateUrl: null };
+  const dover = c ? await doverWorkspace(c) : null;
+  if (!c || !dover) return { connected: false, status: null, error: null, candidateUrl: null };
   const admin = createAdminClient();
   await admin.from("dover_candidate_syncs").delete().eq("conversation_id", c.id).in("status", ["failed", "skipped"]);
   try {
     const d = await details(c);
-    const r = await withDover(c.workspace_id, (call) => ensureCandidate(call, c, d, "manual"));
+    const r = await withDover(dover, (call) => ensureCandidate(call, c, d, "manual"));
     if ("skipped" in r && r.skipped !== "no job link") await admin.from("dover_candidate_syncs").upsert({ workspace_id: c.workspace_id, conversation_id: c.id, trigger: "manual", status: "skipped", error: r.skipped }, { onConflict: "conversation_id" });
   } catch (e) {
     await admin.from("dover_candidate_syncs").upsert({ workspace_id: c.workspace_id, conversation_id: c.id, trigger: "manual", status: "failed", error: (e as Error).message.slice(0, 500) }, { onConflict: "conversation_id" });
@@ -158,7 +163,8 @@ export async function logReplyToDover(a: { conversationId: string; direction: "i
   const text = a.text.trim();
   if (!text) return;
   const c = await loadConv(a.conversationId);
-  if (!c || !(await connected(c.workspace_id))) return;
+  const dover = c ? await doverWorkspace(c) : null;
+  if (!c || !dover) return;
   const admin = createAdminClient();
   const { data: claim } = await admin
     .from("dover_reply_logs")
@@ -175,7 +181,7 @@ export async function logReplyToDover(a: { conversationId: string; direction: "i
       await admin.from("dover_reply_logs").update({ status: "skipped", error: "Not in Dover (added when they reply interested, or with Add to Dover)" }).eq("id", claimId);
       return;
     }
-    const outcome = await withDover(c.workspace_id, async (call) => {
+    const outcome = await withDover(dover, async (call) => {
       if (addNow) {
         // The first note carries the whole conversation, this message included.
         const r = await ensureCandidate(call, c, d, "interested");

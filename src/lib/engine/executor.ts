@@ -26,6 +26,7 @@ import { emailHtmlFromText, prospectVariables, renderStep } from "./render";
 import { cleanProfileName } from "./profile-names";
 import { NO_EMAIL_ACCOUNT } from "./scheduler";
 import { upsertConversation, storeMessage } from "@/lib/sync/inbox";
+import { logReplyToAts } from "@/lib/inbox/ats-log";
 import { recordExistingConnection } from "@/lib/sync/connections";
 import { handOffProspect } from "@/lib/campaigns/handoff";
 import { saveProfilePosition } from "@/lib/companies/profile-positions";
@@ -458,15 +459,27 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
       { providerId: r.providerId, name, profileUrl: ctx.prospect?.linkedin_url ?? null, avatarUrl: ctx.prospect?.avatar_url ?? null, publicIdentifier: ctx.prospect?.public_identifier ?? null },
       r.chatId ?? null,
     );
-    await storeMessage({
+    const body = ctx.job.rendered_subject ? `${ctx.job.rendered_subject}\n\n${ctx.job.rendered_message ?? ""}` : ctx.job.rendered_message ?? "";
+    const stored = await storeMessage({
       account: ctx.account,
       conversation,
       unipileMessageId: r.messageId ?? null,
       direction: "outbound",
-      body: ctx.job.rendered_subject ? `${ctx.job.rendered_subject}\n\n${ctx.job.rendered_message ?? ""}` : ctx.job.rendered_message ?? "",
+      body,
       sentAt: now,
       jobId: ctx.job.id,
     });
+    // An answer to someone who replied (from the Unibox or Slack) goes to the ATS and Atlas,
+    // like one written in LinkedIn itself. Stored here, the webhook won't see it as new, so log it now.
+    // Keyed by the LinkedIn message id, as the webhook would, so it's never noted twice.
+    if (stored.inserted) {
+      const { count: inbound } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("conversation_id", conversation.id).eq("direction", "inbound");
+      if ((inbound ?? 0) > 0) {
+        await logReplyToAts({ conversationId: conversation.id, direction: "outbound", messageKey: r.messageId ?? `job:${ctx.job.id}`, text: body, at: now }).catch((e) =>
+          logger.warn("executor.ats_log_failed", { job: ctx.job.id, error: (e as Error).message }),
+        );
+      }
+    }
     // A person wrote to the prospect from the Unibox: campaign automation stops.
     if (ctx.job.action === "manual_message" && conversation.prospect_id) {
       await handOffProspect(ctx.account.workspace_id, conversation.prospect_id);
