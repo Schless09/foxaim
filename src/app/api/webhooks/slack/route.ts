@@ -9,7 +9,7 @@ import { verifySlackSignature } from "@/lib/slack-signature";
 import { respondToSlack, slackUserEmail } from "@/lib/slack";
 import { decideHandoff } from "@/lib/handoffs";
 import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS, handoffDecidedNote } from "@/lib/handoffs/shared";
-import { INBOX_ACTIONS, INBOX_EDIT_CALLBACK, parseActionValue, parseEditSubmission } from "@/lib/inbox/slack-blocks";
+import { INBOX_ACTIONS, INBOX_EDIT_CALLBACK, inboxActionBase, parseActionValue, parseEditSubmission } from "@/lib/inbox/slack-blocks";
 import { handleInboxAction, openEditModal, saveEditedDraft } from "@/lib/inbox/slack-actions";
 import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
 
@@ -71,10 +71,11 @@ export async function POST(request: Request) {
   const act = payload.type === "block_actions" ? payload.actions?.[0] : undefined;
 
   // The reply alert's buttons.
-  if (act?.action_id?.startsWith("inbox_") && act.action_id !== INBOX_ACTIONS.open) {
-    const target = parseActionValue(act.value);
+  const inboxAction = act?.action_id?.startsWith("inbox_") ? inboxActionBase(act.action_id) : null;
+  if (inboxAction && inboxAction !== INBOX_ACTIONS.open) {
+    const target = parseActionValue(act!.value);
     if (!target || !payload.user?.id) return new Response(null, { status: 200 });
-    if (act.action_id === INBOX_ACTIONS.edit) {
+    if (inboxAction === INBOX_ACTIONS.edit) {
       const channelId = payload.container?.channel_id ?? payload.channel?.id ?? "";
       const ts = payload.container?.message_ts ?? "";
       if (payload.trigger_id) {
@@ -85,7 +86,7 @@ export async function POST(request: Request) {
     }
     if (!payload.response_url) return new Response(null, { status: 200 });
     after(() =>
-      handleInboxAction({ actionId: act.action_id!, conversationId: target.conversationId, extra: target.extra, slackUserId: payload.user!.id!, responseUrl: payload.response_url! }).catch((e) =>
+      handleInboxAction({ actionId: inboxAction, conversationId: target.conversationId, extra: target.extra, slackUserId: payload.user!.id!, responseUrl: payload.response_url! }).catch((e) =>
         logger.error("slack.inbox_action_failed", { error: (e as Error).message }),
       ),
     );

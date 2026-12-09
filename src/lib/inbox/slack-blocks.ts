@@ -15,6 +15,15 @@ export const INBOX_ACTIONS = {
 } as const;
 export const INBOX_EDIT_CALLBACK = "inbox_edit_submit";
 
+/**
+ * Slack rejects a message (invalid_blocks) when two buttons share an action_id,
+ * so each quick-reply button gets a numbered one ("inbox_template:1"). This
+ * gives back the action it stands for.
+ */
+export function inboxActionBase(actionId: string): string {
+  return actionId.split(":")[0];
+}
+
 export type AlertView = {
   conversationId: string;
   channel: "linkedin" | "instantly";
@@ -94,7 +103,7 @@ export function alertBlocks(v: AlertView): { text: string; blocks: unknown[] } {
     });
   }
   const choose: unknown[] = [];
-  for (const q of v.quickReplies.slice(0, 3)) choose.push(btn(q.isDefault ? `${q.name} ★` : q.name, INBOX_ACTIONS.template, `${id}:${q.id}`));
+  v.quickReplies.slice(0, 3).forEach((q, i) => choose.push(btn(q.isDefault ? `${q.name} ★` : q.name, `${INBOX_ACTIONS.template}:${i}`, `${id}:${q.id}`)));
   if (v.aiAvailable) choose.push(btn(v.draft?.label === "AI draft" ? "Regenerate" : "Draft with AI", INBOX_ACTIONS.ai, id));
   choose.push(btn("Soft reject", INBOX_ACTIONS.softReject, id));
   if (!v.draft) choose.push(btn("Write reply", INBOX_ACTIONS.edit, id));
