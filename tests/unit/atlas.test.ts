@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { atlasNote, backoffMinutes, MAX_ATTEMPTS, splitName } from "@/lib/atlas/format";
+import { atlasNote, atlasReplyNote, backoffMinutes, MAX_ATTEMPTS, splitName } from "@/lib/atlas/format";
 
 vi.mock("@/lib/env", () => ({ env: () => ({ APP_SECRET: "x".repeat(40), UNIPILE_MODE: "live" }) }));
 const { AtlasClient, AtlasError } = await import("@/lib/atlas/client");
@@ -99,6 +99,19 @@ describe("Atlas note", () => {
     expect(note.length).toBeLessThanOrEqual(4000);
     expect(note).toContain("message 39");
     expect(note).not.toContain("message 0 ");
+  });
+
+  it("notes a later reply on its own, theirs or ours", () => {
+    const reply = { channel: "linkedin" as const, senderName: "Amy Junior", attendeeName: "Jane Doe", campaignName: "Q1 Engineers", at: "2026-12-09T18:30:12.000Z", link: "https://app.foxaim.com/unibox?c=1" };
+    expect(atlasReplyNote({ ...reply, direction: "inbound", text: "  Booked a time with Andrew \n" })).toBe(
+      'Jane Doe replied on LinkedIn to Amy Junior (campaign "Q1 Engineers"), 2026-12-09 18:30 UTC. Synced from Foxaim.\n\nBooked a time with Andrew\n\nConversation: https://app.foxaim.com/unibox?c=1',
+    );
+    expect(atlasReplyNote({ ...reply, direction: "outbound", channel: "instantly", campaignName: null, link: null, text: "Great, see you then" })).toBe(
+      "Amy Junior replied by email to Jane Doe, 2026-12-09 18:30 UTC. Synced from Foxaim.\n\nGreat, see you then",
+    );
+    const long = atlasReplyNote({ ...reply, direction: "inbound", text: "y".repeat(10_000) });
+    expect(long.length).toBeLessThanOrEqual(4000);
+    expect(long).toMatch(/…\n\nConversation: /);
   });
 
   it("backs off and splits names", () => {
