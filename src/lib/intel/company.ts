@@ -178,7 +178,8 @@ async function researchWithGemini(input: string): Promise<Research | null> {
       .FOXAIM_RESEARCH_GEMINI_MODEL?.split(",")
       .map((m) => m.trim())
       .filter(Boolean) ?? GEMINI_RESEARCH_MODELS;
-  const instructions = `${RESEARCH_INSTRUCTIONS}\n\nAnswer with only a JSON object (no prose, no code fence) matching this JSON schema:\n${JSON.stringify(RESEARCH_JSON_SCHEMA)}`;
+  const instructions = `${RESEARCH_INSTRUCTIONS}\n\nFirst write a short factual report (a few sentences) of what your searches found. Then, on its own lines, a JSON object matching this JSON schema, using exactly its keys:\n${JSON.stringify(RESEARCH_JSON_SCHEMA)}`;
+  // A report first, not JSON alone: with a JSON-only answer Gemini returns no grounding sources.
   for (const model of models) {
     try {
       const res = await geminiClient().models.generateContent({
@@ -196,6 +197,9 @@ async function researchWithGemini(input: string): Promise<Research | null> {
         logger.warn("company.gemini_bad_output", {
           model,
           finish: res.candidates?.[0]?.finishReason,
+          issues: parsed.error.issues
+            .slice(0, 3)
+            .map((x) => `${x.path.join(".")}: ${x.message}`),
         });
         return null;
       }
@@ -219,10 +223,12 @@ async function researchWithGemini(input: string): Promise<Research | null> {
   return null;
 }
 
-/** The JSON object in a model's text answer (tolerates a code fence or a sentence around it). */
-function jsonIn(text: string | undefined): unknown {
+/** The JSON object after the model's report (in a code fence or starting a line). */
+export function jsonIn(text: string | undefined): unknown {
   if (!text) return null;
-  const start = text.indexOf("{");
+  const fence = text.lastIndexOf("```json");
+  const from = fence >= 0 ? fence : Math.max(0, text.search(/^\s*\{/m));
+  const start = text.indexOf("{", from);
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
   try {
@@ -445,36 +451,32 @@ async function research(
   ]);
   if (!market && !web) {
     // Nothing found (or the search failed): remember it for a day, keep any older brief.
-    await admin
-      .from("company_briefs")
-      .upsert(
-        {
-          company_key: key,
-          name: position.company!,
-          via: "web",
-          brief: row?.brief ?? {},
-          researched_at: now.toISOString(),
-          error: "no data",
-        },
-        { onConflict: "company_key" },
-      );
-    return briefOf(row);
-  }
-  const brief = mergeBrief(position.company!, market, web, now);
-  const { error } = await admin
-    .from("company_briefs")
-    .upsert(
+    await admin.from("company_briefs").upsert(
       {
         company_key: key,
-        name: brief.name,
-        linkedin_url: linkedinUrl,
-        via: brief.via,
-        brief,
+        name: position.company!,
+        via: "web",
+        brief: row?.brief ?? {},
         researched_at: now.toISOString(),
-        error: web ? null : "web search failed",
+        error: "no data",
       },
       { onConflict: "company_key" },
     );
+    return briefOf(row);
+  }
+  const brief = mergeBrief(position.company!, market, web, now);
+  const { error } = await admin.from("company_briefs").upsert(
+    {
+      company_key: key,
+      name: brief.name,
+      linkedin_url: linkedinUrl,
+      via: brief.via,
+      brief,
+      researched_at: now.toISOString(),
+      error: web ? null : "web search failed",
+    },
+    { onConflict: "company_key" },
+  );
   if (error)
     logger.warn("company.save_failed", { company: key, error: error.message });
   return brief;

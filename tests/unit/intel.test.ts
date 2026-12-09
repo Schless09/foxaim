@@ -465,7 +465,7 @@ describe("company briefs", () => {
     it("uses Gemini with Google Search when configured, and OpenAI if Gemini fails", async () => {
       envState.GEMINI_API_KEY = "g-test";
       const generateContent = vi.fn(async () => ({
-        text: "```json\n" + JSON.stringify({ ...checksumWeb, total_funding_usd: 3_000_000 }) + "\n```",
+        text: "Checksum raised a {seed} round in 2022.\n```json\n" + JSON.stringify({ ...checksumWeb, total_funding_usd: 3_000_000 }) + "\n```",
         candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.com/checksum-seed" } }] } }],
       }));
       __setResearchGeminiClient({ models: { generateContent } } as never);
