@@ -71,7 +71,7 @@ export default async function HandoffsPage() {
       provider: (r.provider as string | null) ?? "aimfox",
       targetName: targetName.get(r.target_campaign_id as string) ?? null,
       conversationId: convFor(r.account_id, r.prospect_id),
-      source: r.source === "manual" || r.source === "booking" ? (r.source as "manual" | "booking") : "step",
+      source: (r.source as string | null) === "manual" ? "manual" : "step",
       movedBy: r.source === "manual" ? (moverName.get(r.requested_by as string) ?? "A teammate") : null,
       note: (r.note as string | null) ?? null,
       aiReason: r.decision_id ? aiReason.get(r.decision_id as string) ?? null : null,

@@ -28,23 +28,6 @@ export const HANDOFF_DISMISS = "handoff_dismiss";
 
 export type HandoffStatus = "pending" | "sent" | "dismissed" | "failed";
 
-/**
- * Where a hand-off came from: "step" (a hand-off step, after they accepted and
- * didn't reply), "manual" (a teammate moved the lead) or "booking" (they replied
- * and the SDR sent them a booking link). Manual and booking hand-offs go ahead
- * even though the lead replied; a step's never does.
- */
-export type HandoffSource = "step" | "manual" | "booking";
-export function handoffAllowsReplied(source: string | null | undefined): boolean {
-  return source === "manual" || source === "booking";
-}
-
-/** Scheduling pages: a message that offers one is the SDR booking the call (e.g. Andy's cal.com link). */
-const BOOKING_LINK_RE = /\b(?:cal\.com|calendly\.com|savvycal\.com|tidycal\.com|zcal\.co|meetings\.hubspot\.com|calendar\.app\.google|calendar\.google\.com\/calendar\/appointments)\/\S/i;
-export function hasBookingLink(text: string | null | undefined): boolean {
-  return BOOKING_LINK_RE.test(text ?? "");
-}
-
 /** `subject` of a hand-off step that targets a FoxAim campaign; also its hand-off rows' key_env. */
 export const FOXAIM_HANDOFF = "FOXAIM";
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -190,10 +173,9 @@ export const routesToOwner = (step: { action: string; owner_campaign_id?: string
   step.action === "handoff" && !!step.owner_campaign_id && (play === "check_in" || play === "referral_ask" || play === "wait");
 
 /** Pure: the "Handed to you" line. */
-export function handedOffLine(h: { on: string; from: string | null; sdr: string | null; manual: boolean; booking?: boolean; note?: string | null; decision: { play: Play; reason: string | null; revisit_at: string | null } | null }): string {
+export function handedOffLine(h: { on: string; from: string | null; sdr: string | null; manual: boolean; note?: string | null; decision: { play: Play; reason: string | null; revisit_at: string | null } | null }): string {
   const parts = [`Handed to you on ${h.on.slice(0, 10)}${h.from ? ` from the campaign ${h.from}` : ""}.`];
-  if (h.booking) parts.push(`They replied to ${h.sdr ?? "our first message"} there and were sent a link to book a call.`);
-  else if (h.manual) parts.push(`A teammate moved them here${h.note?.trim() ? `: ${h.note.trim()}` : "."}`);
+  if (h.manual) parts.push(`A teammate moved them here${h.note?.trim() ? `: ${h.note.trim()}` : "."}`);
   else if (h.sdr) parts.push(`They accepted ${h.sdr}'s invitation there and hadn't replied.`);
   if (h.decision) {
     parts.push(`The AI check there chose "${PLAY_LABEL[h.decision.play]}"${h.decision.reason ? `: ${h.decision.reason}` : "."}`);
