@@ -58,10 +58,12 @@ describe("sharing research with Wilbur", () => {
   it("never downgrades a later stage, a larger total or a newer round", () => {
     const row = { id: "j1", funding_stage_norm: "series_a", total_funding_usd: 10_000_000, last_funding_round_date: "2024-01-01" };
     expect(joboPatch(brief(), row, NOW)).toBeNull();
-    // Same stage, a clearly larger total: the total moves, the older round doesn't.
-    const p = joboPatch(brief({ fundingStage: "series_a", totalFundingUsd: 30_000_000, lastRound: { type: "Series A", amountUsd: 20_000_000, date: "2022-03-30" } }), row, NOW)!;
-    expect(p).toMatchObject({ total_funding_usd: 30_000_000 });
-    expect(p.last_funding_round_date).toBeUndefined();
+    // Same stage, a larger total from a model: Wilbur's (vendor) total stays; an older round doesn't move either.
+    expect(joboPatch(brief({ fundingStage: "series_a", totalFundingUsd: 30_000_000, lastRound: { type: "Series A", amountUsd: 20_000_000, date: "2022-03-30" } }), row, NOW)).toBeNull();
+    // A later stage brings its total along.
+    expect(joboPatch(brief({ totalFundingUsd: 60_000_000, lastRound: { type: "Series B", amountUsd: 40_000_000, date: "2026-05-01" } }), row, NOW)).toMatchObject({ funding_stage_norm: "series_b", total_funding_usd: 60_000_000, last_funding_round_date: "2026-05-01" });
+    // An empty total is filled at the same stage.
+    expect(joboPatch(brief({ fundingStage: "series_a", totalFundingUsd: 30_000_000, lastRound: null }), { ...row, total_funding_usd: null }, NOW)).toMatchObject({ total_funding_usd: 30_000_000 });
   });
 
   it("marks public and acquired companies", () => {

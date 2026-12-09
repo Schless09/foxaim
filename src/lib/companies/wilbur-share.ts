@@ -5,8 +5,9 @@ import "server-only";
  *
  * 1. jobo_companies (Wilbur's company table, matched by website domain): the
  *    stage, total raised and last round, by Wilbur's own precedence (a later
- *    stage or a larger total wins; empty fields are filled; the last round is
- *    replaced only by a newer one). Evidence is tagged funding_event:foxaim_research,
+ *    stage wins; empty fields are filled; the last round is replaced only by a
+ *    newer one). Stricter than Wilbur on totals: a model's total varies run to
+ *    run, so it never replaces an existing total at the same stage. Evidence is tagged funding_event:foxaim_research,
  *    which Wilbur's Jobo re-enrichment already protects from being overwritten.
  * 2. funding_events (Wilbur's recent-raise feed): a round announced in the last
  *    RECENT_ROUND_DAYS days, source "foxaim_research", left unresolved so
@@ -87,12 +88,13 @@ export function joboPatch(brief: CompanyBrief, row: JoboFunding, now: Date): Rec
     const hasExisting = !!row.funding_stage_norm || (row.total_funding_usd ?? 0) > 0;
     const rNew = rank(norm);
     const rOld = rank(row.funding_stage_norm);
-    const larger = total !== null && (row.total_funding_usd === null || total > row.total_funding_usd * 1.05);
-    const apply = !hasExisting || rNew > rOld || (rNew === rOld && larger) || (total !== null && row.total_funding_usd === null && rNew >= rOld) || !row.funding_stage_norm;
+    const later = rNew > rOld;
+    const fillTotal = total !== null && (row.total_funding_usd === null || (later && total > row.total_funding_usd));
+    const apply = !hasExisting || later || (fillTotal && rNew >= rOld) || !row.funding_stage_norm;
     if (apply) {
       patch.funding_stage_norm = norm;
       patch.funding_stage = STAGE_LABEL[norm] ?? round?.type ?? norm;
-      if (larger) {
+      if (fillTotal) {
         patch.total_funding_usd = total;
         patch.total_funding = usdLabel(total);
       }
