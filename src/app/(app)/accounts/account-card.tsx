@@ -13,7 +13,7 @@ import { PersonAvatar } from "@/components/person-avatar";
 import { cn } from "@/lib/utils";
 import { effectiveInviteLimit, isWarmingUp, WARMUP_FIRST_WEEK_INVITES, WARMUP_SECOND_WEEK_INVITES } from "@/lib/engine/warmup";
 import type { AccountSettings, DailyUsage, LinkedInAccount } from "@/lib/db/types";
-import { ConnectAccountButton } from "./connect-button";
+import { ConnectAccountButton, CopyReconnectLinkButton } from "./connect-button";
 import { AccountSettingsDialog } from "./settings-dialog";
 import { disconnectAccount, setAccountContactScope, setAccountPaused, setPrimarySender } from "./actions";
 
@@ -191,6 +191,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
                   {a.status_reason ? ` (${a.status_reason})` : ""}
                 </span>
               </p>
+              {canManage && needsReauth && <CopyReconnectLinkButton accountId={a.id} name={a.display_name} />}
               {canManage && needsReauth && <ConnectAccountButton reconnectId={a.id} size="sm" variant="outline" />}
               {canManage && !needsReauth && a.is_paused && <Button size="sm" variant="outline" onClick={togglePause} disabled={pending}><Play /> Resume</Button>}
             </div>

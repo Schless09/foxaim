@@ -51,6 +51,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   // LinkedIn accounts
   connectAccount: { reason: linkedinAccount },
   reconnectAccount: { reason: linkedinAccount },
+  createAccountReconnectLink: { reason: "A reconnect link lets someone sign a LinkedIn account back in to the workspace: a credential, so humans create them in the app." },
   createAccountConnectLink: { reason: "Share links let someone attach a LinkedIn account to the workspace: a credential, so humans create them in the app." },
   revokeAccountConnectLink: { reason: credentials },
   startConnectFromLink: { reason: "Public page for the person holding a share link; starts Unipile hosted auth in their browser." },

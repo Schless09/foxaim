@@ -20,6 +20,7 @@ const KNOWN_ERRORS = new Set([
   "Only LinkedIn accounts are supported here. Use “Connect email” for mailboxes.",
   "Could not complete the connection. Open the link again to retry.",
   "Invalid callback. Open the link again to retry.",
+  "A different LinkedIn account was used to reconnect",
 ]);
 
 export default async function ConnectDonePage({ searchParams }: PageProps<"/connect/done">) {

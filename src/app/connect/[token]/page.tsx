@@ -36,11 +36,23 @@ export default async function ConnectLinkPage({ params }: PageProps<"/connect/[t
       ) : (
         <>
           <div className="space-y-2 text-center">
-            <h1 className="text-2xl font-normal tracking-[-0.03em] text-balance">Connect your LinkedIn account to {who}</h1>
-            <p className="text-sm text-muted-foreground">
-              {who} uses Recruitcha GTM for LinkedIn outreach. Connecting lets them send connection requests and messages from your account, and see its
-              conversations and connections.
-            </p>
+            {found.target ? (
+              <>
+                <h1 className="text-2xl font-normal tracking-[-0.03em] text-balance">Reconnect your LinkedIn account to {who}</h1>
+                <p className="text-sm text-muted-foreground">
+                  LinkedIn signed {found.target.displayName ? <span className="font-medium text-foreground">{found.target.displayName}</span> : "your account"} out
+                  of Recruitcha GTM, so {who}&apos;s campaigns from it are paused. Sign in again to resume them. Use the same LinkedIn account as before.
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="text-2xl font-normal tracking-[-0.03em] text-balance">Connect your LinkedIn account to {who}</h1>
+                <p className="text-sm text-muted-foreground">
+                  {who} uses Recruitcha GTM for LinkedIn outreach. Connecting lets them send connection requests and messages from your account, and see its
+                  conversations and connections.
+                </p>
+              </>
+            )}
           </div>
           <ul className="space-y-3 text-sm">
             <li className="flex gap-3"><Lock className="mt-0.5 size-4 shrink-0 text-primary" /><span>You sign in on a secure LinkedIn login page run by Unipile, our LinkedIn partner. Your password is never shared with {who} or Recruitcha GTM.</span></li>
@@ -72,7 +84,7 @@ export default async function ConnectLinkPage({ params }: PageProps<"/connect/[t
               </div>
             </li>
           </ol>
-          {found.link.label && <p className="text-center text-xs text-muted-foreground">Link: {found.link.label}</p>}
+          {found.link.label && !found.target && <p className="text-center text-xs text-muted-foreground">Link: {found.link.label}</p>}
         </>
       )}
     </ConnectShell>

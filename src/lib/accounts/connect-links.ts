@@ -26,6 +26,8 @@ export type ConnectLinkRow = {
   revoked_at: string | null;
   last_used_at: string | null;
   created_at: string;
+  /** Set on reconnect links: the LinkedIn account the visitor must sign back in to. */
+  target_account_id: string | null;
 };
 
 export type ConnectLinkState = "active" | "expired" | "revoked" | "used_up";
@@ -57,6 +59,39 @@ export async function createConnectLink(args: { workspaceId: string; userId: str
   return { id: data.id as string, token, url: connectLinkUrl(token) };
 }
 
+export const RECONNECT_LINK_EXPIRY_DAYS = 7;
+
+/**
+ * A single-use link that lets the owner of a disconnected LinkedIn account sign
+ * it back in without a login. Making a new one turns off the account's older ones,
+ * so only the latest link sent works.
+ */
+export async function createReconnectLink(args: { workspaceId: string; userId: string; accountId: string; label?: string | null }) {
+  const admin = createAdminClient();
+  await admin
+    .from("account_connect_links")
+    .update({ revoked_at: new Date().toISOString(), revoked_by: args.userId })
+    .eq("workspace_id", args.workspaceId)
+    .eq("target_account_id", args.accountId)
+    .is("revoked_at", null);
+  const token = randomBytes(24).toString("base64url");
+  const { data, error } = await admin
+    .from("account_connect_links")
+    .insert({
+      workspace_id: args.workspaceId,
+      created_by: args.userId,
+      token_hash: sha256(token),
+      label: args.label?.trim().slice(0, 80) || null,
+      max_uses: 1,
+      target_account_id: args.accountId,
+      expires_at: new Date(Date.now() + RECONNECT_LINK_EXPIRY_DAYS * 86400_000).toISOString(),
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(`reconnect link insert failed: ${error.message}`);
+  return { id: data.id as string, token, url: connectLinkUrl(token) };
+}
+
 export async function revokeConnectLink(args: { workspaceId: string; linkId: string; userId: string }) {
   const { data } = await createAdminClient()
     .from("account_connect_links")
@@ -71,8 +106,9 @@ export async function revokeConnectLink(args: { workspaceId: string; linkId: str
 export async function listConnectLinks(workspaceId: string): Promise<ConnectLinkRow[]> {
   const { data } = await createAdminClient()
     .from("account_connect_links")
-    .select("id, workspace_id, created_by, label, max_uses, uses, expires_at, revoked_at, last_used_at, created_at")
+    .select("id, workspace_id, created_by, label, max_uses, uses, expires_at, revoked_at, last_used_at, created_at, target_account_id")
     .eq("workspace_id", workspaceId)
+    .is("target_account_id", null)
     .order("created_at", { ascending: false })
     .limit(50);
   return (data ?? []) as ConnectLinkRow[];
@@ -84,16 +120,29 @@ export async function lookupConnectLink(token: string) {
   const admin = createAdminClient();
   const { data: link } = await admin
     .from("account_connect_links")
-    .select("id, workspace_id, created_by, label, max_uses, uses, expires_at, revoked_at, last_used_at, created_at")
+    .select("id, workspace_id, created_by, label, max_uses, uses, expires_at, revoked_at, last_used_at, created_at, target_account_id")
     .eq("token_hash", sha256(token))
     .maybeSingle();
   if (!link) return null;
   const { data: ws } = await admin.from("workspaces").select("name, logo_data_url, deleted_at, companies(name)").eq("id", link.workspace_id).maybeSingle();
   if (!ws || ws.deleted_at) return null;
   const row = link as ConnectLinkRow;
+  let state: ConnectLinkState = row.created_by ? connectLinkState(row) : "revoked";
+  let target: { displayName: string | null; avatarUrl: string | null } | null = null;
+  if (row.target_account_id) {
+    const { data: acct } = await admin
+      .from("linkedin_accounts")
+      .select("display_name, avatar_url, status, deleted_at, workspace_id")
+      .eq("id", row.target_account_id)
+      .maybeSingle();
+    if (!acct || acct.deleted_at || acct.workspace_id !== row.workspace_id) state = "revoked";
+    else if (state === "active" && acct.status === "running") state = "used_up"; // already reconnected
+    target = acct ? { displayName: (acct.display_name as string | null) ?? null, avatarUrl: (acct.avatar_url as string | null) ?? null } : null;
+  }
   return {
     link: row,
-    state: row.created_by ? connectLinkState(row) : ("revoked" as ConnectLinkState),
+    target,
+    state,
     workspace: {
       name: ws.name as string,
       companyName: ((ws.companies as unknown as { name: string } | null)?.name ?? null) as string | null,
@@ -107,7 +156,12 @@ export async function startSharedConnect(token: string): Promise<{ ok: true; lin
   const found = await lookupConnectLink(token);
   if (!found) return { ok: false, error: "This link isn't valid. Ask for a new one." };
   if (found.state !== "active") return { ok: false, error: STATE_MESSAGES[found.state] };
-  const link = await startHostedAuth({ workspaceId: found.link.workspace_id, userId: found.link.created_by!, connectLinkId: found.link.id });
+  const link = await startHostedAuth({
+    workspaceId: found.link.workspace_id,
+    userId: found.link.created_by!,
+    connectLinkId: found.link.id,
+    ...(found.link.target_account_id ? { reconnectAccountId: found.link.target_account_id } : {}),
+  });
   return { ok: true, link };
 }
 

@@ -141,13 +141,25 @@ export async function completeHostedAuth(args: { state: string; unipileAccountId
       await admin.from("unipile_auth_sessions").update({ status: "failed", error: "account_mismatch" }).eq("id", session.id);
       return { ok: false as const, error: "A different LinkedIn account was used to reconnect" };
     }
+    // Reconnect share link: single use, so count it (fails if it was revoked meanwhile).
+    if (session.connect_link_id) {
+      const { data: consumed } = await admin.rpc("consume_account_connect_link", { p_link_id: session.connect_link_id });
+      if (consumed !== true) {
+        await admin.from("unipile_auth_sessions").update({ status: "failed", error: "connect_link_unavailable" }).eq("id", session.id);
+        return { ok: false as const, error: "This connect link is no longer valid. Ask for a new one." };
+      }
+    }
     await admin
       .from("linkedin_accounts")
       .update({ status, is_locked: Boolean(remote.is_locked), status_reason: null, status_changed_at: new Date().toISOString(), last_error: null, products: remote.metadata?.products_connection_status ?? {}, ...profile })
       .eq("id", target.id);
     await finishSession(session.id, remote.id);
-    await audit({ workspaceId, actorId: session.user_id, action: "linkedin_account.reconnected", entityType: "linkedin_account", entityId: target.id });
-    await recordActivity({ workspaceId, kind: "account_reconnected", title: `${target.display_name ?? "LinkedIn account"} reconnected`, accountId: target.id });
+    const viaLink = Boolean(session.connect_link_id);
+    await audit({ workspaceId, actorId: session.user_id, action: "linkedin_account.reconnected", entityType: "linkedin_account", entityId: target.id, ...(viaLink ? { metadata: { via: "connect_link", connect_link_id: session.connect_link_id } } : {}) });
+    await recordActivity({ workspaceId, kind: "account_reconnected", title: `${target.display_name ?? "LinkedIn account"} reconnected${viaLink ? " via a reconnect link" : ""}`, accountId: target.id });
+    if (viaLink) {
+      await notifyWorkspace(workspaceId, { kind: "account_connected", title: `${target.display_name ?? "A LinkedIn account"} reconnected through your link`, body: "Campaign actions can resume.", link: "/accounts" }, "manager");
+    }
     return { ok: true as const, workspaceId, accountId: target.id as string };
   }
 

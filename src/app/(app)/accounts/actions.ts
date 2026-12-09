@@ -11,7 +11,7 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { nextWarmupUntil } from "@/lib/engine/warmup";
 import { holdEmailJobs } from "@/lib/campaigns/email-hold";
-import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, revokeConnectLink } from "@/lib/accounts/connect-links";
+import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, createReconnectLink, RECONNECT_LINK_EXPIRY_DAYS, revokeConnectLink } from "@/lib/accounts/connect-links";
 
 async function loadAccount(accountId: string, min: "manager" | "admin") {
   const ctx = await requireWorkspace(min);
@@ -32,6 +32,15 @@ export const reconnectAccount = action(z.object({ accountId: z.string().uuid() }
   await enforceRateLimit(`hosted-auth:${user.id}`, 10, 3600);
   const link = await startHostedAuth({ workspaceId: workspace.id, userId: user.id, reconnectAccountId: accountId });
   return { link };
+});
+
+/** A link to send the account's owner so they can reconnect it themselves (no login needed). */
+export const createAccountReconnectLink = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {
+  const { workspace, user, account } = await loadAccount(accountId, "manager");
+  await enforceRateLimit(`connect-link:${user.id}`, 20, 3600);
+  const link = await createReconnectLink({ workspaceId: workspace.id, userId: user.id, accountId, label: account.display_name ? `Reconnect ${account.display_name}` : "Reconnect" });
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "connect_link.created", entityType: "connect_link", entityId: link.id, metadata: { kind: "reconnect", account_id: accountId, expires_in_days: RECONNECT_LINK_EXPIRY_DAYS } });
+  return { url: link.url, expiresInDays: RECONNECT_LINK_EXPIRY_DAYS };
 });
 
 export const createAccountConnectLink = action(
