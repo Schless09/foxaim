@@ -130,10 +130,10 @@ export function HandoffList({ items, canDecide, targets }: { items: HandoffView[
               {h.source === "manual"
                 ? <>Moved by <span className="font-medium text-brand">{h.movedBy}</span>{h.sender ? <> · was with <span className="font-medium">{h.sender}</span></> : null} · {ago(h.queuedAt)}</>
                 : <>Accepted {h.sender ? <><span className="font-medium text-brand">{h.sender}</span>&apos;s invitation</> : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}</>}
-              {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="hover:underline">{h.campaign.name}</Link></>}
+              {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="font-medium text-success hover:underline">{h.campaign.name}</Link></>}
               {" · "}to {h.provider === "foxaim"
-                ? <>FoxAim campaign <span className="font-medium">{h.targetName ?? h.targetCampaignId.slice(0, 8)}</span></>
-                : <>Aimfox campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span></>}
+                ? <>FoxAim campaign <span className="font-medium text-violet-600 dark:text-violet-400">{h.targetName ?? h.targetCampaignId.slice(0, 8)}</span></>
+                : <>Aimfox campaign <span className="font-mono text-violet-600 dark:text-violet-400">{h.targetCampaignId.slice(0, 8)}</span></>}
             </p>
             {h.note && <p className="text-xs text-muted-foreground">Note: “{h.note}”</p>}
             {h.aiReason && <p className="flex items-start gap-1 text-xs"><Sparkles className="mt-0.5 size-3 shrink-0 text-brand" /><span><span className="font-medium">AI checked first:</span> {h.aiReason}</span></p>}
