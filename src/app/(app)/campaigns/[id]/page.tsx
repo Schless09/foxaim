@@ -92,6 +92,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
     };
   });
   const canManage = hasRole(workspace.role, "manager");
+  const canEditSequence = canManage && !["completed", "archived"].includes(campaign.status as string);
 
   // Never-contacted prospects a teammate is already connected to (only matters
   // when this campaign would send them a connection request), with whatever
@@ -290,7 +291,8 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
               <Section key={t} title={TRACK_LABEL[t]} description={t === "main" ? undefined : triggerNote(t)}>
                 <ol className="divide-y">
                   {stepsForTrack(allSteps, t).map((s, i) => (
-                    <li key={s.id} className="px-5 py-3">
+                    <li key={s.id}>
+                      <StepLink href={canEditSequence ? `/campaigns/${id}/edit?step=4` : null}>
                       <p className="text-sm font-medium">{i + 1}. {STEP_LABEL[s.action]}</p>
                       <p className="text-xs text-muted-foreground">
                         {i === 0 && t === "main" ? "Immediately" : `${Math.floor(s.delay_minutes / 1440)}d ${Math.floor((s.delay_minutes % 1440) / 60)}h later`} · {rows.filter((r) => (r.track ?? "main") === t && r.current_step === i && ["pending", "in_progress", "waiting_connection"].includes(r.status)).length} at this step
@@ -298,6 +300,7 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
                       {describeSenderRule(s, senderName) && <p className="mt-1 text-xs font-medium text-brand">{describeSenderRule(s, senderName)}</p>}
                       {s.action === "email" && s.subject && <p className="mt-1 truncate text-xs">Subject: {s.subject}</p>}
                       {s.body && <p className="mt-1 line-clamp-2 font-mono text-[11px] text-muted-foreground">{s.body}</p>}
+                      </StepLink>
                     </li>
                   ))}
                 </ol>
@@ -328,4 +331,10 @@ export default async function CampaignPage({ params, searchParams }: PageProps<"
       )}
     </PageBody>
   );
+}
+
+/** A sequence step in the overview panel: links to the builder's Sequence step when the campaign is editable. */
+function StepLink({ href, children }: { href: string | null; children: React.ReactNode }) {
+  if (!href) return <div className="px-5 py-3">{children}</div>;
+  return <Link href={href} title="Edit sequence" className="block px-5 py-3 transition-colors hover:bg-muted/50">{children}</Link>;
 }
