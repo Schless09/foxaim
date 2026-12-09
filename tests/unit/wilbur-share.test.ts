@@ -5,7 +5,7 @@ import { renderOpenRoles, summarizeRoles } from "@/lib/intel/open-roles-summary"
 const envState: Record<string, unknown> = {};
 vi.mock("@/lib/env", () => ({ env: () => envState }));
 const { jobBoardUrl } = await import("@/lib/intel/company");
-const { boardLead, EVIDENCE_SOURCE, joboPatch, recentRoundEvent, shareWithWilbur, stageNorm, usdLabel } = await import("@/lib/companies/wilbur-share");
+const { boardLead, citeUrl, EVIDENCE_SOURCE, joboPatch, recentRoundEvent, shareWithWilbur, stageNorm, usdLabel } = await import("@/lib/companies/wilbur-share");
 
 const NOW = new Date("2026-12-09T12:00:00Z");
 const brief = (over: Partial<CompanyBrief> = {}): CompanyBrief => ({
@@ -95,6 +95,13 @@ describe("sharing research with Wilbur", () => {
     envState.WILBUR_SUPABASE_SECRET_KEY = "secret-key-123";
     envState.FOXAIM_WILBUR_SHARE = "off";
     expect(await shareWithWilbur(brief(), { linkedinUrl: null, now: NOW })).toEqual({ companies: 0, event: false, boardLead: false });
+  });
+
+  it("cites a lasting URL, not a Google grounding redirect", () => {
+    const redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc";
+    expect(citeUrl({ sources: [redirect], news: [{ date: null, kind: "launch", headline: "x", url: "https://dagger.io/blog/1-0" }] })).toBe("https://dagger.io/blog/1-0");
+    expect(citeUrl({ sources: [redirect], news: [] })).toBeNull();
+    expect(citeUrl({ sources: ["https://techcrunch.com/x"], news: [] })).toBe("https://techcrunch.com/x");
   });
 
   it("hands Wilbur a job board lead to resolve, skipping aggregators", () => {

@@ -62,6 +62,12 @@ export function usdLabel(n: number | null | undefined): string | null {
   return `$${Math.round(n / 1e3)}K`;
 }
 
+/** A lasting URL to cite: Gemini's grounding links are short-lived Google redirects, so prefer an article. */
+export function citeUrl(brief: Pick<CompanyBrief, "sources" | "news">): string | null {
+  const lasting = (u: string | null | undefined) => (u && !/vertexaisearch\.cloud\.google\.com/.test(u) ? u : null);
+  return brief.sources.map(lasting).find(Boolean) ?? brief.news.map((n) => lasting(n.url)).find(Boolean) ?? null;
+}
+
 const day = (d: string | null | undefined) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : d && /^\d{4}-\d{2}$/.test(d) ? `${d}-01` : null);
 
 export type JoboFunding = {
@@ -114,7 +120,7 @@ export function joboPatch(brief: CompanyBrief, row: JoboFunding, now: Date): Rec
   if (!Object.keys(patch).length) return null;
   patch.funding_evidence_source = EVIDENCE_SOURCE;
   patch.funding_evidence_at = now.toISOString();
-  patch.funding_evidence_snippet = [round?.type, usdLabel(round?.amountUsd), round?.date, total !== null ? `${usdLabel(total)} total` : null, brief.sources[0]]
+  patch.funding_evidence_snippet = [round?.type, usdLabel(round?.amountUsd), round?.date, total !== null ? `${usdLabel(total)} total` : null, citeUrl(brief)]
     .filter(Boolean)
     .join(" · ")
     .slice(0, 280);
@@ -150,11 +156,11 @@ export function recentRoundEvent(brief: CompanyBrief, linkedinUrl: string | null
     location: null,
     country_code: null,
     source: EVENT_SOURCE,
-    source_url: brief.sources[0] ?? null,
+    source_url: citeUrl(brief),
     is_active: true,
     last_seen_at: iso,
     scraped_at: iso,
-    raw_json: { from: "foxaim company research", total_funding_usd: brief.totalFundingUsd, sources: brief.sources, researched_at: brief.researchedAt },
+    raw_json: { from: "foxaim company research", total_funding_usd: brief.totalFundingUsd, sources: brief.sources.filter((u) => !/vertexaisearch\.cloud\.google\.com/.test(u)), researched_at: brief.researchedAt },
   };
 }
 
