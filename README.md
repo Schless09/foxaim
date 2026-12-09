@@ -308,8 +308,9 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
 5. **Company briefs** (`company_briefs`, `lib/intel/company.ts`). Before a smart decision the AI gets a brief on the
    person's current employer: funding stage, last round (type, amount, date) and months since, total raised, size and
    headcount trend, and public news from the last 90 days (funding, layoffs, acquisitions, leadership, launches) with
-   sources. `market_companies` is read first (exact LinkedIn page, else a unique name match); a web search (OpenAI
-   Responses `web_search`, model `FOXAIM_RESEARCH_MODEL`, default the draft model) fills the rest. Briefs are shared
+   sources. `market_companies` is read first (exact LinkedIn page, else a unique name match); a web search fills the
+   rest: Gemini with Google Search grounding when `GEMINI_API_KEY` is set (`FOXAIM_RESEARCH_GEMINI_MODEL`), else or on
+   failure OpenAI Responses `web_search` (`FOXAIM_RESEARCH_MODEL`, default the draft model). Briefs are shared
    across workspaces and kept 30 days; the engine researches at most one company per tick and defers the lead two
    minutes rather than deciding without it. The prompt's company rules: a startup that last raised 18+ months ago or is
    shrinking makes a pitch more welcome; a raise in the last 6 months makes people less likely to move; layoffs, an

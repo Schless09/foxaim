@@ -23,7 +23,7 @@ const { toDecision, buildDecideInput, REVISIT_MAX_DAYS, DECIDE_SYSTEM_PROMPT } =
 const { DRAFT_MODEL, __setOpenAIClient } = await import("@/lib/ai/drafter");
 const { saveProspectProfile } = await import("@/lib/intel/profiles");
 const { anniversaryWakes, runSignals } = await import("@/lib/intel/signals");
-const { limitResearch, getCompanyBrief } = await import("@/lib/intel/company");
+const { limitResearch, getCompanyBrief, researchCompany, __setResearchGeminiClient } = await import("@/lib/intel/company");
 const { mergeBrief, briefLine, raiseBucket, renderCompanyBrief, newsSince, normalizeCompanyName } = await import("@/lib/intel/company-brief");
 const { refreshProfile, loadProfile } = await import("@/lib/intel/profiles");
 const { __setHarvestFetch } = await import("@/lib/intel/harvest");
@@ -460,6 +460,28 @@ describe("company briefs", () => {
       // Within 30 days the stored brief is reused: no second search.
       await getCompanyBrief({ position: positions[0], research: true });
       expect(parse.mock.calls.filter((c) => (c[0] as { tools?: unknown }).tools)).toHaveLength(1);
+    });
+
+    it("uses Gemini with Google Search when configured, and OpenAI if Gemini fails", async () => {
+      envState.GEMINI_API_KEY = "g-test";
+      const generateContent = vi.fn(async () => ({
+        text: "```json\n" + JSON.stringify({ ...checksumWeb, total_funding_usd: 3_000_000 }) + "\n```",
+        candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.com/checksum-seed" } }] } }],
+      }));
+      __setResearchGeminiClient({ models: { generateContent } } as never);
+      try {
+        const r = await researchCompany("Checksum.ai", {}, TODAY);
+        expect(r).toMatchObject({ totalFundingUsd: 3_000_000, sources: ["https://example.com/checksum-seed"] });
+        expect((generateContent.mock.calls[0] as unknown as [{ config: { tools: unknown[] } }])[0].config.tools).toEqual([{ googleSearch: {} }]);
+        expect(parse.mock.calls.filter((c) => (c[0] as { tools?: unknown }).tools)).toHaveLength(0);
+
+        generateContent.mockImplementation(async () => { throw new Error("boom"); });
+        expect(await researchCompany("Checksum.ai", {}, TODAY)).toMatchObject({ totalFundingUsd: 2_000_000 });
+        expect(parse.mock.calls.filter((c) => (c[0] as { tools?: unknown }).tools)).toHaveLength(1);
+      } finally {
+        delete envState.GEMINI_API_KEY;
+        __setResearchGeminiClient(null);
+      }
     });
 
     it("the engine's research cap defers the lead instead of deciding blind", async () => {

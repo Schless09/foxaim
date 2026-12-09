@@ -37,6 +37,8 @@ const schema = z.object({
   FOXAIM_DRAFT_MODEL: z.string().optional(),
   /** Model for company research (web search). Defaults to the draft model. */
   FOXAIM_RESEARCH_MODEL: z.string().optional(),
+  /** Gemini model(s) for company research, comma-separated, tried in order. */
+  FOXAIM_RESEARCH_GEMINI_MODEL: z.string().optional(),
   /**
    * HarvestAPI key (api.harvest-api.com): reads a full LinkedIn profile when no
    * Unipile read is on record and the sender's daily limit has no room. Optional.
