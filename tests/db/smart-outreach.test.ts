@@ -76,6 +76,21 @@ describe.skipIf(!dbEnabled)("smart outreach schema", () => {
     await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261227000001_smart_outreach.sql"), "utf8"));
     await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261228000001_handoff_ai_check.sql"), "utf8"));
     await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261229000001_company_briefs.sql"), "utf8"));
+    await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261230000001_relationship_owner.sql"), "utf8"));
+  });
+
+  it("relationship owner: the step remembers it, and a kept-warm lead's decision is routed", async () => {
+    const owner = (await pool.query("insert into campaigns (workspace_id, name) values ($1, 'Andy intro') returning id", [ws])).rows[0].id;
+    const st = (await pool.query(
+      "insert into campaign_steps (workspace_id, campaign_id, position, track, action, subject, body, ai_mode, owner_campaign_id) values ($1,$2,7,'accepted','handoff','FOXAIM',$3::text,'smart',$3::uuid) returning id, owner_campaign_id",
+      [ws, campaign, owner],
+    )).rows[0];
+    expect(st.owner_campaign_id).toBe(owner);
+    await pool.query(
+      "insert into outreach_decisions (workspace_id, campaign_id, campaign_prospect_id, step_id, prospect_id, play, reason, status) values ($1,$2,$3,$4,$5,'check_in','Two months in','routed')",
+      [ws, campaign, cp, st.id, prospect],
+    );
+    await expect(pool.query("insert into outreach_decisions (workspace_id, campaign_id, campaign_prospect_id, step_id, prospect_id, play, status) values ($1,$2,$3,$4,$5,'wait','lost')", [ws, campaign, cp, st.id, prospect])).rejects.toThrow(/check/);
   });
 
   it("company briefs: anyone signed in reads them, only the server writes; company news is a signal", async () => {

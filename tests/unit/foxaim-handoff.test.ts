@@ -134,3 +134,23 @@ describe("approving a lead a teammate moved (manual hand-off)", () => {
     expect(JSON.stringify(m.blocks)).toContain("Note: “Different role”");
   });
 });
+
+describe("relationship owner", () => {
+  it("routes only kept-warm plays on a hand-off step with an owner", async () => {
+    const { routesToOwner } = await import("@/lib/handoffs/shared");
+    const step = { action: "handoff", owner_campaign_id: TARGET };
+    expect(["check_in", "referral_ask", "wait"].every((p) => routesToOwner(step, p as never))).toBe(true);
+    expect(routesToOwner(step, "pitch")).toBe(false);
+    expect(routesToOwner(step, "skip")).toBe(false);
+    expect(routesToOwner({ action: "handoff", owner_campaign_id: null }, "check_in")).toBe(false);
+    expect(routesToOwner({ action: "message", owner_campaign_id: TARGET }, "check_in")).toBe(false);
+  });
+
+  it("describes a manual move and a decision", async () => {
+    const { handedOffLine } = await import("@/lib/handoffs/shared");
+    expect(handedOffLine({ on: "2026-12-08T10:00:00Z", from: "HealthLeap", sdr: "Riya", manual: true, note: "Strong fit for Andy", decision: null })).toBe("Handed to you on 2026-12-08 from the campaign HealthLeap. A teammate moved them here: Strong fit for Andy");
+    expect(handedOffLine({ on: "2026-12-08T10:00:00Z", from: null, sdr: "Riya", manual: false, decision: { play: "referral_ask", reason: "Not technical enough.", revisit_at: null } })).toBe(
+      'Handed to you on 2026-12-08. They accepted Riya\'s invitation there and hadn\'t replied. The AI check there chose "Ask for referrals": Not technical enough.',
+    );
+  });
+});

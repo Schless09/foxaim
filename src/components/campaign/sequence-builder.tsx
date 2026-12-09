@@ -237,14 +237,31 @@ export function SequenceBuilder({
                 {s.action === "handoff" && (
                   <div className="space-y-2 rounded-lg border border-dashed p-3">
                     <label className="flex items-start gap-2 text-sm">
-                      <Checkbox className="mt-0.5" checked={s.ai_mode === "smart"} onCheckedChange={(v) => update(i, { ai_mode: v === true ? "smart" : null, ai_instructions: v === true ? s.ai_instructions ?? null : null })} />
+                      <Checkbox className="mt-0.5" checked={s.ai_mode === "smart"} onCheckedChange={(v) => update(i, { ai_mode: v === true ? "smart" : null, ai_instructions: v === true ? s.ai_instructions ?? null : null, owner_campaign_id: v === true ? s.owner_campaign_id ?? null : null })} />
                       <span>
                         <span className="font-medium">AI checks first</span>
                         <span className="block text-xs text-muted-foreground">
-                          Before queueing each lead, the AI reads their LinkedIn profile, work history and the team&apos;s past outreach, then picks a play and tells you why: <span className="font-medium">hand off</span> for the pitch, <span className="font-medium">check in</span> (no ask, e.g. they just started a job) or <span className="font-medium">ask for referrals</span> as a draft from the same sender for you to review, <span className="font-medium">wait</span> (looks again on a date it sets, or sooner if they change jobs) or <span className="font-medium">skip</span>.
+                          Before queueing each lead, the AI reads their LinkedIn profile, work history and the team&apos;s past outreach, then picks a play and tells you why: <span className="font-medium">hand off</span> for the pitch, <span className="font-medium">check in</span> (no ask, e.g. they just started a job) or <span className="font-medium">ask for referrals</span> as a draft from the same sender for you to review, <span className="font-medium">wait</span> (looks again on a date it sets, or sooner if they change jobs) or <span className="font-medium">skip</span>. With a relationship owner, check-ins, referral asks and waits go to that campaign instead.
                         </span>
                       </span>
                     </label>
+                    {s.ai_mode === "smart" && (
+                      <Field
+                        label="Relationship owner (optional)"
+                        hint="Leads the AI keeps warm (check in, ask for referrals, wait) are queued for this campaign instead of staying with the SDR, e.g. your own campaign that connects from your account first. Its AI sees why they came. Pitches still go to the campaign above."
+                      >
+                        <Select value={s.owner_campaign_id ?? "none"} onValueChange={(v) => update(i, { owner_campaign_id: v === "none" ? null : v })}>
+                          <SelectTrigger size="sm" className="w-full max-w-md"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">None: the same sender drafts or waits</SelectItem>
+                            {s.owner_campaign_id && !handoffTargets.some((t) => t.id === s.owner_campaign_id) && <SelectItem value={s.owner_campaign_id}>Campaign {s.owner_campaign_id.slice(0, 8)} (not one you manage)</SelectItem>}
+                            {handoffTargets.filter((t) => !(handoffConfig(s).provider === "foxaim" && t.id === s.body)).map((t) => (
+                              <SelectItem key={t.id} value={t.id}>{t.name} · {t.workspace}{t.status === "active" ? "" : ` (${t.status})`}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                    )}
                     {s.ai_mode === "smart" && (
                       <Textarea
                         value={s.ai_instructions ?? ""}

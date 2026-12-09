@@ -207,6 +207,7 @@ const stepSchema = z.object({
   track: z.enum(STEP_TRACKS).default("main"),
   ai_mode: z.enum(["review", "smart"]).nullable().optional(),
   ai_instructions: z.string().max(4000).nullable().optional(),
+  owner_campaign_id: z.string().uuid().nullable().optional(),
   sender_mode: z.enum(["only", "except"]).nullable().optional(),
   sender_ids: z.array(z.string().uuid()).max(100).optional(),
 });
@@ -227,13 +228,18 @@ const triggersSchema = z.object({
  * workspace of the same company that the editor manages. A target the step
  * already had is kept as is (someone else may have set it).
  */
-async function assertHandoffTargets(campaignId: string, companyId: string, steps: { action: string; body: string; subject?: string | null }[]) {
-  const targets = [...new Set(steps.filter((s) => s.action === "handoff").map(handoffConfig).filter((c) => c.provider === "foxaim" && c.targetCampaignId).map((c) => c.targetCampaignId))];
+async function assertHandoffTargets(campaignId: string, companyId: string, steps: { action: string; body: string; subject?: string | null; owner_campaign_id?: string | null }[]) {
+  const handoffs = steps.filter((s) => s.action === "handoff");
+  const targets = [...new Set([...handoffs.map(handoffConfig).filter((c) => c.provider === "foxaim" && c.targetCampaignId).map((c) => c.targetCampaignId), ...handoffs.map((s) => s.owner_campaign_id).filter((x): x is string => !!x)])];
   if (!targets.length) return;
   if (targets.includes(campaignId)) throw new UserFacingError("A hand-off can't point at the campaign it's in.");
+  if (handoffs.some((s) => s.owner_campaign_id && handoffConfig(s).provider === "foxaim" && s.owner_campaign_id === handoffConfig(s).targetCampaignId)) {
+    throw new UserFacingError("The relationship owner campaign should be different from the campaign pitches are handed to.");
+  }
   const admin = createAdminClient();
-  const { data: current } = await admin.from("campaign_steps").select("body, subject").eq("campaign_id", campaignId).eq("action", "handoff");
-  const kept = new Set((current ?? []).map((s) => handoffConfig(s as { body: string; subject: string | null })).filter((c) => c.provider === "foxaim").map((c) => c.targetCampaignId));
+  const { data: current } = await admin.from("campaign_steps").select("body, subject, owner_campaign_id").eq("campaign_id", campaignId).eq("action", "handoff");
+  const currentRows = (current ?? []) as { body: string; subject: string | null; owner_campaign_id: string | null }[];
+  const kept = new Set([...currentRows.map((s) => handoffConfig(s)).filter((c) => c.provider === "foxaim").map((c) => c.targetCampaignId), ...currentRows.map((s) => s.owner_campaign_id).filter((x): x is string => !!x)]);
   const changed = targets.filter((t) => !kept.has(t));
   if (!changed.length) return;
   const managed = new Set((await getWorkspaces()).filter((w) => w.company_id === companyId && hasRole(w.role, "manager")).map((w) => w.id));
@@ -279,7 +285,7 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
   // positions are a deferrable unique constraint; shift existing out of the way first
   for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
   for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : s.action === "handoff" && s.ai_mode === "smart" ? "smart" : null, ai_instructions: s.action === "handoff" && s.ai_mode === "smart" ? s.ai_instructions?.trim() || null : null, ...normalizeSenderRule(s) };
+    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : s.action === "handoff" && s.ai_mode === "smart" ? "smart" : null, ai_instructions: s.action === "handoff" && s.ai_mode === "smart" ? s.ai_instructions?.trim() || null : null, owner_campaign_id: s.action === "handoff" && s.ai_mode === "smart" ? s.owner_campaign_id ?? null : null, ...normalizeSenderRule(s) };
     if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
     else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
   }

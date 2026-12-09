@@ -14,6 +14,7 @@ import { advanceFor } from "@/lib/campaigns/step-senders";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import { ingestProspects } from "@/lib/prospects/ingest";
 import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
+import type { Play } from "@/lib/intel/insights";
 import {
   AIMFOX_API,
   AIMFOX_KEY_ENV_RE,
@@ -22,6 +23,7 @@ import {
   FOXAIM_HANDOFF,
   handoffConfig,
   handoffDecidedNote,
+  handedOffLine,
   handoffDestination,
   handoffSlackMessage,
   readAimfoxResponse,
@@ -81,11 +83,17 @@ const fullName = (p: Pick<Prospect, "first_name" | "last_name">) => [p.first_nam
  * (in the app and on Slack) and move the prospect past the step. Never contacts
  * anyone and never calls Aimfox. Safe to call twice (unique per prospect and step).
  */
-export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: CampaignStep, cp: CampaignProspect, opts: { decisionId?: string | null; reason?: string | null } = {}): Promise<"queued" | "skipped" | "exists"> {
+export async function queueHandoff(
+  c: Campaign,
+  steps: CampaignStep[],
+  step: CampaignStep,
+  cp: CampaignProspect,
+  opts: { decisionId?: string | null; reason?: string | null; /** The step's relationship owner campaign instead of its target. */ toOwner?: boolean } = {},
+): Promise<"queued" | "skipped" | "exists"> {
   const admin = createAdminClient();
   const { data: prospect } = await admin.from("prospects").select("*").eq("id", cp.prospect_id).eq("workspace_id", c.workspace_id).single();
   const p = prospect as Prospect | null;
-  const { provider, targetCampaignId, keyEnv } = handoffConfig(step);
+  const { provider, targetCampaignId, keyEnv } = opts.toOwner && step.owner_campaign_id ? { provider: "foxaim" as const, targetCampaignId: step.owner_campaign_id, keyEnv: FOXAIM_HANDOFF } : handoffConfig(step);
 
   let outcome: "queued" | "skipped" | "exists" = "skipped";
   let handoffId: string | null = null;
@@ -139,6 +147,40 @@ export async function queueHandoff(c: Campaign, steps: CampaignStep[], step: Cam
 export async function handoffDestinationName(step: Pick<CampaignStep, "action" | "body" | "subject">): Promise<string> {
   const { provider, targetCampaignId } = handoffConfig(step);
   return destinationOf(provider, targetCampaignId);
+}
+
+/** The relationship owner campaign of an AI-checked hand-off step, by name; null when it has none. */
+export async function ownerDestinationName(step: Pick<CampaignStep, "action" | "owner_campaign_id">): Promise<string | null> {
+  if (step.action !== "handoff" || !step.owner_campaign_id) return null;
+  return destinationOf("foxaim", step.owner_campaign_id);
+}
+
+/**
+ * For the AI in the campaign a lead was handed to: where they came from and
+ * what the check there decided ("Handed to you ..."). Null for a lead that
+ * wasn't handed off.
+ */
+export async function handedOffNote(campaignProspectId: string): Promise<string | null> {
+  const admin = createAdminClient();
+  const { data: cp } = await admin.from("campaign_prospects").select("handoff_id").eq("id", campaignProspectId).maybeSingle();
+  const handoffId = (cp as { handoff_id: string | null } | null)?.handoff_id;
+  if (!handoffId) return null;
+  const { data } = await admin.from("handoffs").select("created_at, campaign_id, account_id, decision_id, source, note").eq("id", handoffId).maybeSingle();
+  const h = data as { created_at: string; campaign_id: string; account_id: string | null; decision_id: string | null; source: string | null; note: string | null } | null;
+  if (!h) return null;
+  const [{ data: from }, { data: sender }, { data: decision }] = await Promise.all([
+    admin.from("campaigns").select("name").eq("id", h.campaign_id).maybeSingle(),
+    h.account_id ? admin.from("linkedin_accounts").select("display_name").eq("id", h.account_id).maybeSingle() : Promise.resolve({ data: null }),
+    h.decision_id ? admin.from("outreach_decisions").select("play, reason, revisit_at").eq("id", h.decision_id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  return handedOffLine({
+    on: h.created_at,
+    from: (from as { name: string } | null)?.name ?? null,
+    sdr: (sender as { display_name: string | null } | null)?.display_name ?? null,
+    manual: h.source === "manual",
+    note: h.note,
+    decision: decision as { play: Play; reason: string | null; revisit_at: string | null } | null,
+  });
 }
 
 /** "Aimfox", or the target FoxAim campaign by name. */

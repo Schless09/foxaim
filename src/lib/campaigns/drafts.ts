@@ -12,7 +12,8 @@ import { decideAndDraft, type Decision } from "@/lib/ai/decider";
 import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
 import { loadInsights, renderInsights, PLAY_LABEL, type Play } from "@/lib/intel/insights";
 import { normalizeEmail } from "@/lib/email/address";
-import { handoffDestinationName, queueHandoff } from "@/lib/handoffs";
+import { handedOffNote, handoffDestinationName, ownerDestinationName, queueHandoff } from "@/lib/handoffs";
+import { routesToOwner } from "@/lib/handoffs/shared";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
 export const REPLY_DRAFT_GUIDANCE =
@@ -122,6 +123,19 @@ async function contextFor(c: Campaign, step: Pick<CampaignStep, "action" | "body
   }
 }
 
+/**
+ * The prospect context for the prompt, plus where a handed-off lead came from
+ * and what the check there decided (so the relationship owner's AI builds on it).
+ */
+async function profileFor(ctx: ProspectContext | null, cp: Pick<CampaignProspect, "id">, now: Date): Promise<string | null> {
+  const note = await handedOffNote(cp.id).catch((e) => {
+    logger.warn("drafts.handoff_note_failed", { cp: cp.id, error: (e as Error).message });
+    return null;
+  });
+  const rendered = ctx ? renderProspectContext(ctx, now) : null;
+  return [rendered, note].filter(Boolean).join("\n") || null;
+}
+
 async function insightsFor(workspaceId: string, ctx: ProspectContext | null): Promise<string | null> {
   try {
     return renderInsights(await loadInsights(createAdminClient(), workspaceId), ctx?.segment);
@@ -161,11 +175,12 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
     return "retry";
   }
   const decision = await decideAndDraft({
-    ...(await stepInput(c, step, cp, p, null, ctx ? renderProspectContext(ctx, now) : null)),
+    ...(await stepInput(c, step, cp, p, null, await profileFor(ctx, cp, now))),
     insights: await insightsFor(c.workspace_id, ctx),
     forcedPlay: opts.forcedPlay ?? null,
     monthsInRole: ctx?.facts.monthsAtCompany ?? ctx?.facts.monthsInRole ?? null,
     handoffTo: handoff?.destination ?? null,
+    ownerTo: handoff?.owner ?? null,
   });
   if (!decision) {
     const off = drafterMode() === "off";
@@ -185,7 +200,7 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
  * chose "Hand off" needs no AI call either. Otherwise returns where a pitch
  * would go and the campaign's steps (for queueing the hand-off).
  */
-async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date }): Promise<{ done: StepDraftOutcome } | { destination: string; steps: CampaignStep[] }> {
+async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date }): Promise<{ done: StepDraftOutcome } | { destination: string; owner: string | null; steps: CampaignStep[] }> {
   const admin = createAdminClient();
   const { data } = await admin.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
   const steps = (data ?? []) as CampaignStep[];
@@ -198,18 +213,20 @@ async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspec
     const d: Decision = { play: "pitch", reason: "Chosen by a person.", revisitAfterDays: null, draft: null, model: "person" };
     return { done: await applyDecision(c, step, cp, p, d, null, { forced: true, now: opts.now ?? new Date(), steps }) };
   }
-  return { destination: await handoffDestinationName(step), steps };
+  return { destination: await handoffDestinationName(step), owner: await ownerDestinationName(step), steps };
 }
 
 async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: Decision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[] }): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   const handsOff = step.action === "handoff" && d.play === "pitch";
+  // Kept warm on a hand-off check with a relationship owner: the owner campaign takes the lead.
+  const routes = routesToOwner(step, d.play);
   const revisitAt = d.play === "wait" ? new Date(o.now.getTime() + (d.revisitAfterDays ?? 90) * 86400_000).toISOString() : null;
   const { data: row, error } = await admin
     .from("outreach_decisions")
     .insert({
       workspace_id: c.workspace_id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id, prospect_id: p.id, account_id: cp.assigned_account_id,
-      play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
+      play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : routes ? "routed" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
       segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null, months_at_company: ctx?.facts.monthsAtCompany ?? null, raise: ctx?.segment.raise ?? "unknown" },
       company: ctx?.company ? { ...ctx.company, openRoles: ctx.openRoles ?? null } : null,
       forced: o.forced, model: d.model,
@@ -222,6 +239,11 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
 
   if (handsOff) {
     await queueHandoff(c, o.steps ?? [], step, cp, { decisionId, reason: o.forced ? null : d.reason });
+    return "handed_off";
+  }
+  if (routes) {
+    const why = `${PLAY_LABEL[d.play]}${d.play === "wait" && revisitAt ? ` (until ${shortDate(revisitAt)})` : ""}: ${o.forced ? "chosen by a person" : d.reason}`;
+    await queueHandoff(c, o.steps ?? [], step, cp, { decisionId, reason: why, toOwner: true });
     return "handed_off";
   }
   if (d.play === "wait") {
@@ -296,7 +318,7 @@ export async function draftForStep(c: Campaign, step: CampaignStep, cp: Campaign
   }
   // What's on record about them (no extra profile read for plain AI steps).
   const ctx = await contextFor(c, step, cp, p, false);
-  const draft = await draftMessage(await stepInput(c, step, cp, p, null, ctx ? renderProspectContext(ctx, new Date()) : null));
+  const draft = await draftMessage(await stepInput(c, step, cp, p, null, await profileFor(ctx, cp, new Date())));
   if (!draft) {
     const off = drafterMode() === "off";
     await admin

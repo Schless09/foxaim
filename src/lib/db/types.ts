@@ -169,6 +169,12 @@ export type CampaignStep = {
   ai_mode?: "review" | "smart" | null;
   /** Hand-off steps with ai_mode "smart": optional guidance for the AI's check (the body holds the target campaign). */
   ai_instructions?: string | null;
+  /**
+   * Hand-off steps with ai_mode "smart": the internal campaign that owns the
+   * relationship. Leads the AI keeps warm (check in, referral ask, wait) are
+   * queued for it instead of staying with the SDR seat; pitches go to the target.
+   */
+  owner_campaign_id?: string | null;
   /** Trigger steps only: run for these senders ('only') or for everyone but them ('except'); null = every sender. */
   sender_mode?: import("@/lib/campaigns/step-senders").SenderMode | null;
   sender_ids?: string[];
