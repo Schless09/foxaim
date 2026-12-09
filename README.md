@@ -343,6 +343,14 @@ past the step without being handed off. `wait` and `skip` work as on any smart s
 "Hand off instead" on the Drafts page queue the hand-off with no AI call. Leads who replied or are marked do not
 contact are skipped exactly as without the check. Without `OPENAI_API_KEY` the step hands off as if the check were off.
 
+**Relationship owner.** An AI-checked hand-off step can also name an internal campaign that owns the relationship
+(`campaign_steps.owner_campaign_id`, e.g. the founders' own campaign that connects from their accounts first, with
+"saw you connected with {{sdr_name}}"). Pitches still go to the step's target (the client's campaign); `check_in`,
+`referral_ask` and `wait` are queued as a hand-off to the owner campaign instead of a draft or a wait at the SDR seat
+(the decision is `routed`, linked from the hand-off). The SDR writes nothing. Once approved, the lead joins the owner
+campaign like any FoxAim hand-off; when a smart step there runs, its AI gets a "Handed to you" line with the SDR, the
+source campaign and the earlier play, reason and wait date, and honours that wait unless something changed.
+
 ### Email steps
 
 Mailboxes are connected on the **Accounts** page with the same Unipile Hosted Auth flow as LinkedIn

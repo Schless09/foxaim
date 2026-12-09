@@ -388,6 +388,64 @@ describe("hand-off step with AI checks first", () => {
     expect(db.tables.handoffs[0].decision_id).toBe(db.tables.outreach_decisions[1].id);
   });
 
+  describe("with a relationship owner campaign", () => {
+    const owned = { ...step, owner_campaign_id: "c3" };
+    beforeEach(() => {
+      db.tables.campaigns.push({ id: "c3", workspace_id: "w1", name: "Andy intro" });
+    });
+
+    it("a check-in goes to the owner campaign, with no draft from the SDR", async () => {
+      output = { ...output, play: "check_in", reason: "Two months into Mithril.", body: null };
+      expect(await draftForStep(campaign as never, owned as never, cp as never, prospect as never)).toBe("handed_off");
+      const input = decideCalls(parse)[0].input as string;
+      expect(input).toContain("hand them to the FoxAim campaign “Andy intro”");
+      const dec = db.tables.outreach_decisions[0];
+      expect(dec).toMatchObject({ play: "check_in", status: "routed" });
+      expect(db.tables.handoffs[0]).toMatchObject({ provider: "foxaim", target_campaign_id: "c3", decision_id: dec.id, account_id: "a1" });
+      expect(db.tables.ai_drafts ?? []).toHaveLength(0);
+      expect(db.tables.campaign_prospects[0].status).toBe("completed");
+    });
+
+    it("a wait goes to the owner too, not parked with the SDR", async () => {
+      output = { ...output, play: "wait", reason: "Two months into a new job.", revisit_after_days: 120 };
+      expect(await draftForStep(campaign as never, owned as never, cp as never, prospect as never)).toBe("handed_off");
+      expect(db.tables.outreach_decisions[0]).toMatchObject({ play: "wait", status: "routed" });
+      expect(db.tables.outreach_decisions[0].revisit_at).toBeTruthy();
+      expect(db.tables.handoffs[0].target_campaign_id).toBe("c3");
+    });
+
+    it("a pitch still goes to the client campaign", async () => {
+      expect(await draftForStep(campaign as never, owned as never, cp as never, prospect as never)).toBe("handed_off");
+      expect(db.tables.handoffs[0].target_campaign_id).toBe("c2");
+    });
+
+    it("skip ends the lead without a hand-off", async () => {
+      output = { ...output, play: "skip", reason: "Not an engineer." };
+      expect(await draftForStep(campaign as never, owned as never, cp as never, prospect as never)).toBe("skipped");
+      expect(db.tables.handoffs ?? []).toHaveLength(0);
+    });
+
+    it("the owner campaign's AI sees where the lead came from and what was decided", async () => {
+      output = { ...output, play: "wait", reason: "Two months into a new job.", revisit_after_days: 120 };
+      await draftForStep(campaign as never, owned as never, cp as never, prospect as never);
+      const h = db.tables.handoffs[0];
+      h.created_at = "2026-12-09T08:00:00Z"; // the database's default
+      // Approved: the lead joins the owner campaign with the hand-off on its enrollment.
+      const ownerStep = { id: "m1", workspace_id: "w1", campaign_id: "c3", action: "message", subject: null, body: "Follow up", ai_mode: "smart", ai_instructions: null, track: "accepted", position: 1, delay_minutes: 0 };
+      const ownerCp = { id: "cp9", workspace_id: "w1", campaign_id: "c3", prospect_id: "p1", assigned_account_id: "a1", status: "in_progress", current_step: 1, track: "accepted", replied_at: null, handoff_id: h.id };
+      db.tables.campaign_prospects.push(ownerCp);
+      db.tables.campaign_steps.push(ownerStep);
+      output = { ...output, play: "wait", reason: "Earlier check chose to wait.", revisit_after_days: 100 };
+      await draftForStep({ ...campaign, id: "c3", name: "Andy intro" } as never, ownerStep as never, ownerCp as never, prospect as never);
+      const input = decideCalls(parse)[1].input as string;
+      expect(input).toContain("Handed to you on");
+      expect(input).toContain("from the campaign Mithril MTS");
+      expect(input).toContain("They accepted Alex's invitation there and hadn't replied.");
+      expect(input).toContain('The AI check there chose "Wait": Two months into a new job.');
+      expect(input).toMatch(/It suggested waiting until \d{4}-\d{2}-\d{2}\./);
+    });
+  });
+
   it("someone who replied skips the check, as a plain hand-off step does", async () => {
     const replied = { ...cp, replied_at: "2026-12-01T00:00:00Z" };
     expect(await draftForStep(campaign as never, step as never, replied as never, prospect as never)).toBe("skipped");

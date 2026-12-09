@@ -9,7 +9,7 @@ import { stepsForTrack, STEP_TRACKS, TRACK_LABEL, type CampaignTriggers, type St
 
 /** AI-written steps are always reviewed by a person before sending. */
 export type AiMode = "review" | "smart";
-export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null; ai_instructions?: string | null; sender_mode?: SenderMode | null; sender_ids?: string[] };
+export type StepInput = { id?: string; action: StepAction; delay_minutes: number; body: string; subject?: string | null; template_id?: string | null; track?: StepTrack; ai_mode?: AiMode | null; ai_instructions?: string | null; owner_campaign_id?: string | null; sender_mode?: SenderMode | null; sender_ids?: string[] };
 /** Step types the AI can write. */
 export const AI_WRITABLE: readonly StepAction[] = ["message", "inmail", "email"];
 export type SequenceIssue = { step: number | null; level: "error" | "warning"; message: string; track?: StepTrack };

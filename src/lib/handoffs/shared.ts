@@ -16,6 +16,8 @@
  * adds the lead to that campaign (e.g. SDR seats connect, then the hiring
  * manager's own campaign takes over from their account).
  */
+import { PLAY_LABEL, type Play } from "@/lib/intel/insights";
+
 export const DEFAULT_AIMFOX_KEY_ENV = "AIMFOX_API_KEY";
 export const AIMFOX_KEY_ENV_RE = /^[A-Z0-9_]*AIMFOX_API_KEY$/;
 export const AIMFOX_CAMPAIGN_ID_RE = /^[A-Za-z0-9-]{8,100}$/;
@@ -162,3 +164,19 @@ export function handoffDecidedNote(d: { status: "sent" | "dismissed" | "skipped"
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Check in, referral ask or wait on a hand-off step with a relationship owner campaign: the owner takes the lead. */
+export const routesToOwner = (step: { action: string; owner_campaign_id?: string | null }, play: Play) =>
+  step.action === "handoff" && !!step.owner_campaign_id && (play === "check_in" || play === "referral_ask" || play === "wait");
+
+/** Pure: the "Handed to you" line. */
+export function handedOffLine(h: { on: string; from: string | null; sdr: string | null; manual: boolean; note?: string | null; decision: { play: Play; reason: string | null; revisit_at: string | null } | null }): string {
+  const parts = [`Handed to you on ${h.on.slice(0, 10)}${h.from ? ` from the campaign ${h.from}` : ""}.`];
+  if (h.manual) parts.push(`A teammate moved them here${h.note?.trim() ? `: ${h.note.trim()}` : "."}`);
+  else if (h.sdr) parts.push(`They accepted ${h.sdr}'s invitation there and hadn't replied.`);
+  if (h.decision) {
+    parts.push(`The AI check there chose "${PLAY_LABEL[h.decision.play]}"${h.decision.reason ? `: ${h.decision.reason}` : "."}`);
+    if (h.decision.play === "wait" && h.decision.revisit_at) parts.push(`It suggested waiting until ${h.decision.revisit_at.slice(0, 10)}.`);
+  }
+  return parts.join(" ");
+}
