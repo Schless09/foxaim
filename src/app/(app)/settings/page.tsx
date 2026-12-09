@@ -84,7 +84,7 @@ export default async function SettingsPage() {
 
         <Section title="Workspace" description="Applies to everyone in this workspace">
           <div className="p-5">
-            <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14, default_contact_scope: settings?.default_contact_scope === "campaign_and_list" ? "campaign_and_list" : "all", contact_cooldown_days: settings?.contact_cooldown_days ?? 45 }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
+            <WorkspaceSettingsForm initial={{ test_mode: Boolean(settings?.test_mode), default_timezone: settings?.default_timezone ?? "UTC", webhook_retention_days: settings?.webhook_retention_days ?? 14, default_contact_scope: settings?.default_contact_scope === "campaign_and_list" ? "campaign_and_list" : "all", contact_cooldown_days: settings?.contact_cooldown_days ?? 15 }} canEdit={isAdmin} liveMode={e.UNIPILE_MODE === "live"} />
           </div>
         </Section>
 

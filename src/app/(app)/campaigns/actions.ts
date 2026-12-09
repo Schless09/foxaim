@@ -20,6 +20,8 @@ import type { Campaign } from "@/lib/db/types";
 import { holdEmailJobs, resumeEmailHeldProspects } from "@/lib/campaigns/email-hold";
 import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience";
 import { loadProspectSample } from "@/lib/campaigns/builder-data";
+import { loadHandoffTargets } from "@/lib/handoffs/targets";
+import { queueManualHandoffs } from "@/lib/handoffs";
 
 const audience = z.enum(CAMPAIGN_AUDIENCES, { error: AUDIENCE_REQUIRED });
 
@@ -327,6 +329,30 @@ export const removeCampaignProspects = action(z.object({ id: z.string().uuid(), 
   refresh(id);
   return { ok: true };
 });
+
+/**
+ * Moves people to one or more other FoxAim campaigns of the company. Each lead
+ * and target is queued on the Hand-offs page for approval; they stay in this
+ * campaign until a hand-off is approved.
+ */
+export const moveCampaignProspects = action(
+  z.object({
+    id: z.string().uuid(),
+    campaignProspectIds: z.array(z.string().uuid()).min(1).max(200),
+    targetIds: z.array(z.string().uuid()).min(1, "Choose at least one campaign").max(5),
+    note: z.string().trim().max(500).optional(),
+  }),
+  async ({ id, campaignProspectIds, targetIds, note }) => {
+    const { campaign, workspace, user } = await loadCampaign(id);
+    const allowed = new Set((await loadHandoffTargets(workspace.company_id, id)).map((t) => t.id));
+    if (!targetIds.every((t) => allowed.has(t))) throw new UserFacingError("You can only move leads to open campaigns you manage in this company");
+    const r = await queueManualHandoffs({ workspaceId: workspace.id, userId: user.id, campaignProspectIds, targetIds, note });
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "handoff.move_requested", entityType: "campaign", entityId: campaign.id, metadata: { targets: targetIds, queued: r.queued, already: r.alreadyQueued, skipped: r.skipped } });
+    revalidatePath("/handoffs");
+    refresh(id);
+    return { queued: r.queued, alreadyQueued: r.alreadyQueued, skipped: r.skipped };
+  },
+);
 
 /** Prospects the builder's review step checks for missing variables and email addresses. Loaded only when that step opens. */
 export const loadReviewSample = action(z.object({ id: z.string().uuid() }), async ({ id }) => {

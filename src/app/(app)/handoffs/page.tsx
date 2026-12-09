@@ -6,6 +6,7 @@ import { hasRole } from "@/lib/db/types";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { HandoffList, type HandoffView } from "./handoff-list";
 import { SlackRepostButton } from "./slack-button";
+import { loadHandoffTargets } from "@/lib/handoffs/targets";
 
 export const metadata: Metadata = { title: "Hand-offs" };
 
@@ -34,6 +35,13 @@ export default async function HandoffsPage() {
     ((targetRows ?? []) as unknown as { id: string; name: string; workspaces: { name: string } }[]).map((t) => [t.id, `${t.name} (${t.workspaces.name})`]),
   );
 
+  // Who asked for each manual move.
+  const movers = [...new Set(rows.filter((r) => r.source === "manual" && r.requested_by).map((r) => r.requested_by as string))];
+  const { data: moverRows } = movers.length ? await createAdminClient().from("profiles").select("id, full_name, email").in("id", movers) : { data: [] };
+  const moverName = new Map(((moverRows ?? []) as { id: string; full_name: string | null; email: string | null }[]).map((m) => [m.id, m.full_name?.trim() || m.email || "A teammate"]));
+  const canDecide = hasRole(workspace.role, "member");
+  const targets = canDecide ? await loadHandoffTargets(workspace.company_id) : [];
+
   const convFor = (accountId: string | null, prospectId: string) => (convs ?? []).find((c) => c.account_id === accountId && c.prospect_id === prospectId)?.id ?? null;
 
   const items: HandoffView[] = rows.map((r) => {
@@ -56,6 +64,9 @@ export default async function HandoffsPage() {
       provider: (r.provider as string | null) ?? "aimfox",
       targetName: targetName.get(r.target_campaign_id as string) ?? null,
       conversationId: convFor(r.account_id, r.prospect_id),
+      source: (r.source as string | null) === "manual" ? "manual" : "step",
+      movedBy: r.source === "manual" ? (moverName.get(r.requested_by as string) ?? "A teammate") : null,
+      note: (r.note as string | null) ?? null,
     };
   });
 
@@ -63,13 +74,13 @@ export default async function HandoffsPage() {
     <PageBody>
       <PageHeader
         title="Hand-offs"
-        description="Leads who accepted an invitation and stayed quiet. Approve to add them to the campaign set on the hand-off step (in Aimfox, or another FoxAim campaign); dismiss to keep them here. Nothing is handed off without your approval."
+        description="Leads who accepted an invitation and stayed quiet, and leads a teammate moved to another campaign. Approve to add them to the campaign shown (in Aimfox, or another FoxAim campaign), or send them elsewhere; dismiss to keep them where they are. Nothing is handed off without your approval."
         actions={hasRole(workspace.role, "member") ? <SlackRepostButton count={items.filter((i) => i.status === "pending").length} /> : undefined}
       />
       {items.length === 0 ? (
-        <EmptyState icon={Forward} title="No hand-offs waiting" description="Add a “Hand off” step to a campaign's “When they accept” steps. Leads who don't reply in time show up here." />
+        <EmptyState icon={Forward} title="No hand-offs waiting" description="Add a “Hand off” step to a campaign's “When they accept” steps, or select leads on a campaign's Prospects tab and choose “Move to…”. They show up here for approval." />
       ) : (
-        <HandoffList items={items} canDecide={hasRole(workspace.role, "member")} />
+        <HandoffList items={items} canDecide={canDecide} targets={targets} />
       )}
     </PageBody>
   );

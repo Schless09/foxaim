@@ -13,11 +13,12 @@ import { logger } from "@/lib/logger";
 import { recordActivity } from "@/lib/audit";
 import { instantlyCall, InstantlyError } from "./client";
 
-export type RemovalReason = "accepted_on_linkedin" | "replied_on_linkedin" | "messaged_on_linkedin";
+export type RemovalReason = "accepted_on_linkedin" | "replied_on_linkedin" | "messaged_on_linkedin" | "moved_to_campaign";
 export const REMOVAL_LABEL: Record<RemovalReason, string> = {
   accepted_on_linkedin: "accepted on LinkedIn",
   replied_on_linkedin: "replied on LinkedIn",
   messaged_on_linkedin: "messaged on LinkedIn",
+  moved_to_campaign: "moved to another campaign",
 };
 /** Removals retried this many times (rate limits, outages) before giving up. */
 export const MAX_REMOVE_ATTEMPTS = 8;

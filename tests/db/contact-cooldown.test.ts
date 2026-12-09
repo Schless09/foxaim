@@ -38,8 +38,8 @@ describe.skipIf(!dbEnabled)("contact cooldown (one person, one sender account at
   });
   afterAll(async () => db?.drop());
 
-  it("defaults to 45 days and can't be set above 45", async () => {
-    expect((await pool.query("select contact_cooldown_days from workspace_settings where workspace_id = $1", [ws])).rows[0].contact_cooldown_days).toBe(45);
+  it("defaults to 15 days and can't be set above 45", async () => {
+    expect((await pool.query("select contact_cooldown_days from workspace_settings where workspace_id = $1", [ws])).rows[0].contact_cooldown_days).toBe(15);
     await expect(pool.query("update workspace_settings set contact_cooldown_days = 46 where workspace_id = $1", [ws])).rejects.toThrow(/check/);
   });
 
@@ -53,7 +53,7 @@ describe.skipIf(!dbEnabled)("contact cooldown (one person, one sender account at
     const r = await claim(id);
     expect(r).toMatchObject({ ok: false, reason: "recently_contacted", final: true, contacted_by: "Amy Junior" });
     expect((await pool.query("select status from sending_jobs where id = $1", [id])).rows[0].status).toBe("cancelled");
-    expect((await pool.query("select status, last_error from campaign_prospects where id = $1", [cp])).rows[0]).toEqual({ status: "skipped", last_error: "Already contacted by Amy Junior in the last 45 days" });
+    expect((await pool.query("select status, last_error from campaign_prospects where id = $1", [cp])).rows[0]).toEqual({ status: "skipped", last_error: "Already contacted by Amy Junior in the last 15 days" });
   });
 
   it("allows the same account's follow-ups, relationship-owner requests and profile visits", async () => {
@@ -91,8 +91,39 @@ describe.skipIf(!dbEnabled)("contact cooldown (one person, one sender account at
     try {
       expect((await claim(await job(dan, q))).ok).toBe(true);
     } finally {
-      await pool.query("update workspace_settings set contact_cooldown_days = 45 where workspace_id = $1", [ws]);
+      await pool.query("update workspace_settings set contact_cooldown_days = 15 where workspace_id = $1", [ws]);
     }
+  });
+
+  it("lets an enrollment created by an approved hand-off through", async () => {
+    const sdr = await account("Sam SDR");
+    const manager = await account("Nina Manager");
+    const p = await prospect();
+    const source = await enroll(p, sdr);
+    await job(sdr, p, { status: "succeeded", claimedAt: "2026-12-01T10:00:00Z", cp: source });
+    const target = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'Hiring manager','active') returning id", [ws])).rows[0].id;
+    const handoff = (await pool.query(
+      "insert into handoffs (workspace_id, campaign_id, campaign_prospect_id, prospect_id, account_id, provider, source, target_campaign_id, key_env, profile_url, status) values ($1,$2,$3,$4,$5,'foxaim','manual',$6,'FOXAIM','p','sent') returning id",
+      [ws, campaign, source, p, sdr, target],
+    )).rows[0].id;
+    const moved = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status, handoff_id) values ($1,$2,$3,$4,'pending',$5) returning id", [ws, target, p, manager, handoff])).rows[0].id;
+    expect((await claim(await job(manager, p, { cp: moved }))).ok).toBe(true);
+    // The same person in an ordinary enrollment is still blocked.
+    const other = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'Other','active') returning id", [ws])).rows[0].id;
+    const plain = (await pool.query("insert into campaign_prospects (workspace_id, campaign_id, prospect_id, assigned_account_id, status) values ($1,$2,$3,$4,'pending') returning id", [ws, other, p, manager])).rows[0].id;
+    expect((await claim(await job(manager, p, { cp: plain }))).reason).toBe("recently_contacted");
+  });
+
+  it("allows only FoxAim targets for manual hand-offs, one open move per target", async () => {
+    const sdr = await account("Sid");
+    const p = await prospect();
+    const cp = await enroll(p, sdr);
+    const target = (await pool.query("insert into campaigns (workspace_id, name, status) values ($1,'Target','active') returning id", [ws])).rows[0].id;
+    const insert = (provider: string, keyEnv: string) =>
+      pool.query("insert into handoffs (workspace_id, campaign_id, campaign_prospect_id, prospect_id, provider, source, target_campaign_id, key_env, profile_url) values ($1,$2,$3,$4,$5,'manual',$6,$7,'p')", [ws, campaign, cp, p, provider, target, keyEnv]);
+    await expect(insert("aimfox", "AIMFOX_API_KEY")).rejects.toThrow(/handoffs_manual_foxaim_check/);
+    await insert("foxaim", "FOXAIM");
+    await expect(insert("foxaim", "FOXAIM")).rejects.toThrow(/handoffs_manual_open_idx/);
   });
 
   it("lets only one of several accounts through when they claim the same person at once", async () => {

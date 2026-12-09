@@ -1,8 +1,6 @@
 import { notFound, redirect } from "next/navigation";
-import { getWorkspaces, requirePageContext } from "@/lib/auth/context";
-import { hasRole } from "@/lib/db/types";
-import type { HandoffTarget } from "@/lib/handoffs/shared";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { requirePageContext } from "@/lib/auth/context";
+import { loadHandoffTargets } from "@/lib/handoffs/targets";
 import type { AccountSettings, Campaign, CampaignStep, EmailAccount, LinkedInAccount, Template } from "@/lib/db/types";
 import { CampaignBuilder } from "@/components/campaign/builder";
 import { classifierMode } from "@/lib/ai/reply-classifier";
@@ -20,19 +18,7 @@ export default async function EditCampaignPage({ params, searchParams }: PagePro
   if (["completed", "archived"].includes(campaign.status as string)) redirect(`/campaigns/${id}`);
 
   // Campaigns a hand-off step may target: open campaigns in workspaces of this company that the editor manages.
-  const handoffTargetsPromise = (async (): Promise<HandoffTarget[]> => {
-    const managed = (await getWorkspaces()).filter((w) => w.company_id === workspace.company_id && hasRole(w.role, "manager"));
-    const { data: targetRows } = await createAdminClient()
-      .from("campaigns")
-      .select("id, name, status, workspace_id")
-      .in("workspace_id", managed.map((w) => w.id))
-      .is("deleted_at", null)
-      .in("status", ["draft", "active", "paused"])
-      .neq("id", id)
-      .order("name");
-    const wsName = new Map(managed.map((w) => [w.id, w.name]));
-    return ((targetRows ?? []) as { id: string; name: string; status: string; workspace_id: string }[]).map((t) => ({ id: t.id, name: t.name, status: t.status, workspace: wsName.get(t.workspace_id) ?? "" }));
-  })();
+  const handoffTargetsPromise = loadHandoffTargets(workspace.company_id, id);
 
   const [{ data: steps }, { data: senders }, { data: accounts }, { data: settings }, { data: templates }, { data: tags }, prospectGroups, previewSample, { data: fields }, { data: emailAccounts }, { data: owners }, handoffTargets] = await Promise.all([
     supabase.from("campaign_steps").select("*").eq("campaign_id", id).order("position"),

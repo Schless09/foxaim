@@ -6,7 +6,8 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
-import { clearHandoffNotifications, markHandoffsDecidedInSlack, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
+import { clearHandoffNotifications, markHandoffsDecidedInSlack, queueManualHandoffs, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
+import { loadHandoffTargets } from "@/lib/handoffs/targets";
 
 const ids = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) });
 
@@ -41,7 +42,7 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
   const decided: string[] = [];
   const toSlack: { id: string; status: "sent"; note: string }[] = [];
   for (const h of rows) {
-    if (h.campaign_prospects?.replied_at) {
+    if (h.source !== "manual" && h.campaign_prospects?.replied_at) {
       replied++;
       continue;
     }
@@ -58,6 +59,50 @@ export const approveHandoffs = action(ids, async ({ ids: handoffIds }) => {
   refresh();
   return { sent, replied, errors: [...new Set(errors)] };
 });
+
+/**
+ * Approves hand-offs to other campaigns than the ones queued: each lead is
+ * added to every chosen FoxAim campaign right away (one approved hand-off per
+ * target, so each is on record), and the original hand-off is closed.
+ */
+export const redirectHandoffs = action(
+  ids.extend({ targetIds: z.array(z.string().uuid()).min(1, "Choose at least one campaign").max(5), note: z.string().trim().max(500).optional() }),
+  async ({ ids: handoffIds, targetIds, note }) => {
+    const { rows, user, workspace } = await loadDecidable(handoffIds);
+    const allowed = new Set((await loadHandoffTargets(workspace.company_id)).map((t) => t.id));
+    if (!targetIds.every((t) => allowed.has(t))) throw new UserFacingError("You can only hand off to open campaigns you manage in this company");
+    await enforceRateLimit(`handoff:${user.id}`, 50, 60);
+    const admin = createAdminClient();
+    let sent = 0;
+    const errors: string[] = [];
+    const closed: string[] = [];
+    for (const h of rows) {
+      const q = await queueManualHandoffs({ workspaceId: workspace.id, userId: user.id, campaignProspectIds: [h.campaign_prospect_id], targetIds, note, announce: false });
+      const { data: created } = q.handoffIds.length ? await admin.from("handoffs").select("*").in("id", q.handoffIds) : { data: [] };
+      let any = false;
+      for (const m of (created ?? []) as HandoffRow[]) {
+        const r = await sendHandoff(m, user.id);
+        if (r.ok) {
+          sent++;
+          any = true;
+        } else errors.push(r.error);
+        await audit({ workspaceId: workspace.id, actorId: user.id, action: r.ok ? "handoff.sent" : "handoff.failed", entityType: "handoff", entityId: m.id, metadata: { target: m.target_campaign_id, redirected_from: h.id, ...(r.ok ? {} : { error: r.error }) } });
+      }
+      if (any || q.alreadyQueued) {
+        await admin
+          .from("handoffs")
+          .update({ status: "dismissed", decided_by: user.id, decided_at: new Date().toISOString(), response: { redirected_to: targetIds } })
+          .eq("id", h.id)
+          .in("status", ["pending", "failed"]);
+        closed.push(h.id);
+      }
+    }
+    await clearHandoffNotifications(workspace.id, closed);
+    await markHandoffsDecidedInSlack(closed.map((id) => ({ id, status: "sent" as const, note: "sent to other campaigns instead" })), user.id);
+    refresh();
+    return { sent, errors: [...new Set(errors)] };
+  },
+);
 
 /** Dismisses hand-offs: the leads stay with you and are never sent to Aimfox. */
 export const dismissHandoffs = action(ids, async ({ ids: handoffIds }) => {

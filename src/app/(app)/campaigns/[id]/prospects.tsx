@@ -13,7 +13,9 @@ import { ProspectStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import type { CpStatus } from "@/lib/db/types";
 import { prospectDisplayName } from "@/lib/prospects/display-name";
-import { assignProspects, removeCampaignProspects } from "../actions";
+import { assignProspects, moveCampaignProspects, removeCampaignProspects } from "../actions";
+import { MoveToCampaignDialog } from "@/components/campaign/move-dialog";
+import type { HandoffTarget } from "@/lib/handoffs/shared";
 import { inStage, STAGE_LABEL, type ProspectStage } from "./stages";
 
 /** The connection request a prospect got (or is queued to get); note is the text exactly as sent. */
@@ -49,8 +51,9 @@ function InviteCell({ invite, name }: { invite: Invite | null; name: string }) {
   );
 }
 
-export function CampaignProspects({ campaignId, stage, intent, rows, senders, canManage }: { campaignId: string; stage: ProspectStage; intent: { value: string; label: string } | null; rows: Row[]; senders: { id: string; name: string }[]; canManage: boolean }) {
+export function CampaignProspects({ campaignId, stage, intent, rows, senders, canManage, moveTargets = [] }: { campaignId: string; stage: ProspectStage; intent: { value: string; label: string } | null; rows: Row[]; senders: { id: string; name: string }[]; canManage: boolean; moveTargets?: HandoffTarget[] }) {
   const router = useRouter();
+  const [moving, setMoving] = useState(false);
   const [status, setStatus] = useState("all");
   const [sender, setSender] = useState("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -99,6 +102,7 @@ export function CampaignProspects({ campaignId, stage, intent, rows, senders, ca
                 <SelectItem value="none">Unassign</SelectItem>
               </SelectContent>
             </Select>
+            <Button variant="outline" size="sm" disabled={pending || selected.size > 200} title={selected.size > 200 ? "Move up to 200 at a time" : undefined} onClick={() => setMoving(true)}>Move to…</Button>
             <Button variant="ghost" size="sm" className="text-destructive" disabled={pending} onClick={() => start(async () => {
               const r = await removeCampaignProspects({ id: campaignId, campaignProspectIds: [...selected] });
               if (r.ok) toast.success("Removed from campaign"); else toast.error(r.error);
@@ -108,6 +112,24 @@ export function CampaignProspects({ campaignId, stage, intent, rows, senders, ca
           </div>
         )}
       </div>
+      <MoveToCampaignDialog
+        open={moving}
+        onOpenChange={setMoving}
+        targets={moveTargets}
+        count={selected.size}
+        title={`Move ${selected.size === 1 ? "1 lead" : `${selected.size} leads`} to other campaigns`}
+        description="Each campaign you choose gets a hand-off on the Hand-offs page. Once one is approved, the lead leaves this campaign and the new campaign's senders take over."
+        submitLabel="Queue for approval"
+        onSubmit={async (targetIds, note) => {
+          const r = await moveCampaignProspects({ id: campaignId, campaignProspectIds: [...selected], targetIds, note: note || undefined });
+          if (!r.ok) return r.error;
+          const { queued, alreadyQueued, skipped } = r.data;
+          toast.success(`${queued} hand-off${queued === 1 ? "" : "s"} waiting for approval${alreadyQueued ? ` · ${alreadyQueued} already waiting` : ""}${skipped ? ` · ${skipped} skipped` : ""}`, { action: { label: "Review", onClick: () => router.push("/handoffs") } });
+          setSelected(new Set());
+          router.refresh();
+          return null;
+        }}
+      />
       <div className="overflow-x-auto rounded-xl border bg-card">
         <Table>
           <TableHeader>

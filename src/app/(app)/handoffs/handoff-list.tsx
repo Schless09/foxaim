@@ -2,12 +2,14 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
-import { AlertTriangle, Check, ExternalLink, Inbox, Loader2, X } from "lucide-react";
+import { AlertTriangle, Check, ExternalLink, Forward, Inbox, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { approveHandoffs, dismissHandoffs } from "./actions";
+import { MoveToCampaignDialog } from "@/components/campaign/move-dialog";
+import type { HandoffTarget } from "@/lib/handoffs/shared";
+import { approveHandoffs, dismissHandoffs, redirectHandoffs } from "./actions";
 
 export type HandoffView = {
   id: string;
@@ -27,14 +29,22 @@ export type HandoffView = {
   provider: string;
   /** FoxAim targets: "<campaign> (<workspace>)". */
   targetName: string | null;
+  /** "step": a hand-off step queued it; "manual": a teammate moved the lead. */
+  source: "step" | "manual";
+  movedBy: string | null;
+  note: string | null;
 };
 
 const ago = (iso: string | null) => (iso ? `${formatDistanceToNowStrict(new Date(iso))} ago` : null);
 
-export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDecide: boolean }) {
+export function HandoffList({ items, canDecide, targets }: { items: HandoffView[]; canDecide: boolean; targets: HandoffTarget[] }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, start] = useTransition();
-  const decidable = items.filter((i) => !i.repliedAt);
+  /** Hand-offs being sent to other campaigns than queued. */
+  const [redirecting, setRedirecting] = useState<string[] | null>(null);
+  // A lead who replied is only handed off when a teammate moved them on purpose.
+  const blocked = (i: HandoffView) => i.source === "step" && Boolean(i.repliedAt);
+  const decidable = items.filter((i) => !blocked(i));
   const allOn = decidable.length > 0 && decidable.every((i) => selected.has(i.id));
 
   const toggle = (id: string) => setSelected((s) => {
@@ -71,13 +81,31 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
           <span className="text-muted-foreground">{selected.size ? `${selected.size} selected` : `${items.length} waiting`}</span>
           <div className="ml-auto flex gap-2">
             <Button size="sm" variant="outline" disabled={pending || selected.size === 0} onClick={() => dismiss([...selected])}><X /> Dismiss</Button>
+            <Button size="sm" variant="outline" disabled={pending || selected.size === 0 || selected.size > 50} onClick={() => setRedirecting([...selected])}><Forward /> Send elsewhere…</Button>
             <Button size="sm" disabled={pending || selected.size === 0} onClick={() => approve([...selected])}>{pending ? <Loader2 className="animate-spin" /> : <Check />} Approve hand-off</Button>
           </div>
         </div>
       )}
+      <MoveToCampaignDialog
+        open={redirecting !== null}
+        onOpenChange={(o) => !o && setRedirecting(null)}
+        targets={targets}
+        count={redirecting?.length ?? 0}
+        title="Send to other campaigns"
+        description="Approve the hand-off to the campaigns you choose instead of the one queued. Each lead is added to every campaign you pick, right away, and leaves the campaign they came from."
+        submitLabel="Approve to these campaigns"
+        onSubmit={async (targetIds, note) => {
+          const r = await redirectHandoffs({ ids: redirecting ?? [], targetIds, note: note || undefined });
+          if (!r.ok) return r.error;
+          if (r.data.sent) toast.success(`${r.data.sent} hand-off${r.data.sent === 1 ? "" : "s"} approved`);
+          for (const e of r.data.errors) toast.error(e);
+          setSelected(new Set());
+          return null;
+        }}
+      />
       {items.map((h) => (
         <div key={h.id} className={cn("flex items-start gap-3 rounded-xl border bg-card p-4", h.status === "failed" && "border-destructive/40")}>
-          {canDecide && <Checkbox className="mt-1" disabled={Boolean(h.repliedAt)} checked={selected.has(h.id)} onCheckedChange={() => toggle(h.id)} aria-label={`Select ${h.name}`} />}
+          {canDecide && <Checkbox className="mt-1" disabled={blocked(h)} checked={selected.has(h.id)} onCheckedChange={() => toggle(h.id)} aria-label={`Select ${h.name}`} />}
           {h.avatarUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={h.avatarUrl} alt="" className="size-10 shrink-0 rounded-full object-cover" />
@@ -93,25 +121,29 @@ export function HandoffList({ items, canDecide }: { items: HandoffView[]; canDec
             </div>
             {h.headline && <p className="truncate text-xs text-muted-foreground">{h.headline}</p>}
             <p className="text-xs text-muted-foreground">
-              Accepted {h.sender ? <><span className="font-medium text-brand">{h.sender}</span>&apos;s invitation</> : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}
+              {h.source === "manual"
+                ? <>Moved by <span className="font-medium text-brand">{h.movedBy}</span>{h.sender ? <> · was with <span className="font-medium">{h.sender}</span></> : null} · {ago(h.queuedAt)}</>
+                : <>Accepted {h.sender ? <><span className="font-medium text-brand">{h.sender}</span>&apos;s invitation</> : "the invitation"}{h.connectedAt ? ` ${ago(h.connectedAt)}` : ""}</>}
               {h.campaign && <> · <Link href={`/campaigns/${h.campaign.id}`} className="hover:underline">{h.campaign.name}</Link></>}
               {" · "}to {h.provider === "foxaim"
                 ? <>FoxAim campaign <span className="font-medium">{h.targetName ?? h.targetCampaignId.slice(0, 8)}</span></>
                 : <>Aimfox campaign <span className="font-mono">{h.targetCampaignId.slice(0, 8)}</span></>}
             </p>
+            {h.note && <p className="text-xs text-muted-foreground">Note: “{h.note}”</p>}
             {h.error && <p className="text-xs text-destructive">{h.error}</p>}
           </div>
           <div className="flex shrink-0 gap-1">
             {h.conversationId && (
               <Button asChild size="sm" variant="ghost"><Link href={`/unibox?c=${h.conversationId}`}><Inbox /> Unibox</Link></Button>
             )}
-            {canDecide && !h.repliedAt && (
+            {canDecide && !blocked(h) && (
               <>
                 <Button size="sm" variant="ghost" disabled={pending} onClick={() => dismiss([h.id])} aria-label="Dismiss"><X /></Button>
+                <Button size="sm" variant="outline" disabled={pending} onClick={() => setRedirecting([h.id])}>Send elsewhere…</Button>
                 <Button size="sm" disabled={pending} onClick={() => approve([h.id])}>{h.status === "failed" ? "Retry" : "Approve"}</Button>
               </>
             )}
-            {canDecide && h.repliedAt && <Button size="sm" variant="ghost" disabled={pending} onClick={() => dismiss([h.id])}>Dismiss</Button>}
+            {canDecide && blocked(h) && <Button size="sm" variant="ghost" disabled={pending} onClick={() => dismiss([h.id])}>Dismiss</Button>}
           </div>
         </div>
       ))}
