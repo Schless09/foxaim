@@ -1,4 +1,5 @@
 "use server";
+import { enrollProspects } from "@/lib/prospects/ingest";
 import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -430,19 +431,12 @@ export const addExistingProspects = action(z.object({ id: z.string().uuid(), tag
     const { data } = await supabase.from("prospects").select("id").eq("workspace_id", workspace.id).is("deleted_at", null).limit(10000);
     ids = (data ?? []).map((d) => d.id as string);
   }
-  let added = 0;
-  for (let i = 0; i < ids.length; i += 500) {
-    const chunk = ids.slice(i, i + 500);
-    const { data } = await supabase
-      .from("campaign_prospects")
-      .upsert(chunk.map((prospect_id) => ({ workspace_id: workspace.id, campaign_id: id, prospect_id, status: "unassigned" })), { onConflict: "campaign_id,prospect_id", ignoreDuplicates: true })
-      .select("id");
-    added += data?.length ?? 0;
-  }
+  // Leaves out anyone who already replied to us (FoxAim, Aimfox or Instantly).
+  const r = await enrollProspects(supabase, workspace.id, id, ids, { campaignChecked: true });
   if (campaign.status === "active") await assignUnassigned(campaign);
   refresh(id);
   const recentlyContacted = (await findRecentContacts(createAdminClient(), workspace.id, ids)).matches.size;
-  return { added, skipped: ids.length - added, recentlyContacted };
+  return { added: r.added, skipped: ids.length - r.added - r.skippedReplied, skippedReplied: r.skippedReplied, recentlyContacted };
 });
 
 /**

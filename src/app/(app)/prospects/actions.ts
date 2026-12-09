@@ -34,7 +34,7 @@ export const importProspectsBatch = action(
     const plan = buildImportPlan(rows, mapping as ColumnMapping);
     const errors = plan.errors.map((e) => ({ row: e.row + rowOffset, error: e.error }));
     const valid = plan.valid;
-    const result = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, firstDegree: 0, recentlyContacted: 0, duplicatesInBatch: plan.duplicatesInFile.length, errors };
+    const result = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, skippedReplied: 0, firstDegree: 0, recentlyContacted: 0, duplicatesInBatch: plan.duplicatesInFile.length, errors };
     if (valid.length === 0) return result;
     if (campaignId) {
       // Report leads a teammate is already connected to; the campaign page offers to move them.
@@ -49,6 +49,7 @@ export const importProspectsBatch = action(
     result.existing = r.existing;
     result.addedToCampaign = r.addedToCampaign;
     result.alreadyInCampaign = r.alreadyInCampaign;
+    result.skippedReplied = r.skippedReplied;
     await audit({ workspaceId: workspace.id, actorId: user.id, action: "prospects.imported", entityType: "campaign", entityId: campaignId, metadata: { created: result.created, existing: result.existing, errors: errors.length } });
     revalidatePath("/prospects");
     return result;
@@ -92,7 +93,7 @@ export const addProspectsToCampaign = action(
       const recent = await findRecentContacts(createAdminClient(), workspace.id, requested);
       ids = requested.filter((id) => { const r = recent.matches.get(id); return !r || senders.has(r.accountId); });
       skippedRecent = requested.length - ids.length;
-      if (ids.length === 0) return { added: 0, skipped: 0, skippedFirstDegree: 0, skippedRecent, split: null };
+      if (ids.length === 0) return { added: 0, skipped: 0, skippedFirstDegree: 0, skippedRecent, skippedReplied: 0, split: null };
     }
     let warm = new Set<string>();
     if (firstDegree !== "keep") {
@@ -100,14 +101,18 @@ export const addProspectsToCampaign = action(
       warm = new Set(tc.matches.keys());
     }
     const cold = ids.filter((id) => !warm.has(id));
-    const r = cold.length ? await enrollProspects(supabase, workspace.id, campaignId, cold) : { added: 0, alreadyInCampaign: 0, skipped: 0 };
+    const r = cold.length ? await enrollProspects(supabase, workspace.id, campaignId, cold) : { added: 0, alreadyInCampaign: 0, skipped: 0, skippedReplied: 0 };
     let split: { campaignId: string; campaignName: string; created: boolean; moved: number } | null = null;
     if (firstDegree === "split" && warm.size) {
       const s = await splitWarmLeads(supabase, createAdminClient(), { workspaceId: workspace.id, sourceCampaignId: campaignId, prospectIds: [...warm], createdBy: user.id });
       // Leads whose connected teammates can't send right now stay in the original campaign.
       const moved = new Set(s.assignments.map((a) => a.prospect_id));
       const rest = [...warm].filter((id) => !moved.has(id));
-      if (rest.length) r.added += (await enrollProspects(supabase, workspace.id, campaignId, rest)).added;
+      if (rest.length) {
+        const e = await enrollProspects(supabase, workspace.id, campaignId, rest);
+        r.added += e.added;
+        r.skippedReplied += e.skippedReplied;
+      }
       if (s.campaign) {
         split = { campaignId: s.campaign.id, campaignName: s.campaign.name, created: s.campaign.created, moved: s.moved };
         await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.first_degree_split", entityType: "campaign", entityId: campaignId, metadata: { target: s.campaign.id, moved: s.moved } });
@@ -115,7 +120,7 @@ export const addProspectsToCampaign = action(
     }
     revalidatePath("/prospects");
     revalidatePath("/campaigns");
-    return { added: r.added, skipped: ids.length - r.added - (split?.moved ?? 0) - (firstDegree === "skip" ? warm.size : 0), skippedFirstDegree: firstDegree === "skip" ? warm.size : 0, skippedRecent, split };
+    return { added: r.added, skipped: ids.length - r.added - r.skippedReplied - (split?.moved ?? 0) - (firstDegree === "skip" ? warm.size : 0), skippedFirstDegree: firstDegree === "skip" ? warm.size : 0, skippedRecent, skippedReplied: r.skippedReplied, split };
   },
 );
 

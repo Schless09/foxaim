@@ -277,7 +277,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
   const cold = plan.valid.filter((c) => !warmUrls.has(c.linkedin_url_normalized));
   const source = ctx.client === "unknown" ? "api" : `api:${ctx.client}`.slice(0, 64);
 
-  let result: IngestResult = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, prospectIds: [] };
+  let result: IngestResult = { created: 0, existing: 0, addedToCampaign: 0, alreadyInCampaign: 0, skippedReplied: 0, prospectIds: [] };
   if (cold.length) {
     result = await ingestProspects(ctx.db, cold, { workspaceId: ctx.workspaceId, campaignId: campaign.id, tagName: input.tag, source, dryRun });
   }
@@ -314,6 +314,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
         const e = await enrollProspects(ctx.db, ctx.workspaceId, campaign.id, fallback, { campaignChecked: true });
         result.addedToCampaign += e.added;
         result.alreadyInCampaign += e.alreadyInCampaign;
+        result.skippedReplied += e.skippedReplied;
       }
     }
   }
@@ -341,6 +342,7 @@ export async function addProspectsToCampaign(ctx: Ctx, campaignId: string, input
     existing: result.existing,
     added_to_campaign: result.addedToCampaign,
     already_in_campaign: result.alreadyInCampaign,
+    skipped_already_replied: result.skippedReplied,
     missing_variables: missing.length,
     first_degree: firstDegree.count,
     recently_contacted: recentSummary.count,

@@ -410,10 +410,16 @@ export async function sendFoxaimHandoff(h: HandoffRow, userId: string): Promise<
     result = await ingestProspects(
       admin,
       [{ first_name: p.first_name, last_name: p.last_name, linkedin_url: p.linkedin_url, linkedin_url_normalized: normalizedUrl, public_identifier: publicIdentifier, company: p.company, job_title: p.job_title, email: p.email, custom }],
-      { workspaceId: t.workspace_id, campaignId: t.id, source: "handoff" },
+      // A teammate's move is deliberate; an automatic hand-off never reaches someone who already replied.
+      { workspaceId: t.workspace_id, campaignId: t.id, source: "handoff", allowReplied: h.source === "manual" },
     );
   } catch (e) {
     return { ok: false, error: `Could not add the lead to “${t.name}”: ${(e as Error).message}` }; // stays pending: retry
+  }
+  if (result.skippedReplied) {
+    const error = "They already replied to us in another campaign, so they weren't handed off. Answer them in the Unibox.";
+    await admin.from("handoffs").update({ status: "dismissed", error, ...decided }).eq("id", h.id).in("status", ["pending", "failed"]);
+    return { ok: false, error };
   }
   const note = result.addedToCampaign ? `Added to “${t.name}”` : `Already in “${t.name}”`;
   const targetProspectId = result.prospectIds[0] ?? null;

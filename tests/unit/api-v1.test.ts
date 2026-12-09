@@ -135,7 +135,7 @@ describe("POST /api/v1/campaigns/:id/prospects", () => {
     const body = await res.json();
     expect(body.summary).toEqual({
       received: 5, valid: 3, invalid: 1, duplicates_in_request: 1, created: 2, existing: 1,
-      added_to_campaign: 2, already_in_campaign: 1, missing_variables: 2, first_degree: 0, recently_contacted: 0,
+      added_to_campaign: 2, already_in_campaign: 1, skipped_already_replied: 0, missing_variables: 2, first_degree: 0, recently_contacted: 0,
     });
     expect(body.first_degree).toMatchObject({ count: 0, mode: "keep", suggestion: null });
     expect(body.errors).toEqual([{ index: 3, linkedin_url: "https://example.com/nope", error: "Not a linkedin.com URL: https://example.com/nope" }]);
