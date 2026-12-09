@@ -27,6 +27,8 @@ export type ReplyClassification = {
   intent: ReplyIntent;
   confidence: number;
   summary: string;
+  /** Whether the prospect is waiting on an answer from us. False for sign-offs, thanks, declines, auto-replies. */
+  needs_reply: boolean;
   follow_up_on: string | null;
   referral: { name: string | null; email: string | null; linkedin_url: string | null; title: string | null } | null;
   model: string;
@@ -58,6 +60,7 @@ export const ClassificationSchema = z.object({
   intent: z.enum(REPLY_INTENTS),
   confidence: z.number(),
   summary: z.string(),
+  needs_reply: z.boolean(),
   follow_up_on: z.string().nullable(),
   referral: z
     .object({ name: z.string().nullable(), email: z.string().nullable(), linkedin_url: z.string().nullable(), title: z.string().nullable() })
@@ -87,6 +90,7 @@ When two intents genuinely apply, prefer in this order: unsubscribe, out_of_offi
 
 Fields:
 - confidence: 0 to 1, how sure you are of the intent.
+- needs_reply: true only if the prospect is waiting on a response from us: they asked a question, asked for a call, link, times or details, shared availability, introduced someone, or said something a recruiter or salesperson would be rude to leave unanswered. False when the reply closes or parks the conversation: a thanks, an acknowledgement, a polite sign-off, "keep me in mind", "let's stay in touch", a decline, an unsubscribe or an auto-reply. A reply can be warm and still need no reply.
 - summary: one sentence of at most 20 words for the team, in English, saying what they want. Only state what the conversation actually says; don't claim interest they didn't express.
 - follow_up_on: for not_now or out_of_office, the date they say to come back or they return, as YYYY-MM-DD, resolved against today's date; null when they give none.
 - referral: for referral, the person they point to (null for each detail they don't give); null otherwise.
@@ -234,6 +238,7 @@ export function normalize(o: z.infer<typeof ClassificationSchema>, model: string
     intent: o.intent,
     confidence: Math.min(1, Math.max(0, Number.isFinite(o.confidence) ? o.confidence : 0)),
     summary: o.summary.trim().slice(0, 300),
+    needs_reply: o.needs_reply,
     follow_up_on: o.intent === "not_now" || o.intent === "out_of_office" ? date : null,
     referral: ref,
     model,

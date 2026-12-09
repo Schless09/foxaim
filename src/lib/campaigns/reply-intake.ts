@@ -23,6 +23,8 @@ const OPEN_OR_DONE = ["pending", "in_progress", "waiting_connection", "completed
 const HOT: readonly string[] = ["interested", "question", "referral"];
 /** Replies that get an AI-suggested answer waiting in the Unibox. */
 const DRAFT_FOR: readonly string[] = ["interested", "question"];
+/** How sure the classifier must be that a reply needs no answer before it leaves "Needs reply". */
+const CLEAR_NEEDS_REPLY_CONFIDENCE = 0.7;
 
 export type ReplyIntake = {
   workspaceId: string;
@@ -98,11 +100,12 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
 
   if (r.conversationId) {
     await admin.from("conversations").update({ last_reply_intent: classification.intent }).eq("id", r.conversationId);
+    if (!classification.needs_reply && classification.confidence >= CLEAR_NEEDS_REPLY_CONFIDENCE) await clearNeedsReply(r.conversationId, r.at, r.sourceRef ?? null);
     await admin.from("inbox_events").insert({
       workspace_id: r.workspaceId,
       conversation_id: r.conversationId,
       kind: "reply_classified",
-      detail: { intent: classification.intent, confidence: classification.confidence, summary: classification.summary, follow_up_on: classification.follow_up_on, channel: r.channel, model: classification.model, outcomes: outcomes.map((o) => o.outcome) },
+      detail: { intent: classification.intent, confidence: classification.confidence, summary: classification.summary, needs_reply: classification.needs_reply, follow_up_on: classification.follow_up_on, channel: r.channel, model: classification.model, outcomes: outcomes.map((o) => o.outcome) },
       occurred_at: new Date(Date.parse(r.at) + 1).toISOString(), // right after the message it labels
     });
   }
@@ -125,6 +128,23 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
   }
   await recordActivity({ workspaceId: r.workspaceId, kind: "reply_classified", title: `${who}: ${INTENT_LABEL[classification.intent]}. ${classification.summary}`.slice(0, 300), prospectId: r.prospectId, conversationId: r.conversationId ?? null });
   return { classification, outcomes };
+}
+
+/**
+ * Every inbound message puts the conversation in "Needs reply" when it is stored.
+ * A sign-off, thanks or decline doesn't, so move it back to open, unless a newer
+ * inbound message has arrived since (that one gets its own verdict).
+ */
+async function clearNeedsReply(conversationId: string, at: string, sourceRef: string | null) {
+  const admin = createAdminClient();
+  // LinkedIn intake passes the processing time as `at`; the stored message knows when it was sent.
+  if (sourceRef) {
+    const { data: own } = await admin.from("messages").select("sent_at").eq("conversation_id", conversationId).eq("unipile_message_id", sourceRef).maybeSingle();
+    if (own?.sent_at) at = own.sent_at as string;
+  }
+  const { data: newer } = await admin.from("messages").select("id").eq("conversation_id", conversationId).eq("direction", "inbound").gt("sent_at", at).limit(1);
+  if (newer?.length) return;
+  await admin.from("conversations").update({ status: "open" }).eq("id", conversationId).eq("status", "needs_reply");
 }
 
 /** The conversation before this reply (oldest first), so a short reply is read in context. */

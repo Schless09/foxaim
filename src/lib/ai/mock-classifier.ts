@@ -24,6 +24,7 @@ export function mockClassify(reply: string, today: string): ReplyClassification 
     intent,
     confidence: hit ? 0.5 : 0.2,
     summary: `Keyword match: ${intent.replace("_", " ")}.`,
+    needs_reply: intent === "interested" || intent === "question" || intent === "referral",
     follow_up_on: null,
     referral: intent === "referral" ? { name: null, email, linkedin_url: reply.match(/https?:\/\/(www\.)?linkedin\.com\/in\/[\w-]+/i)?.[0] ?? null, title: null } : null,
     model: "mock",
