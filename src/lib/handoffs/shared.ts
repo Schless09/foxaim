@@ -109,9 +109,14 @@ export function handoffSlackMessage(h: {
   const text = h.movedBy
     ? `${h.movedBy} wants to move ${h.prospectName} from ${h.campaignName} to ${dest}. Approve the hand-off?`
     : `${h.prospectName} accepted${h.senderName ? ` ${h.senderName}'s` : " the"} invitation (${h.campaignName}) and hasn't replied in ${waited}. Approve the hand-off to ${dest}?`;
-  const summary = h.movedBy
-    ? `*${esc(h.movedBy)}* wants to move *${who}* from ${esc(h.campaignName)} to ${esc(dest)}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}${h.note ? `\nNote: “${esc(h.note.slice(0, 300))}”` : ""}\nApprove the hand-off?`
-    : `*${who}* accepted${h.senderName ? ` *${esc(h.senderName)}*'s` : " the"} invitation and hasn't replied in ${waited}.${h.headline ? `\n_${esc(h.headline.slice(0, 150))}_` : ""}\nCampaign: ${esc(h.campaignName)}. Approve the hand-off to ${esc(dest)}?`;
+  const destLabel = dest.replace(/^(the|a) /, "");
+  const title = h.movedBy
+    ? `:arrow_right: *${esc(h.movedBy)}* wants to move *${who}*`
+    : `:wave: *${who}* accepted${h.senderName ? ` *${esc(h.senderName)}*'s` : " the"} invite · no reply in ${waited}`;
+  const fields = [
+    { type: "mrkdwn", text: `*Campaign*\n${esc(h.campaignName)}` },
+    { type: "mrkdwn", text: `*Hand off to*\n${esc(destLabel.charAt(0).toUpperCase() + destLabel.slice(1))}` },
+  ];
   const buttons: unknown[] = h.handoffId
     ? [
         {
@@ -135,14 +140,12 @@ export function handoffSlackMessage(h: {
   return {
     text,
     blocks: [
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: summary,
-        },
-      },
+      { type: "section", text: { type: "mrkdwn", text: title } },
+      ...(h.headline ? [{ type: "context", elements: [{ type: "mrkdwn", text: `_${esc(h.headline.slice(0, 150))}_` }] }] : []),
+      ...(h.note ? [{ type: "context", elements: [{ type: "mrkdwn", text: `:memo: “${esc(h.note.slice(0, 300))}”` }] }] : []),
+      { type: "section", fields },
       { type: "actions", elements: buttons },
+      { type: "divider" },
     ],
   };
 }
@@ -152,8 +155,8 @@ export function handoffSlackMessage(h: {
  * nobody approves the same lead twice.
  */
 export function decidedSlackBlocks(original: unknown[] | undefined, note: string) {
-  const kept = (original ?? []).filter((b) => (b as { type?: string }).type !== "actions");
-  return [...kept, { type: "context", elements: [{ type: "mrkdwn", text: note }] }];
+  const kept = (original ?? []).filter((b) => !["actions", "divider"].includes((b as { type?: string }).type ?? ""));
+  return [...kept, { type: "context", elements: [{ type: "mrkdwn", text: note }] }, { type: "divider" }];
 }
 
 /** The line that replaces a decided hand-off's buttons in Slack. */
