@@ -20,6 +20,7 @@ import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { DRAFT_MODEL, drafterMode, openaiClient } from "@/lib/ai/drafter";
 import { FUNDING_STAGES } from "@/lib/companies/normalize";
+import { shareWithWilbur } from "@/lib/companies/wilbur-share";
 import { employerKey, type Position } from "./positions";
 import {
   mergeBrief,
@@ -43,11 +44,12 @@ type BriefRow = {
 };
 
 const MARKET_COLS =
-  "name, linkedin_key, linkedin_url, funding_stage, total_funding_usd, last_round_type, last_round_amount_usd, last_round_date, employee_count";
+  "id, domain, name, linkedin_key, linkedin_url, funding_stage, total_funding_usd, last_round_type, last_round_amount_usd, last_round_date, employee_count";
 
 /** The market_companies row for this employer: its LinkedIn page, else the only company with that name. */
 export async function marketCompany(
   position: Pick<Position, "company" | "companyKey">,
+  domain?: string | null,
 ): Promise<MarketCompany | null> {
   const admin = createAdminClient();
   const key = position.companyKey?.trim().toLowerCase() || null;
@@ -67,6 +69,19 @@ export async function marketCompany(
           .limit(1);
     if (byKey.data?.[0]) return byKey.data[0] as MarketCompany;
   }
+  if (domain) {
+    // The website the research found: exact, unlike names. Prefer a row with funding data.
+    const { data: byDomain } = await admin
+      .from("market_companies")
+      .select(MARKET_COLS)
+      .is("merged_into", null)
+      .eq("domain", domain)
+      .limit(5);
+    const rows = (byDomain ?? []) as MarketCompany[];
+    const best =
+      rows.find((r) => r.last_round_date || r.funding_stage) ?? rows[0];
+    if (best) return best;
+  }
   const norm = normalizeCompanyName(position.company);
   if (!norm) return null;
   const { data } = await admin
@@ -82,6 +97,7 @@ export async function marketCompany(
 const ResearchSchema = z.object({
   found: z.boolean(),
   summary: z.string().nullable(),
+  domain: z.string().nullable(),
   is_public: z.boolean().nullable(),
   acquired_by: z.string().nullable(),
   funding_stage: z.enum(FUNDING_STAGES).nullable(),
@@ -110,6 +126,7 @@ export const RESEARCH_INSTRUCTIONS = `You research one company for a recruiter d
 Report only facts you found in a source; use null when you couldn't find something. Never guess numbers or dates.
 - Make sure it's the right company: several companies share names. Match the LinkedIn company page, the domain, what the company does and where it is, from the hints. If you can't tell which company it is, set found to false and leave the rest null or empty.
 - summary: one sentence on what the company does.
+- domain: the company's own website domain, like "checksum.ai" (no "www.", no path).
 - Funding: the most recent priced round (type such as "Series A", amount in US dollars, date as YYYY-MM-DD or YYYY-MM), total raised, and the stage. Public companies: is_public true. Acquired: acquired_by.
 - employee_count: the latest figure you can find. headcount_trend: only if a source says it is growing or shrinking (e.g. layoffs, hiring sprees).
 - news: up to 6 items from the last ${NEWS_WINDOW_DAYS} days before today, most important first: funding, layoffs, acquisition (of or by them), leadership changes, notable launches or hiring news. Each with its date, a short factual headline and its URL. Nothing older.
@@ -308,9 +325,11 @@ function toResearch(
       headcountTrend: null,
       news: [],
       sources,
+      domain: null,
     };
   return {
     summary: o.summary?.trim().slice(0, 300) || null,
+    domain: cleanDomain(o.domain),
     isPublic: o.is_public,
     acquiredBy: o.acquired_by?.trim() || null,
     fundingStage: o.funding_stage,
@@ -342,6 +361,17 @@ function toResearch(
       })),
     sources,
   };
+}
+
+/** "https://www.Checksum.ai/about" -> "checksum.ai". Null unless it looks like a domain. */
+export function cleanDomain(d: string | null | undefined): string | null {
+  const s = (d ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, "")
+    .replace(/^www\./, "")
+    .split(/[/?#\s]/)[0];
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s) ? s : null;
 }
 
 const validDate = (d: string | null | undefined) =>
@@ -436,7 +466,7 @@ async function research(
   const linkedinUrl = position.companyKey
     ? `https://www.linkedin.com/company/${position.companyKey}/`
     : null;
-  const [market, web] = await Promise.all([
+  const [byName, web] = await Promise.all([
     marketCompany(position).catch(() => null),
     researchCompany(
       position.company!,
@@ -449,6 +479,14 @@ async function research(
       now,
     ),
   ]);
+  // The domain the search found beats a LinkedIn-id or name match that points elsewhere.
+  const market =
+    web?.domain && byName?.domain !== web.domain
+      ? ((await marketCompany(
+          { company: null, companyKey: null },
+          web.domain,
+        ).catch(() => null)) ?? (byName?.domain ? null : byName))
+      : byName;
   if (!market && !web) {
     // Nothing found (or the search failed): remember it for a day, keep any older brief.
     await admin.from("company_briefs").upsert(
@@ -479,6 +517,13 @@ async function research(
   );
   if (error)
     logger.warn("company.save_failed", { company: key, error: error.message });
+  if (web)
+    await shareWithWilbur(brief, { linkedinUrl, now }).catch((e) =>
+      logger.warn("company.wilbur_share_failed", {
+        company: key,
+        error: (e as Error).message,
+      }),
+    );
   return brief;
 }
 

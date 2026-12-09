@@ -15,6 +15,8 @@ import { findPriorOutreach } from "@/lib/campaigns/prior-outreach";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
 import { loadProfile, refreshProfile, type ProfileRow } from "./profiles";
 import { getCompanyBrief } from "./company";
+import { openRolesAt } from "./open-roles";
+import { renderOpenRoles, type OpenRoles } from "./open-roles-summary";
 import { raiseBucket, renderCompanyBrief, type CompanyBrief } from "./company-brief";
 import { nextAnniversary, profileFacts, seniorityOf, tenureBucket, type ProfileFacts, type Segment } from "./positions";
 
@@ -31,6 +33,8 @@ export type ProspectContext = {
   company: CompanyBrief | null;
   /** Their company's brief is due a web search that couldn't run yet (the engine's per-tick cap). */
   companyPending?: boolean;
+  /** Active job postings at their company (Wilbur's job feed); null when unknown. */
+  openRoles?: OpenRoles | null;
   touches: ContextTouch[];
   connectedTeammates: string[];
   replies: ContextReply[];
@@ -92,11 +96,13 @@ export async function buildProspectContext(args: {
   const { brief: company, pending: companyPending } = await part("company", { brief: null, pending: false }, () =>
     getCompanyBrief({ position: facts.current, hints: { location: profile?.location ?? null }, research: !!args.refresh, now: today }),
   );
+  const openRoles = company?.domain ? await part("roles", null, () => openRolesAt(company.domain, today)) : null;
   return {
     profile,
     facts,
     company,
     companyPending,
+    openRoles,
     segment: { tenure: tenureBucket(facts.monthsAtCompany ?? facts.monthsInRole), seniority: seniorityOf(facts.current?.title ?? prospect.job_title), raise: raiseBucket(company, today) },
     touches,
     connectedTeammates,
@@ -144,7 +150,11 @@ export function renderProspectContext(c: ProspectContext, today: Date): string {
   if (c.profile?.location) out.push(`Location: ${c.profile.location}`);
   if (c.profile?.about) out.push(`About: ${c.profile.about.slice(0, 600)}`);
   out.push(`Segment: ${c.segment.seniority} seniority, ${c.segment.tenure.replace(/_/g, " ")}.`);
-  if (f.current?.company) out.push(renderCompanyBrief(c.company, today));
+  if (f.current?.company) {
+    out.push(renderCompanyBrief(c.company, today));
+    const roles = renderOpenRoles(c.company?.name ?? f.current.company, c.openRoles ?? null);
+    if (roles) out.push(roles);
+  }
 
   out.push(c.touches.length ? "The team's outreach to them so far (newest first):" : "The team's outreach to them so far: none on record.");
   for (const t of c.touches) out.push(`- ${day(t.at)}: ${t.label}${t.campaignName ? ` (${t.campaignName})` : ""}${t.replied ? ", they replied" : ""}${t.preview ? `: "${t.preview.slice(0, 160)}"` : ""}`);

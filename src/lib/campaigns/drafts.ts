@@ -211,7 +211,7 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
       workspace_id: c.workspace_id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id, prospect_id: p.id, account_id: cp.assigned_account_id,
       play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
       segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null, months_at_company: ctx?.facts.monthsAtCompany ?? null, raise: ctx?.segment.raise ?? "unknown" },
-      company: ctx?.company ?? null,
+      company: ctx?.company ? { ...ctx.company, openRoles: ctx.openRoles ?? null } : null,
       forced: o.forced, model: d.model,
     })
     .select("id")

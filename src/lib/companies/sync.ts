@@ -33,7 +33,7 @@ export type CompanySyncResult =
   | { status: "error"; error: string };
 
 let wilbur: SupabaseClient | null = null;
-function wilburClient(): SupabaseClient | null {
+export function wilburClient(): SupabaseClient | null {
   const e = env();
   if (!e.WILBUR_SUPABASE_URL || !e.WILBUR_SUPABASE_SECRET_KEY) return null;
   wilbur ??= createClient(e.WILBUR_SUPABASE_URL, e.WILBUR_SUPABASE_SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } });

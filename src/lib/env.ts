@@ -39,6 +39,8 @@ const schema = z.object({
   FOXAIM_RESEARCH_MODEL: z.string().optional(),
   /** Gemini model(s) for company research, comma-separated, tried in order. */
   FOXAIM_RESEARCH_GEMINI_MODEL: z.string().optional(),
+  /** "off" stops sharing company research with Wilbur (jobo_companies funding, recent rounds in funding_events). */
+  FOXAIM_WILBUR_SHARE: z.enum(["on", "off"]).optional(),
   /**
    * HarvestAPI key (api.harvest-api.com): reads a full LinkedIn profile when no
    * Unipile read is on record and the sender's daily limit has no room. Optional.

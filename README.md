@@ -317,7 +317,17 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
    acquisition or a leadership change are a good time to pitch, tactfully. Each decision keeps the brief it saw
    (`outreach_decisions.company`, shown on the Drafts and Hand-offs cards), and its segment records how long ago the
    company raised. The daily signals pass refreshes waiting leads' company briefs (up to 15 searches) and wakes a lead
-   when notable news is dated after the AI decided to wait (`company_news` signal).
+   when notable news is dated after the AI decided to wait (`company_news` signal). The search also returns the
+   company's website domain, which matches it in `market_companies` when the LinkedIn id or name doesn't (or picks the
+   wrong same-name company).
+   - **Open roles** (`lib/intel/open-roles.ts`): the active postings at that domain in Wilbur's job feed
+     (`handy_jobs`): count, how many in the last 30 days, by area, newest titles. Many postings read as momentum,
+     postings for the person's own job as possible backfilling; none on record is unknown (coverage is partial).
+   - **Shared back to Wilbur** (`lib/companies/wilbur-share.ts`, off with `FOXAIM_WILBUR_SHARE=off`): each web
+     research updates the matching `jobo_companies` rows (by domain) with Wilbur's own precedence (fill empty fields; a
+     later stage or a larger total wins; a newer last round replaces an older one), tagged
+     `funding_event:foxaim_research`, and a round announced in the last 60 days goes into `funding_events` (source
+     `foxaim_research`, unresolved) for Wilbur's resolver. Older rounds never go into that feed.
 6. **Referral asks.** Someone under about 12 months into a new role who came from a relevant team gets a referral ask
    about their former company rather than a plain check-in, as does someone who isn't a fit but works with the right
    people.

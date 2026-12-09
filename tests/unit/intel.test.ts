@@ -397,7 +397,7 @@ describe("hand-off step with AI checks first", () => {
 });
 
 describe("company briefs", () => {
-  const checksumWeb = { found: true, summary: "AI test automation.", is_public: false, acquired_by: null, funding_stage: "seed", total_funding_usd: 2_000_000, last_round: { type: "Seed", amount_usd: null, date: "2022-09" }, employee_count: 25, headcount_trend: null, news: [] };
+  const checksumWeb = { found: true, summary: "AI test automation.", domain: "https://www.Checksum.ai/", is_public: false, acquired_by: null, funding_stage: "seed", total_funding_usd: 2_000_000, last_round: { type: "Seed", amount_usd: null, date: "2022-09" }, employee_count: 25, headcount_trend: null, news: [] };
 
   it("market data first, the web fills gaps and wins with a newer round", () => {
     const market = { name: "Checksum", funding_stage: "pre_seed", total_funding_usd: null, last_round_type: "Pre-seed", last_round_amount_usd: 500_000, last_round_date: "2022-01-10", employee_count: 12 };
@@ -460,6 +460,15 @@ describe("company briefs", () => {
       // Within 30 days the stored brief is reused: no second search.
       await getCompanyBrief({ position: positions[0], research: true });
       expect(parse.mock.calls.filter((c) => (c[0] as { tools?: unknown }).tools)).toHaveLength(1);
+    });
+
+    it("matches the company by the website the search found, not a same-name company", async () => {
+      db.tables.market_companies.push(
+        { id: "jobo:other", name: "Checksum.ai", name_norm: "checksum ai", domain: "checksum.io", linkedin_url: "https://www.linkedin.com/company/checksum-io", linkedin_key: "checksum-io", merged_into: null, funding_stage: "series_b", total_funding_usd: null, last_round_type: "series_b", last_round_amount_usd: null, last_round_date: "2025-01-01", employee_count: 300 },
+        { id: "jobo:right", name: "Checksum", name_norm: "checksum", domain: "checksum.ai", linkedin_url: "https://www.linkedin.com/company/checksum-ai", linkedin_key: "checksum-ai", merged_into: null, funding_stage: "pre_seed", total_funding_usd: null, last_round_type: null, last_round_amount_usd: null, last_round_date: null, employee_count: 12 },
+      );
+      const { brief } = await getCompanyBrief({ position: positions[0], research: true });
+      expect(brief).toMatchObject({ via: "market+web", domain: "checksum.ai", employeeCount: 25, fundingStage: "seed", lastRound: { type: "Seed", date: "2022-09" } });
     });
 
     it("uses Gemini with Google Search when configured, and OpenAI if Gemini fails", async () => {

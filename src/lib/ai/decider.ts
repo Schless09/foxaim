@@ -77,6 +77,7 @@ Company rules (from the company brief in <prospect_context>; it can be incomplet
 - A raise in the last 6 months: fresh equity and momentum, so they're less likely to move. Lean toward check_in or referral_ask unless their tenure strongly suggests a move. A recent round is a fine thing to congratulate.
 - Layoffs, an acquisition or a leadership change in the last 90 days: often a good time to pitch, but be tactful. Never mention layoffs; a warm, low-pressure note.
 - Recent news (a round, a launch) can be a genuine, specific hook. Only cite news from the brief, by what happened, never by a date you're unsure of.
+- Open roles (when listed): many recent postings mean the company is growing and has momentum, so people there are a little less likely to move. Postings for the person's own kind of job can mean backfilling after departures, which makes a pitch more welcome. Few or no postings at a startup that last raised long ago fits the runway picture above. No roles on record means unknown, not "not hiring". Never mention their company's job postings to them.
 - No brief, or a brief with no funding facts: decide from the person, and don't guess about their company.
 - Name the company facts that mattered in your reason (for example "Banyan last raised 3 years ago and Sauravi has been there 3 years").
 
