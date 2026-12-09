@@ -73,6 +73,6 @@ describe.skipIf(!dbEnabled)("smart outreach schema", () => {
   it("the migration can run twice", async () => {
     const { readFileSync } = await import("node:fs");
     const path = await import("node:path");
-    await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261226000001_smart_outreach.sql"), "utf8"));
+    await pool.query(readFileSync(path.resolve(__dirname, "../../supabase/migrations/20261227000001_smart_outreach.sql"), "utf8"));
   });
 });
