@@ -229,7 +229,7 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
   const admin = createAdminClient();
   const { data } = await admin
     .from("handoffs")
-    .select("id, account_id, provider, source, note, requested_by, target_campaign_id, campaigns(name), prospects(*), campaign_prospects(connected_at, track_started_at)")
+    .select("id, account_id, provider, source, note, requested_by, target_campaign_id, campaigns(name), prospects(*), campaign_prospects!handoffs_workspace_id_campaign_prospect_id_fkey(connected_at, track_started_at)")
     .eq("workspace_id", workspaceId)
     .eq("status", "pending")
     .order("created_at")
@@ -394,7 +394,7 @@ export async function decideHandoff(handoffId: string, workspaceId: string, user
   const admin = createAdminClient();
   const { data } = await admin
     .from("handoffs")
-    .select("*, campaign_prospects(replied_at)")
+    .select("*, campaign_prospects!handoffs_workspace_id_campaign_prospect_id_fkey(replied_at)")
     .eq("id", handoffId)
     .eq("workspace_id", workspaceId)
     .maybeSingle();

@@ -14,7 +14,7 @@ export default async function HandoffsPage() {
   const { supabase, workspace } = await requirePageContext();
   const { data } = await supabase
     .from("handoffs")
-    .select("*, prospects(first_name, last_name, headline, avatar_url), campaigns(id, name), linkedin_accounts(display_name), campaign_prospects(connected_at, replied_at)")
+    .select("*, prospects(first_name, last_name, headline, avatar_url), campaigns(id, name), linkedin_accounts(display_name), campaign_prospects!handoffs_workspace_id_campaign_prospect_id_fkey(connected_at, replied_at)")
     .eq("workspace_id", workspace.id)
     .in("status", ["pending", "failed"])
     .order("created_at", { ascending: true })

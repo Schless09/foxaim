@@ -16,7 +16,7 @@ async function loadDecidable(handoffIds: string[]) {
   const ctx = await requireWorkspace("member");
   const { data } = await createAdminClient()
     .from("handoffs")
-    .select("*, campaign_prospects(replied_at)")
+    .select("*, campaign_prospects!handoffs_workspace_id_campaign_prospect_id_fkey(replied_at)")
     .eq("workspace_id", ctx.workspace.id)
     .in("id", handoffIds)
     .in("status", ["pending", "failed"]);
