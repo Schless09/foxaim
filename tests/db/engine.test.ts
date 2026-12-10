@@ -74,6 +74,28 @@ describe.skipIf(!dbEnabled)("sending safety gate (engine_claim_job)", () => {
     expect(results.some((r) => r.reason === "daily_invite_limit")).toBe(true);
   });
 
+  it("holds connection requests while the account is at its pending-invitation cap", async () => {
+    await pool.query("update account_settings set max_pending_invites = 10 where account_id = $1", [account]);
+    await pool.query("update linkedin_accounts set pending_invites_count = 10 where id = $1", [account]);
+    const held = await claim(await job());
+    expect(held.reason).toBe("pending_invite_limit");
+    expect(held.retry_at).toBeTruthy();
+    // Messages still go out at the cap.
+    expect((await claim(await job("message"))).ok).toBe(true);
+    // A withdrawal brings it under the cap; the engine keeps the count current.
+    await pool.query("select engine_adjust_pending_invites($1, -1)", [account]);
+    expect((await pool.query("select pending_invites_count from linkedin_accounts where id = $1", [account])).rows[0].pending_invites_count).toBe(9);
+    expect((await claim(await job(), "2026-12-02T10:02:00Z")).ok).toBe(true);
+    // Cap 0 is off; an account never read (null) is never held.
+    await pool.query("update linkedin_accounts set pending_invites_count = 999, next_action_at = null where id = $1", [account]);
+    await pool.query("update account_settings set max_pending_invites = 0 where account_id = $1", [account]);
+    expect((await claim(await job(), "2026-12-02T10:04:00Z")).ok).toBe(true);
+    await pool.query("update account_settings set max_pending_invites = 10 where account_id = $1", [account]);
+    await pool.query("update linkedin_accounts set pending_invites_count = null, next_action_at = null where id = $1", [account]);
+    await pool.query("select engine_adjust_pending_invites($1, 1)", [account]);
+    expect((await claim(await job(), "2026-12-02T10:06:00Z")).ok).toBe(true);
+  });
+
   it("parallel claims of the same job succeed at most once", async () => {
     const id = await job();
     const results = await Promise.all(Array.from({ length: 8 }, () => claim(id)));

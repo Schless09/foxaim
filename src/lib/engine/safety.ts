@@ -38,6 +38,7 @@ export const DEFER_REASON_LABELS: Record<string, string> = {
   no_working_days: "No working days configured",
   daily_action_limit: "Daily action limit reached",
   daily_invite_limit: "Daily invitation limit reached",
+  pending_invite_limit: "Too many pending invitations on this account",
   daily_message_limit: "Daily message limit reached",
   daily_inmail_limit: "Daily InMail limit reached",
   daily_profile_visit_limit: "Daily profile visit limit reached",

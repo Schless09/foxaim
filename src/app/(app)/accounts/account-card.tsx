@@ -1,7 +1,7 @@
 "use client";
 import { useState, useTransition } from "react";
 import { format, formatDistanceToNowStrict } from "date-fns";
-import { ChevronRight, CircleAlert, ExternalLink, Filter, FilterX, MoreHorizontal, Pause, Play, Settings2, Star, StarOff, Trash2 } from "lucide-react";
+import { ChevronRight, CircleAlert, ExternalLink, Filter, FilterX, MoreHorizontal, Pause, Play, RefreshCw, Settings2, Star, StarOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -13,9 +13,10 @@ import { PersonAvatar } from "@/components/person-avatar";
 import { cn } from "@/lib/utils";
 import { effectiveInviteLimit, isWarmingUp, WARMUP_FIRST_WEEK_INVITES, WARMUP_SECOND_WEEK_INVITES } from "@/lib/engine/warmup";
 import type { AccountSettings, DailyUsage, LinkedInAccount } from "@/lib/db/types";
+import { DEFAULT_MAX_PENDING_INVITES, pendingInviteLevel, STALE_INVITE_DAYS } from "@/lib/accounts/pending-invites";
 import { ConnectAccountButton, CopyReconnectLinkButton } from "./connect-button";
 import { AccountSettingsDialog } from "./settings-dialog";
-import { disconnectAccount, setAccountContactScope, setAccountPaused, setPrimarySender } from "./actions";
+import { disconnectAccount, refreshAccountPendingInvites, setAccountContactScope, setAccountPaused, setPrimarySender } from "./actions";
 
 export type AccountView = {
   account: LinkedInAccount;
@@ -28,7 +29,7 @@ export type AccountView = {
 
 const ACTION_LABEL: Record<string, string> = { connection_request: "Invitation", message: "Message", inmail: "InMail", profile_visit: "Profile visit", manual_message: "Reply", withdraw_invite: "Withdrawal" };
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const COLS = 11;
+const COLS = 12;
 const ago = (d?: string | null) => (d ? formatDistanceToNowStrict(new Date(d), { addSuffix: true }) : "Never");
 
 function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: AccountView; canManage: boolean; canAdmin: boolean; isPrimary?: boolean }) {
@@ -62,8 +63,18 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
       else toast.error(r.error);
     });
 
+  const checkPending = () =>
+    start(async () => {
+      const r = await refreshAccountPendingInvites({ accountId: a.id });
+      if (r.ok) toast.success(`${r.data.count} pending invitation${r.data.count === 1 ? "" : "s"}${r.data.stale ? `, ${r.data.stale} older than ${STALE_INVITE_DAYS} days` : ""}`);
+      else toast.error(r.error);
+    });
+
+  const pendingCap = s?.max_pending_invites ?? DEFAULT_MAX_PENDING_INVITES;
+  const pendingOver = pendingInviteLevel(a.pending_invites_count, pendingCap) === "over";
   const hasDetails = view.recent.length > 0 || view.errors.length > 0;
-  const alert = needsReauth || a.is_locked || a.is_paused;
+  const blocked = needsReauth || a.is_locked || a.is_paused;
+  const alert = blocked || pendingOver;
   const linkedinUrl = a.profile_url ?? (a.public_identifier ? `https://www.linkedin.com/in/${a.public_identifier}` : null);
   const health = healthy ? "Good" : needsReauth ? "Needs reconnect" : a.is_paused ? "Paused" : "Attention";
 
@@ -116,6 +127,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
             </Tooltip>
           ) : <UsageCell used={u?.invites ?? 0} limit={s?.daily_invite_limit ?? 0} />}
         </TableCell>
+        <TableCell><PendingCell account={a} cap={pendingCap} /></TableCell>
         <TableCell><UsageCell used={u?.messages ?? 0} limit={s?.daily_message_limit ?? 0} /></TableCell>
         <TableCell><UsageCell used={u?.total_actions ?? 0} limit={s?.daily_action_limit ?? 0} /></TableCell>
         <TableCell className={cn("text-sm", !healthy && "text-warning")}>{health}</TableCell>
@@ -142,6 +154,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Account actions"><MoreHorizontal /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onSelect={() => setSettingsOpen(true)}><Settings2 className="size-4" /> Limits & schedule</DropdownMenuItem>
+                <DropdownMenuItem onSelect={checkPending} disabled={pending || !healthy}><RefreshCw className="size-4" /> Check pending invitations</DropdownMenuItem>
                 <DropdownMenuItem onSelect={togglePrimary} disabled={pending}>{isPrimary ? <><StarOff className="size-4" /> Remove as primary sender</> : <><Star className="size-4" /> Make primary sender</>}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={toggleScope} disabled={pending}>{restricted ? <><FilterX className="size-4" /> Track all contacts</> : <><Filter className="size-4" /> Track campaign & list contacts only</>}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={togglePause} disabled={pending}>{a.is_paused ? <><Play className="size-4" /> Resume sending</> : <><Pause className="size-4" /> Pause sending</>}</DropdownMenuItem>
@@ -184,16 +197,29 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
             <div className="flex items-center gap-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
               <CircleAlert className="size-4 shrink-0" />
               <p className="min-w-0 flex-1">
-                <span className="font-medium">{a.is_locked ? "Unipile subscription inactive for this account" : needsReauth ? "Authentication required" : "Sending paused"}</span>
-                <span className="text-muted-foreground">
-                  {" · "}
-                  {needsReauth ? "Campaign actions for this account are stopped until it is reconnected." : a.paused_reason ?? "Resume to continue campaign activity."}
-                  {a.status_reason ? ` (${a.status_reason})` : ""}
-                </span>
+                {blocked ? (
+                  <>
+                    <span className="font-medium">{a.is_locked ? "Unipile subscription inactive for this account" : needsReauth ? "Authentication required" : "Sending paused"}</span>
+                    <span className="text-muted-foreground">
+                      {" · "}
+                      {needsReauth ? "Campaign actions for this account are stopped until it is reconnected." : a.paused_reason ?? "Resume to continue campaign activity."}
+                      {a.status_reason ? ` (${a.status_reason})` : ""}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-medium">{a.pending_invites_count} pending invitations</span>
+                    <span className="text-muted-foreground">
+                      {" · "}New connection requests are on hold until this account is under {pendingCap}. Messages keep sending.
+                      {a.pending_invites_stale ? ` Withdraw the ${a.pending_invites_stale} older than ${STALE_INVITE_DAYS} days on LinkedIn, or set campaigns to withdraw after a few days.` : ""}
+                    </span>
+                  </>
+                )}
               </p>
               {canManage && needsReauth && <CopyReconnectLinkButton accountId={a.id} name={a.display_name} />}
               {canManage && needsReauth && <ConnectAccountButton reconnectId={a.id} size="sm" variant="outline" />}
               {canManage && !needsReauth && a.is_paused && <Button size="sm" variant="outline" onClick={togglePause} disabled={pending}><Play /> Resume</Button>}
+              {canManage && !blocked && pendingOver && <Button size="sm" variant="outline" onClick={checkPending} disabled={pending}><RefreshCw /> Check again</Button>}
             </div>
           </TableCell>
         </TableRow>
@@ -241,6 +267,7 @@ export function AccountsTable({ views, canManage, canAdmin, primaryId }: { views
             <TableHead>Account</TableHead>
             <TableHead>Status</TableHead>
             <TableHead>Invites today</TableHead>
+            <TableHead>Pending invites</TableHead>
             <TableHead>Messages today</TableHead>
             <TableHead>All actions</TableHead>
             <TableHead>Health</TableHead>
@@ -267,6 +294,40 @@ function UsageCell({ used, limit, note }: { used: number; limit: number; note?: 
       <div className="h-1 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} /></div>
       {note && <p className="text-xs text-muted-foreground">{note}</p>}
     </div>
+  );
+}
+
+/** Pending invitations against the account's cap, with the stale count and when it was read. */
+function PendingCell({ account: a, cap }: { account: LinkedInAccount; cap: number }) {
+  const level = pendingInviteLevel(a.pending_invites_count, cap);
+  if (level === "unknown") {
+    return (
+      <Tooltip>
+        <TooltipTrigger className="text-left text-sm text-muted-foreground">Not checked</TooltipTrigger>
+        <TooltipContent className="max-w-64">Read from LinkedIn every few hours during sending hours. Use Check pending invitations in the menu to read it now.</TooltipContent>
+      </Tooltip>
+    );
+  }
+  const count = a.pending_invites_count ?? 0;
+  const pct = cap > 0 ? Math.min(100, Math.round((count / cap) * 100)) : 0;
+  const tone = level === "over" ? "bg-destructive" : level === "high" ? "bg-warning" : "bg-brand";
+  return (
+    <Tooltip>
+      <TooltipTrigger className="w-24 space-y-1 text-left">
+        <p className="text-sm tabular-nums">
+          <span className={cn("font-medium", level === "over" && "text-destructive", level === "high" && "text-warning")}>{count}</span>
+          <span className="text-muted-foreground">{cap > 0 ? ` / ${cap}` : ""}</span>
+        </p>
+        {cap > 0 && <div className="h-1 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} /></div>}
+        {(a.pending_invites_stale ?? 0) > 0 && <p className="text-xs text-muted-foreground">{a.pending_invites_stale} over {STALE_INVITE_DAYS}d</p>}
+      </TooltipTrigger>
+      <TooltipContent className="max-w-72">
+        Connection requests waiting on LinkedIn.{" "}
+        {cap > 0 ? `New requests wait at ${cap}; LinkedIn tends to restrict accounts with a large, old backlog.` : "No cap set for this account."}
+        {a.pending_invites_oldest_at && ` Oldest sent ${format(new Date(a.pending_invites_oldest_at), "MMM d")}.`}
+        {` Checked ${ago(a.pending_invites_checked_at)}.`}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

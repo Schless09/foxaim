@@ -6,6 +6,7 @@ import { isWithinWindow } from "@/lib/engine/window";
 import { refreshEmailAccountStatus } from "./email-accounts";
 import { refreshAccountStatus } from "./accounts";
 import { checkPendingInvitations, reconcileRelations } from "./connections";
+import { pendingInvitesDue, refreshPendingInvites } from "./pending-invites";
 import { reconcileInstantly } from "@/lib/instantly/inbox";
 
 /**
@@ -18,7 +19,7 @@ import { reconcileInstantly } from "@/lib/instantly/inbox";
 export async function runPeriodicSync() {
   const admin = createAdminClient();
   const { data: accounts } = await admin.from("linkedin_accounts").select("*").is("deleted_at", null).neq("status", "removed");
-  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0, profileReads: 0 };
+  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0, profileReads: 0, pendingInviteReads: 0 };
   for (const a of (accounts ?? []) as LinkedInAccount[]) {
     summary.accounts++;
     await refreshAccountStatus(a);
@@ -31,6 +32,15 @@ export async function runPeriodicSync() {
     // on days off, so background traffic looks like the person at work.
     const { data: settings } = await admin.from("account_settings").select("timezone, working_days, window_start, window_end").eq("account_id", acc.id).maybeSingle();
     if (!settings || !isWithinWindow(new Date(), settings as Pick<AccountSettings, "timezone" | "working_days" | "window_start" | "window_end">)) continue;
+    // Pending invitations: every ~6-8h, so the Accounts page and the send cap stay current.
+    if (pendingInvitesDue(acc)) {
+      try {
+        await refreshPendingInvites(acc);
+        summary.pendingInviteReads++;
+      } catch (e) {
+        logger.warn("sync.pending_invites_failed", { account: acc.id, error: (e as Error).message });
+      }
+    }
     const last = acc.last_relations_sync_at ? Date.parse(acc.last_relations_sync_at) : 0;
     const spacing = (3 + Math.random() * 2) * 3600_000;
     if (Date.now() - last >= spacing) {

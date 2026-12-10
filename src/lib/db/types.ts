@@ -45,6 +45,12 @@ export type LinkedInAccount = {
   /** When the next run of the connection import is due (a random minute, set after each run). */
   relations_backfill_next_at: string | null;
   contact_scope: ContactScope;
+  /** Connection requests waiting on LinkedIn (see src/lib/accounts/pending-invites.ts). Null: never read. */
+  pending_invites_count?: number | null;
+  /** Of those, how many were older than 14 days at the last read. */
+  pending_invites_stale?: number | null;
+  pending_invites_oldest_at?: string | null;
+  pending_invites_checked_at?: string | null;
   created_at: string;
   deleted_at: string | null;
 };
@@ -67,6 +73,8 @@ export type AccountSettings = {
   cooldown_minutes: number;
   /** Until then the account sends fewer connection requests a day (see src/lib/engine/warmup.ts). Null: no warm-up. */
   warmup_until?: string | null;
+  /** New connection requests wait while the account has this many pending invitations. 0: no cap. */
+  max_pending_invites: number;
 };
 
 export type DailyUsage = {

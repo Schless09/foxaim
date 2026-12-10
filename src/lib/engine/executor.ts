@@ -441,6 +441,17 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
     await admin.from("linkedin_accounts").update({ last_success_at: now }).eq("id", ctx.account.id);
   }
   await log(ctx, ctx.testMode ? "simulated" : "success", { ...r });
+  // Keep the account's pending-invitation count current between reads (it drives the send cap).
+  const pendingDelta = ctx.testMode ? 0 : ctx.job.action === "connection_request" && !r.alreadyConnected && !r.alreadyInvited ? 1 : ctx.job.action === "withdraw_invite" && r.withdrawn ? -1 : 0;
+  if (pendingDelta) {
+    // Best effort: the next read from LinkedIn corrects the count anyway.
+    try {
+      const { error } = await admin.rpc("engine_adjust_pending_invites", { p_account_id: ctx.account.id, p_delta: pendingDelta });
+      if (error) throw new Error(error.message);
+    } catch (e) {
+      logger.warn("executor.pending_invites_adjust_failed", { account: ctx.account.id, error: (e as Error).message });
+    }
+  }
   const { data: sentDrafts } = await admin.from("ai_drafts").update({ status: "sent" }).eq("job_id", ctx.job.id).eq("status", "approved").select("source, conversation_id, decided_by");
   // An approved reply draft: clear the conversation's draft and mark its Slack alert as sent.
   for (const d of sentDrafts ?? []) {
