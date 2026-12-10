@@ -17,11 +17,28 @@ The same context everywhere (`lib/intel/context.ts`, rendered into the prompt):
 - The campaign's AI context, the workspace's AI knowledge (Settings), and what has worked for the team
   (`lib/intel/insights.ts`, reply rates per play and segment).
 
+## Whose relationships
+
+RecruiterBrain is the relationship engine for Andy and Drew, run from the Recruitcha workspace. Each client is its own
+workspace sourcing for immediate needs: client workspaces feed what RecruiterBrain knows and respect its rules, but don't
+own the relationship.
+
+## People and suppression
+
+- **One person across workspaces.** `people` holds one row per LinkedIn member per company; every prospect links to it
+  (`prospects.person_id`), matched on the LinkedIn member id, then the public identifier. The database keeps the link
+  (trigger `prospects_link_person`). Server code only (`src/lib/people`): client-workspace users can't read it.
+- **Suppress vs skip.** `skip` means "not this campaign". Suppression means "never again, anywhere": someone who asked
+  not to be contacted, in any workspace, is suppressed in every workspace, including prospects added later. It rides on
+  each prospect's `do_not_contact`, so every existing send-time check applies. RecruiterBrain can choose `suppress`
+  on a campaign step only if the person has written to the team; otherwise code turns it into a skip. Reviewers can
+  undo a suppression from Held back on the Drafts page.
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
 | --- | --- | --- | --- |
-| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `wait` (look again in N days) or `skip` | `outreach_decisions` |
+| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `wait` (look again in N days), `skip` or `suppress` | `outreach_decisions` |
 | Hand-off step with **RecruiterBrain checks first** | The step comes due | Same plays; `pitch` means hand off to the destination campaign | `outreach_decisions` |
 | **A LinkedIn reply** | Reply intake, after the reply is labelled | Two actions: respond now, and a future action with a date | `reply_plans` |
 | **A planned follow-up comes due** | Daily signals cron | Same two actions, with the planned follow-up in mind | `reply_plans` |
@@ -77,6 +94,21 @@ Database values are kept as they were so existing data and API clients keep work
 | Timeline entry in the Unibox | `inbox_events.kind = 'recruiter_brain'` |
 | Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply` |
 | Log keys | `recruiter_brain.*` |
+
+## Roadmap
+
+1. [x] One person record across all workspaces
+2. [x] Global suppression, separate from skip
+3. [ ] Rules layer before RecruiterBrain: cooldowns count only unanswered outreach across all workspaces (3 unanswered: 90
+   days, 5: 180 days); a live Andy/Drew conversation never blocks a client, but the client sender sees it and the owner
+   gets a heads-up
+4. [ ] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
+5. [ ] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
+6. [ ] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
+7. [ ] New plays: `reengage` and `qualify`
+
+Later: business development (people who become hiring managers), learning from interview and placement outcomes, and
+matching people to roles across the network with embeddings (pgvector in the same database).
 
 ## Not yet
 

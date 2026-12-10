@@ -14,6 +14,7 @@ import { loadInsights, renderInsights, PLAY_LABEL, type Play } from "@/lib/intel
 import { normalizeEmail } from "@/lib/email/address";
 import { handedOffNote, handoffDestinationName, ownerDestinationName, queueHandoff } from "@/lib/handoffs";
 import { routesToOwner } from "@/lib/handoffs/shared";
+import { hasWrittenToUs, suppressEverywhere } from "@/lib/people";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
 export const REPLY_DRAFT_GUIDANCE =
@@ -220,6 +221,8 @@ async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspec
 
 async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: BrainDecision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[] }): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
+  // Suppression must come from the person: without anything they wrote to us, it's only a skip here.
+  if (d.play === "suppress" && !(await hasWrittenToUs(p.id))) d = { ...d, play: "skip", reason: `Not suppressed (they haven't written to us): ${d.reason}`.slice(0, 500) };
   const handsOff = step.action === "handoff" && d.play === "pitch";
   // Kept warm on a hand-off check with a relationship owner: the owner campaign takes the lead.
   const routes = routesToOwner(step, d.play);
@@ -252,6 +255,11 @@ async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignP
     await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: revisitAt, last_error: `RecruiterBrain is waiting until ${shortDate(revisitAt!)}: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
     await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_wait", title: `RecruiterBrain holds off on ${who} until ${shortDate(revisitAt!)} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
     return "held";
+  }
+  if (d.play === "suppress") {
+    await suppressEverywhere({ workspaceId: c.workspace_id, prospectId: p.id, reason: `RecruiterBrain: ${d.reason}`, except: [cp.id], name: who });
+    await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Suppressed everywhere by RecruiterBrain: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
+    return "skipped";
   }
   if (d.play === "skip") {
     await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Skipped by RecruiterBrain: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);

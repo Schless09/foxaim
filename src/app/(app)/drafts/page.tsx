@@ -94,7 +94,7 @@ export default async function DraftsPage() {
   const held: HeldView[] = heldRows.map((h) => {
     const p = h.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
     return {
-      id: h.id as string, play: h.play as "wait" | "skip", reason: (h.reason as string | null) ?? null, revisitAt: (h.revisit_at as string | null) ?? null, createdAt: h.created_at as string,
+      id: h.id as string, play: h.play as "wait" | "skip" | "suppress", reason: (h.reason as string | null) ?? null, revisitAt: (h.revisit_at as string | null) ?? null, createdAt: h.created_at as string,
       prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: h.campaigns as unknown as { id: string; name: string } | null,
