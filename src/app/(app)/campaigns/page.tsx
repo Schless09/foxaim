@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { AudienceBadge, CampaignStatusBadge } from "@/components/status";
 import { PersonAvatar } from "@/components/person-avatar";
 import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
+import { EMPTY_STATS, loadCampaignListStats } from "@/lib/campaigns/list-stats";
 
 export const metadata: Metadata = { title: "Campaigns" };
 
@@ -20,8 +21,8 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
   q = showArchived ? q.eq("status", "archived") : onlyActive ? q.eq("status", "active") : q.neq("status", "archived");
   const { data: campaigns } = await q;
   const ids = (campaigns ?? []).map((c) => c.id as string);
-  const [{ data: cps }, { data: senders }] = await Promise.all([
-    ids.length ? supabase.from("campaign_prospects").select("campaign_id, status, connection_status, replied_at").in("campaign_id", ids).limit(50000) : Promise.resolve({ data: [] }),
+  const [counts, { data: senders }] = await Promise.all([
+    loadCampaignListStats(supabase, ids),
     ids.length ? supabase.from("campaign_senders").select("campaign_id, linkedin_accounts(display_name, avatar_url)").in("campaign_id", ids) : Promise.resolve({ data: [] }),
   ]);
   // Last successful action per campaign, so a stalled campaign stands out.
@@ -35,15 +36,7 @@ export default async function CampaignsPage({ searchParams }: PageProps<"/campai
       )
     ).filter((x): x is readonly [string, string] => x[1] !== null),
   );
-  const stats = (id: string) => {
-    const rows = (cps ?? []).filter((r) => r.campaign_id === id);
-    return {
-      total: rows.length,
-      invited: rows.filter((r) => r.connection_status === "pending" || r.connection_status === "connected").length,
-      connected: rows.filter((r) => r.connection_status === "connected").length,
-      replied: rows.filter((r) => Boolean(r.replied_at)).length,
-    };
-  };
+  const stats = (id: string) => counts.get(id) ?? EMPTY_STATS;
   const canManage = hasRole(workspace.role, "manager");
 
   return (
