@@ -25,6 +25,7 @@ export const AIMFOX_API = "https://api.aimfox.com/api/v3";
 
 export const HANDOFF_APPROVE = "handoff_approve";
 export const HANDOFF_DISMISS = "handoff_dismiss";
+export const HANDOFF_ROUTE = "handoff_route";
 
 export type HandoffStatus = "pending" | "sent" | "dismissed" | "failed";
 
@@ -102,6 +103,8 @@ export function handoffSlackMessage(h: {
   movedBy?: string | null;
   /** The redirect note they wrote, if any. */
   note?: string | null;
+  /** With interactivity: a button that sends the lead down the whole suggested route instead (see routeButtonLabel). */
+  routeLabel?: string | null;
 }) {
   const dest = h.destination ?? "Aimfox";
   const waited = h.waitedMinutes >= 120 ? `${Math.round(h.waitedMinutes / 60)} hours` : `${h.waitedMinutes} minutes`;
@@ -132,6 +135,22 @@ export function handoffSlackMessage(h: {
             deny: { type: "plain_text", text: "Cancel" },
           },
         },
+        ...(h.routeLabel
+          ? [
+              {
+                type: "button",
+                action_id: HANDOFF_ROUTE,
+                value: h.handoffId,
+                text: { type: "plain_text", text: h.routeLabel.slice(0, 75) },
+                confirm: {
+                  title: { type: "plain_text", text: "Send down the suggested route?" },
+                  text: { type: "mrkdwn", text: `${esc(h.prospectName)}: ${esc(h.routeLabel)}. They're added right away and leave ${esc(h.campaignName)}.` },
+                  confirm: { type: "plain_text", text: "Send" },
+                  deny: { type: "plain_text", text: "Cancel" },
+                },
+              },
+            ]
+          : []),
         { type: "button", action_id: HANDOFF_DISMISS, value: h.handoffId, text: { type: "plain_text", text: "Dismiss" } },
         { type: "button", action_id: "handoff_review", text: { type: "plain_text", text: "Review in app" }, url: h.reviewUrl },
       ]
@@ -182,4 +201,32 @@ export function handedOffLine(h: { on: string; from: string | null; sdr: string 
     if (h.decision.play === "wait" && h.decision.revisit_at) parts.push(`It suggested waiting until ${h.decision.revisit_at.slice(0, 10)}.`);
   }
   return parts.join(" ");
+}
+
+
+/**
+ * A campaign's suggested hand-off route (pure): the FoxAim campaigns its
+ * hand-off steps send leads to, then their relationship owner campaigns (e.g.
+ * "Andy intro"), without repeats or the campaign itself.
+ */
+export function routeTargetIds(steps: { action: string; subject?: string | null; body: string | null; owner_campaign_id?: string | null }[], ownCampaignId?: string | null): string[] {
+  const hand = steps.filter((s) => s.action === "handoff");
+  const ids = [
+    ...hand.filter((s) => (s.subject ?? "").trim().toUpperCase() === FOXAIM_HANDOFF).map((s) => (s.body ?? "").trim()),
+    ...hand.map((s) => (s.owner_campaign_id ?? "").trim()),
+  ].filter((id) => UUID_RE.test(id) && id !== ownCampaignId);
+  return [...new Set(ids)];
+}
+
+/**
+ * The route button's label (pure). From a hand-off already going to one of the
+ * route's campaigns: "Approve + <the others>"; otherwise "Hand off to <all>".
+ * Null when the route adds nothing to that hand-off.
+ */
+export function routeButtonLabel(route: { id: string; name: string }[], queuedTargetId?: string | null): string | null {
+  if (!route.length) return null;
+  const others = route.filter((r) => r.id !== queuedTargetId);
+  if (!others.length) return null;
+  const names = others.map((r) => r.name).join(" + ");
+  return others.length < route.length ? `Approve + ${names}` : `Hand off to ${names}`;
 }

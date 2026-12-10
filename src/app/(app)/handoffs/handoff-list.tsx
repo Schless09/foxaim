@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { MoveToCampaignDialog } from "@/components/campaign/move-dialog";
 import type { HandoffTarget } from "@/lib/handoffs/shared";
-import { approveHandoffs, dismissHandoffs, redirectHandoffs } from "./actions";
+import { approveHandoffs, approveToRoute, dismissHandoffs, redirectHandoffs } from "./actions";
 
 export type HandoffView = {
   id: string;
@@ -35,6 +35,8 @@ export type HandoffView = {
   source: "step" | "manual";
   movedBy: string | null;
   note: string | null;
+  /** Their campaign's suggested route, when it adds to this hand-off: e.g. "Approve + Andy intro". */
+  routeLabel?: string | null;
   /** "AI checks first" hand-off steps: why the AI handed them off. */
   aiReason?: string | null;
   /** The company brief the AI decided with. */
@@ -69,6 +71,14 @@ export function HandoffList({ items, canDecide, targets }: { items: HandoffView[
         if (r.data.replied) toast.message(`${r.data.replied} replied in the meantime and were not handed off`);
         for (const e of r.data.errors) toast.error(e);
       }
+      setSelected(new Set());
+    });
+  const sendRoute = (ids: string[]) =>
+    start(async () => {
+      const r = await approveToRoute({ ids });
+      if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
+      if (r.data.sent) toast.success(`${r.data.sent} sent down the suggested route`);
+      for (const e of r.data.errors) toast.error(e);
       setSelected(new Set());
     });
   const dismiss = (ids: string[]) =>
@@ -150,6 +160,11 @@ export function HandoffList({ items, canDecide, targets }: { items: HandoffView[
                 <Button size="sm" variant="outline" disabled={pending} onClick={() => setRedirecting([h.id])}>Send elsewhere…</Button>
                 <Button size="sm" disabled={pending} onClick={() => approve([h.id])}>{h.status === "failed" ? "Retry" : "Approve"}</Button>
               </>
+            )}
+            {canDecide && h.routeLabel && (
+              <Button size="sm" variant={blocked(h) ? "default" : "secondary"} disabled={pending} onClick={() => sendRoute([h.id])} title="Adds them to every campaign on their campaign's suggested route right away">
+                <Forward /> {h.routeLabel}
+              </Button>
             )}
             {canDecide && blocked(h) && <Button size="sm" variant="ghost" disabled={pending} onClick={() => dismiss([h.id])}>Dismiss</Button>}
           </div>

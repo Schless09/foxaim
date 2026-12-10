@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState, useTransition } from "react";
-import { Loader2, Search } from "lucide-react";
+import { Forward, Loader2, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -25,6 +25,7 @@ export function MoveToCampaignDialog({
   description,
   submitLabel,
   onSubmit,
+  suggested,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -34,6 +35,8 @@ export function MoveToCampaignDialog({
   description: string;
   submitLabel: string;
   onSubmit: (targetIds: string[], note: string) => Promise<string | null>;
+  /** Their campaign's suggested hand-off route (e.g. the client's campaign + Andy intro): one click sends them down it now. */
+  suggested?: { names: string[]; onSend: () => Promise<string | null> } | null;
 }) {
   const [chosen, setChosen] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -69,6 +72,27 @@ export function MoveToCampaignDialog({
         </DialogHeader>
         <div className="grid gap-4">
           <FormError message={error} />
+          {suggested && suggested.names.length > 0 && (
+            <div className="flex items-center gap-3 rounded-md border border-brand/30 bg-brand/5 p-3 text-sm">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">Suggested hand-off</p>
+                <p className="text-xs text-muted-foreground">{suggested.names.join(" + ")}. Added right away; they leave their current campaign.</p>
+              </div>
+              <Button
+                size="sm"
+                disabled={pending}
+                onClick={() =>
+                  start(async () => {
+                    const err = await suggested.onSend();
+                    if (err) return setError(err);
+                    close(false);
+                  })
+                }
+              >
+                {pending ? <Loader2 className="animate-spin" /> : <Forward />} Hand off now
+              </Button>
+            </div>
+          )}
           {targets.length === 0 ? (
             <p className="text-sm text-muted-foreground">No open campaigns to move to. You need to be a manager of the workspace the campaign is in.</p>
           ) : (

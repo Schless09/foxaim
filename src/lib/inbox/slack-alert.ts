@@ -12,6 +12,16 @@ import { INTENT_LABEL, type ReplyIntent } from "@/lib/campaigns/intents";
 import { alertBlocks, alertRetryDelayMinutes, type AlertView } from "./slack-blocks";
 import { conversationContext, quickReplies } from "./templates";
 import { aiBlockedReason } from "./ai-draft";
+import { enrollmentFor, suggestedRoute } from "@/lib/handoffs/route";
+
+/** The suggested hand-off route for the conversation's lead, by name, while they haven't been handed off yet. */
+async function routeFor(c: { workspace_id: string; prospect_id: string | null; account_id: string | null }): Promise<string | null> {
+  if (!c.prospect_id) return null;
+  const e = await enrollmentFor(c.workspace_id, c.prospect_id, c.account_id);
+  if (!e || e.status === "handed_off") return null;
+  const route = await suggestedRoute(e.campaignId);
+  return route.length ? route.map((r) => r.name).join(" + ") : null;
+}
 
 /** Replies that don't need a person: no Slack alert. */
 export const QUIET_INTENTS: ReplyIntent[] = ["unsubscribe", "out_of_office"];
@@ -20,19 +30,20 @@ async function view(conversationId: string, state: AlertView["state"], doneBy?: 
   const admin = createAdminClient();
   const { data: c } = await admin
     .from("conversations")
-    .select("id, workspace_id, channel, attendee_name, attendee_profile_url, attendee_headline, mailbox, account_id, last_reply_intent, draft_body, draft_subject, draft_source, draft_template_id, draft_updated_at, slack_channel, slack_ts")
+    .select("id, workspace_id, channel, attendee_name, attendee_profile_url, attendee_headline, mailbox, account_id, prospect_id, last_reply_intent, draft_body, draft_subject, draft_source, draft_template_id, draft_updated_at, slack_channel, slack_ts")
     .eq("id", conversationId)
     .maybeSingle();
   if (!c) return null;
   const ctx = await conversationContext(conversationId);
   if (!ctx) return null;
-  const [{ data: latest }, { data: rc }, { data: tpl }, { data: ws }, replies, aiBlocked] = await Promise.all([
+  const [{ data: latest }, { data: rc }, { data: tpl }, { data: ws }, replies, aiBlocked, route] = await Promise.all([
     admin.from("messages").select("body").eq("conversation_id", c.id).eq("direction", "inbound").order("sent_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("reply_classifications").select("summary").eq("conversation_id", c.id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     c.draft_template_id ? admin.from("templates").select("name").eq("id", c.draft_template_id).maybeSingle() : Promise.resolve({ data: null }),
     admin.from("workspace_settings").select("test_mode").eq("workspace_id", c.workspace_id).maybeSingle(),
     quickReplies(ctx),
     aiBlockedReason(ctx),
+    state === "open" ? routeFor({ workspace_id: c.workspace_id as string, prospect_id: c.prospect_id as string | null, account_id: c.account_id as string | null }).catch(() => null) : Promise.resolve(null),
   ]);
   const intent = c.last_reply_intent as ReplyIntent | null;
   const label = c.draft_source === "ai" ? "AI draft" : c.draft_source === "soft_reject" ? "Soft reject" : c.draft_source === "template" ? ((tpl?.name as string) ?? "Template") : "Edited";
@@ -57,6 +68,7 @@ async function view(conversationId: string, state: AlertView["state"], doneBy?: 
       doneBy,
       url: appUrl(`/unibox?c=${c.id}`),
       testMode: Boolean(ws?.test_mode),
+      route,
     },
   };
 }
@@ -72,7 +84,7 @@ export async function postReplyAlert(conversationId: string): Promise<void> {
   if (!v) return;
   const admin = createAdminClient();
   const { data: ws } = await admin.from("workspace_settings").select("slack_channel").eq("workspace_id", v.workspaceId).maybeSingle();
-  const msg = alertBlocks(slackInteractive() ? v.view : { ...v.view, quickReplies: [], aiAvailable: false, draft: null });
+  const msg = alertBlocks(slackInteractive() ? v.view : { ...v.view, quickReplies: [], aiAvailable: false, draft: null, route: null });
   const r = await postToChannelDetailed((ws?.slack_channel as string | null) ?? null, msg);
   if (!r.ok) {
     logger.warn("inbox.slack_post_failed", { conversationId, error: r.error });

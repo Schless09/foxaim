@@ -17,7 +17,8 @@ import { aiBlockedReason, draftWithAi } from "@/lib/inbox/ai-draft";
 import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
 import { refreshConversation } from "@/lib/instantly/inbox";
 import { addConversationToDover, doverStatus } from "@/lib/inbox/dover-log";
-import { queueManualHandoffs } from "@/lib/handoffs";
+import { queueManualHandoffs, sendToSuggestedRoute } from "@/lib/handoffs";
+import { enrollmentFor, suggestedRoute } from "@/lib/handoffs/route";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
@@ -277,24 +278,8 @@ export const sendToAtlas = action(z.object({ conversationId: z.string().uuid(), 
   return atlasStatus(workspace.id, conv.prospect_id as string, conv.account_id as string);
 });
 
-/**
- * The enrollment a move from the Unibox starts from: the person's enrollment
- * worked by this conversation's account, else their most recent one in the
- * conversation's workspace. Null when they aren't in a campaign.
- */
-async function moveSource(workspaceId: string, prospectId: string, accountId: string | null) {
-  const { data } = await createAdminClient()
-    .from("campaign_prospects")
-    .select("id, assigned_account_id, created_at, campaigns!inner(id, name, deleted_at)")
-    .eq("workspace_id", workspaceId)
-    .eq("prospect_id", prospectId)
-    .is("campaigns.deleted_at", null)
-    .order("created_at", { ascending: false })
-    .limit(20);
-  const rows = (data ?? []) as unknown as { id: string; assigned_account_id: string | null; campaigns: { id: string; name: string } }[];
-  const pick = rows.find((r) => accountId && r.assigned_account_id === accountId) ?? rows[0];
-  return pick ? { campaignProspectId: pick.id, campaignId: pick.campaigns.id, campaignName: pick.campaigns.name } : null;
-}
+/** The enrollment a move from the Unibox starts from (see enrollmentFor). */
+const moveSource = enrollmentFor;
 
 const moveTarget = z.object({ conversationId: z.string().uuid() });
 
@@ -303,8 +288,25 @@ export const loadMoveOptions = action(moveTarget, async ({ conversationId }) => 
   const { workspace, conv } = await loadConversation(conversationId, "member");
   if (!conv.prospect_id) return { source: null, targets: [] };
   const source = await moveSource(workspace.id, conv.prospect_id as string, conv.account_id as string | null);
-  const targets = source ? await loadHandoffTargets(workspace.company_id, source.campaignId) : [];
-  return { source: source ? { campaignName: source.campaignName } : null, targets };
+  const [targets, route] = source ? await Promise.all([loadHandoffTargets(workspace.company_id, source.campaignId), suggestedRoute(source.campaignId)]) : [[], []];
+  return { source: source ? { campaignName: source.campaignName } : null, targets, route };
+});
+
+/**
+ * Sends the person in this conversation down their campaign's suggested route
+ * (the hand-off step's campaign plus its relationship owner, e.g. Andy intro),
+ * right away: pressing the button is the approval.
+ */
+export const handOffConversation = action(moveTarget, async ({ conversationId }) => {
+  const { workspace, user, conv } = await loadConversation(conversationId, "member");
+  if (!conv.prospect_id) throw new UserFacingError("This conversation isn't linked to a lead");
+  const source = await moveSource(workspace.id, conv.prospect_id as string, conv.account_id as string | null);
+  if (!source) throw new UserFacingError("This person isn't in a campaign yet");
+  await enforceRateLimit(`handoff-move:${user.id}`, 60, 60);
+  const r = await sendToSuggestedRoute({ workspaceId: workspace.id, userId: user.id, campaignProspectId: source.campaignProspectId });
+  if (!r.sent.length) throw new UserFacingError(r.errors.join("; ") || "Nothing was sent");
+  revalidatePath("/handoffs");
+  return { sent: r.sent, errors: r.errors };
 });
 
 /**
