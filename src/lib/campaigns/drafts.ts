@@ -16,6 +16,7 @@ import { handedOffNote, handoffDestinationName, ownerDestinationName, queueHando
 import { routesToOwner } from "@/lib/handoffs/shared";
 import { hasWrittenToUs, suppressEverywhere } from "@/lib/people";
 import { liveConversationElsewhere, liveNote } from "@/lib/people/policy";
+import { memoryFor } from "@/lib/people/memory";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
 export const REPLY_DRAFT_GUIDANCE =
@@ -187,6 +188,7 @@ export async function recruiterBrainForStep(c: Campaign, step: CampaignStep, cp:
   const decision = await askRecruiterBrain({
     ...(await stepInput(c, step, cp, p, null, await profileFor(ctx, cp, now))),
     elsewhere,
+    memory: await memoryFor(p.id, c.workspace_id, now),
     insights: await insightsFor(c.workspace_id, ctx),
     forcedPlay: opts.forcedPlay ?? null,
     monthsInRole: ctx?.facts.monthsAtCompany ?? ctx?.facts.monthsInRole ?? null,

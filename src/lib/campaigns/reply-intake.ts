@@ -19,6 +19,7 @@ import { applyReply, type ReplyOutcome } from "./transitions";
 import { cancelReplyPlans, recruiterBrainOnReply } from "./recruiter-brain-replies";
 import { INTENT_LABEL } from "./intents";
 import { suppressEverywhere } from "@/lib/people";
+import { learnFromReply } from "@/lib/people/memory";
 import type { ReplyChannel } from "./triggers";
 
 const HOT: readonly string[] = ["interested", "question", "referral"];
@@ -47,10 +48,11 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
   if (!prospect) return { classification: null, outcomes: [] };
   const name = [prospect.first_name, prospect.last_name].filter(Boolean).join(" ") || null;
 
+  const ourLast = await lastOutbound(r.workspaceId, r.prospectId);
   const classification = await classifyReply({
     reply: stripQuotedReply(r.text),
     channel: r.channel,
-    lastOutbound: await lastOutbound(r.workspaceId, r.prospectId),
+    lastOutbound: ourLast,
     history: r.conversationId ? await threadHistory(r.workspaceId, r.conversationId, r.sourceRef ?? null) : null,
     prospect: { name, company: prospect.company as string | null, title: prospect.job_title as string | null },
     today: r.at.slice(0, 10),
@@ -83,6 +85,12 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
   }
 
   if (classification?.intent === "unsubscribe") await markDoNotContact(r, name);
+  // Relationship memory reads the reply before RecruiterBrain decides on it. Never blocks the reply.
+  if (classificationId) {
+    await learnFromReply({ workspaceId: r.workspaceId, prospectId: r.prospectId, conversationId: r.conversationId ?? null, classificationId, text: r.text, at: r.at, channel: r.channel === "email" ? "email" : "linkedin", lastOutbound: ourLast }).catch((e) =>
+      logger.warn("reply_intake.memory_failed", { error: (e as Error).message }),
+    );
+  }
 
   const outcomes: { cpId: string; outcome: ReplyOutcome }[] = [];
   for (const cpId of r.campaignProspectIds) {

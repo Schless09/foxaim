@@ -113,6 +113,9 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   loadEarlierMessages: { reason: "Inbox UI: pulls a conversation's earlier LinkedIn messages once, when someone opens it." },
   setConversationStatus: { reason: "Inbox triage; candidate for an inbox scope.", later: true },
   setReplyFollowUp: { reason: "Changes when RecruiterBrain follows up on a conversation; inbox triage, candidate for an inbox scope.", later: true },
+  listMemory: { reason: "Reads RecruiterBrain's relationship memory for the Unibox panel; candidate for a prospects scope.", later: true },
+  addMemoryFact: { reason: "Adds to RecruiterBrain's relationship memory; candidate for a prospects scope.", later: true },
+  forgetMemoryFact: { reason: "Removes a fact from RecruiterBrain's relationship memory; candidate for a prospects scope.", later: true },
   dismissNewConnection: { reason: "Inbox UI state: hides a new-connection card." },
 
   // Templates

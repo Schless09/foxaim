@@ -2,17 +2,19 @@
 /**
  * RecruiterBrain in the Unibox: its decision on a reply (timeline line) and the
  * conversation's planned future action (contact panel), which a person can
- * move to another date or clear. See notes/recruiter-brain.md.
+ * move to another date or clear, and what it remembers about the person
+ * (relationship memory). See notes/recruiter-brain.md.
  */
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { format } from "date-fns";
-import { Brain, CalendarClock, X } from "lucide-react";
+import { Brain, CalendarClock, Plus, Quote, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
 import { REPLY_PLAY_LABEL, REPLY_PLAYS, type ReplyPlay } from "@/lib/campaigns/recruiter-brain-plays";
-import { setReplyFollowUp } from "./actions";
+import { FACT_KIND_LABEL, FACT_KINDS, type FactKind } from "@/lib/people/fact-kinds";
+import { addMemoryFact, forgetMemoryFact, listMemory, setReplyFollowUp } from "./actions";
 
 const label = (p: unknown) => ((REPLY_PLAYS as readonly string[]).includes(String(p)) ? REPLY_PLAY_LABEL[p as ReplyPlay] : null);
 const day = (iso: string) => format(new Date(iso), "MMM d, yyyy");
@@ -87,6 +89,92 @@ export function NextActionSection({ conversationId, canEdit, refreshKey }: { con
           <Button size="xs" variant="outline" disabled={pending} onClick={() => { setOn(plan.next_at.slice(0, 10)); setMinDate(format(new Date(Date.now() + 86400_000), "yyyy-MM-dd")); setEditing(true); }}>Change date</Button>
           <Button size="xs" variant="ghost" disabled={pending} onClick={() => save(null)}><X /> Clear</Button>
         </div>
+      ))}
+    </div>
+  );
+}
+
+type Fact = { id: string; kind: FactKind; statement: string; certainty: "confirmed" | "inferred"; source: "reply" | "person"; quote: string | null; observed_at: string; expires_at: string | null };
+
+/**
+ * Relationship memory: what RecruiterBrain remembers about this person, learned
+ * from their replies or written down by a teammate. Only facts learned in this
+ * workspace are listed; RecruiterBrain also uses those from other workspaces.
+ */
+export function MemorySection({ conversationId, canEdit, refreshKey }: { conversationId: string; canEdit: boolean; refreshKey?: unknown }) {
+  const [facts, setFacts] = useState<Fact[] | null>(null);
+  const [elsewhere, setElsewhere] = useState(0);
+  const [adding, setAdding] = useState(false);
+  const [kind, setKind] = useState<FactKind>("job_search");
+  const [statement, setStatement] = useState("");
+  const [pending, start] = useTransition();
+
+  const load = useCallback(async () => {
+    const r = await listMemory({ conversationId });
+    if (!r.ok) return;
+    setFacts(r.data.facts as Fact[]);
+    setElsewhere(r.data.elsewhere);
+  }, [conversationId]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load, refreshKey]);
+
+  if (facts === null) return null;
+  const add = () =>
+    start(async () => {
+      const r = await addMemoryFact({ conversationId, kind, statement, expiresOn: null });
+      if (!r.ok) return void toast.error(r.error);
+      toast.success("RecruiterBrain will remember that");
+      setStatement("");
+      setAdding(false);
+      void load();
+    });
+  const forget = (factId: string) =>
+    start(async () => {
+      const r = await forgetMemoryFact({ conversationId, factId });
+      if (!r.ok) return void toast.error(r.error);
+      void load();
+    });
+
+  return (
+    <div className="space-y-2 border-b px-5 py-4">
+      <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><Brain className="size-3.5 text-brand" /> RecruiterBrain · what we know</p>
+      {facts.length === 0 && <p className="text-xs text-muted-foreground">Nothing yet. RecruiterBrain learns from their replies, and you can add what you learn elsewhere.</p>}
+      <ul className="space-y-2">
+        {facts.map((f) => (
+          <li key={f.id} className="group text-sm">
+            <div className="flex items-start gap-1.5">
+              <span className="flex-1">{f.statement}</span>
+              {canEdit && (
+                <button type="button" className="text-muted-foreground opacity-0 transition group-hover:opacity-100 hover:text-foreground" disabled={pending} onClick={() => forget(f.id)} aria-label="Forget this">
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            {f.quote && <p className="mt-0.5 flex gap-1 text-xs italic text-muted-foreground"><Quote className="mt-0.5 size-3 shrink-0" />{f.quote}</p>}
+            <p className="text-[11px] text-muted-foreground">
+              {FACT_KIND_LABEL[f.kind]} · {f.source === "person" ? "added by the team" : f.certainty === "confirmed" ? "they said" : "inferred"} · {day(f.observed_at)}
+              {f.expires_at ? ` · trusted until ${day(f.expires_at)}` : ""}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {elsewhere > 0 && <p className="text-[11px] text-muted-foreground">RecruiterBrain also knows {elsewhere} {elsewhere === 1 ? "thing" : "things"} from other workspaces. It uses them to decide, and never mentions them.</p>}
+      {canEdit && (adding ? (
+        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (statement.trim()) add(); }}>
+          <select value={kind} onChange={(e) => setKind(e.target.value as FactKind)} className="h-7 w-full rounded-md border bg-background px-2 text-xs" aria-label="Kind">
+            {FACT_KINDS.map((k) => <option key={k} value={k}>{FACT_KIND_LABEL[k]}</option>)}
+          </select>
+          <Input value={statement} onChange={(e) => setStatement(e.target.value)} maxLength={300} placeholder="e.g. Open to a move after their March vesting cliff" className="h-7 text-xs" aria-label="What you learned" />
+          <div className="flex gap-2">
+            <Button size="xs" disabled={!statement.trim() || pending}>Remember</Button>
+            <Button type="button" size="xs" variant="ghost" onClick={() => setAdding(false)}>Cancel</Button>
+          </div>
+        </form>
+      ) : (
+        <Button size="xs" variant="outline" disabled={pending} onClick={() => setAdding(true)}><Plus /> Add what you learned</Button>
       ))}
     </div>
   );

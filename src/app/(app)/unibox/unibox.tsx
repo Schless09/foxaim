@@ -27,7 +27,7 @@ import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
 import { EmailThread } from "./email-thread";
 import { DoverRow, ReplySettings, ReplyTools, useComposerOptions } from "./reply-tools";
-import { BrainEvent, NextActionSection } from "./recruiter-brain";
+import { BrainEvent, MemorySection, NextActionSection } from "./recruiter-brain";
 import type { Play } from "@/lib/intel/insights";
 
 type Account = { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string };
@@ -643,6 +643,7 @@ function ContactPanel({ resize, conversation: c, account, accounts, info, canEdi
         {p?.email && <Row label="Email"><a href={`mailto:${p.email}`} className="truncate hover:underline">{p.email}</a></Row>}
       </dl>
       <NextActionSection conversationId={c.id} canEdit={canEdit} refreshKey={info} />
+      {c.prospect_id && <MemorySection conversationId={c.id} canEdit={canEdit} refreshKey={info} />}
       {settings}
       {p && (
         <div className="space-y-2 border-b px-5 py-4">
