@@ -1,4 +1,6 @@
 "use client";
+import type { Assessment } from "@/lib/campaigns/recruiter-brain-assessment";
+import { AssessmentLine } from "./assessment";
 import { CompanyBriefLine } from "@/components/intel/company-brief";
 import type { CompanyBrief } from "@/lib/intel/company-brief";
 import { useState, useTransition } from "react";
@@ -42,6 +44,8 @@ export type DraftView = {
   handoff?: boolean;
   /** The company brief the AI decided with. */
   company?: CompanyBrief | null;
+  /** RecruiterBrain's fit and timing behind the play. */
+  assessment?: Assessment | null;
 };
 
 const ACTION_LABEL: Record<string, string> = { message: "LinkedIn message", inmail: "InMail", email: "Email", manual_message: "LinkedIn reply" };
@@ -128,6 +132,7 @@ function PlayBar({ draft: d, disabled, onChange }: { draft: DraftView; disabled:
       <div className="min-w-0 flex-1">
         <span className="font-medium">RecruiterBrain play: {PLAY_LABEL[d.play!]}</span>
         {d.playReason ? <span className="text-muted-foreground"> · {d.playReason}</span> : null}
+        <AssessmentLine assessment={d.assessment} />
       </div>
       <Select value={d.play!} disabled={disabled} onValueChange={(v) => v !== d.play && onChange(v as Play)}>
         <SelectTrigger size="sm" className="h-7 w-44" aria-label="Change the play"><SelectValue /></SelectTrigger>

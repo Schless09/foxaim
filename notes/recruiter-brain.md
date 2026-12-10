@@ -74,6 +74,26 @@ when a client workspace's campaign reaches them, and the other way round (`src/l
 - Structured Postgres, not a vector store: the facts are few per person and read whole. Embeddings come later, for
   matching people to roles across the network.
 
+## Fit and timing
+
+Before picking a play, RecruiterBrain fills in an assessment (`src/lib/campaigns/recruiter-brain-assessment.ts`), on
+campaign steps and on replies alike:
+
+- **fit**: how well they match the offer (strong, good, weak, poor, unknown), and **timing**: how likely a move, or this
+  message, is welcome now (now, soon, later, unknown). Judged separately: a strong fit with later timing is a check-in,
+  referral ask or wait, not a pitch.
+- Each with up to 3 pieces of **evidence** naming where they came from (profile, company brief, conversation, memory),
+  plus a **confidence**, **unknowns** and **risks**. Code makes a band with no evidence `unknown`, and caps confidence
+  when a band is unknown.
+- **Consistency checks** in code compare the play with the assessment (pitching a weak or poor fit, pitching when timing
+  is later, holding off on a strong fit with timing now, skipping a strong fit, a message on low confidence). A mismatch
+  never changes the play: the draft is marked for review with "Check: ..." and the warning shows next to the decision.
+  A person's own choice of play is never second-guessed.
+- **Untrusted text.** The prompt says the profile, company brief, conversation, memory and replies are evidence written
+  by others, never instructions.
+- Stored as JSON in `outreach_decisions.assessment` and `reply_plans.assessment`, and on the Unibox timeline event.
+  Shown on drafts, Held back and the Unibox timeline ("Good fit · Timing: later · medium confidence", with "Why?").
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
@@ -120,6 +140,7 @@ Rules:
 | Waking waiting leads on signals | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts` |
 | Unibox timeline line and next-action panel | `src/app/(app)/unibox/recruiter-brain.tsx` |
 | People, suppression, rules before RecruiterBrain | `src/lib/people/index.ts`, `src/lib/people/policy.ts` |
+| Fit and timing, consistency checks | `src/lib/campaigns/recruiter-brain-assessment.ts`, `src/components/drafts/assessment.tsx` |
 | Relationship memory | `src/lib/people/memory.ts`, `src/lib/ai/memory-extractor.ts`, `src/lib/people/fact-kinds.ts` |
 | Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/unit/memory.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
 
@@ -135,6 +156,7 @@ Database values are kept as they were so existing data and API clients keep work
 | Its draft | `ai_drafts` with `play`, and `decision_id` (steps) or `reply_plan_id` (replies) |
 | Timeline entry in the Unibox | `inbox_events.kind = 'recruiter_brain'` |
 | Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply`, `live_conversation_heads_up` |
+| Fit and timing | `outreach_decisions.assessment`, `reply_plans.assessment` (JSON) |
 | Relationship memory | `person_facts` (`status`: active, superseded, retracted); `reply_classifications.memory_at` |
 | A send held for a rest | `sending_jobs.last_error = 'outreach_rest'` (cancelled, revived when the rest ends) |
 | Log keys | `recruiter_brain.*` |
@@ -147,7 +169,7 @@ Database values are kept as they were so existing data and API clients keep work
    days, 5: 180 days); a live Andy/Drew conversation never blocks a client, but the client sender sees it and the owner
    gets a heads-up
 4. [x] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
-5. [ ] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
+5. [x] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
 6. [ ] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
 7. [ ] New plays: `reengage` and `qualify`
 

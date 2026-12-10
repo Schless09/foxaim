@@ -13,6 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
 import { REPLY_PLAY_LABEL, REPLY_PLAYS, type ReplyPlay } from "@/lib/campaigns/recruiter-brain-plays";
+import { assessmentFromRow } from "@/lib/campaigns/recruiter-brain-assessment";
+import { AssessmentLine } from "@/components/drafts/assessment";
 import { FACT_KIND_LABEL, FACT_KINDS, type FactKind } from "@/lib/people/fact-kinds";
 import { addMemoryFact, forgetMemoryFact, listMemory, setReplyFollowUp } from "./actions";
 
@@ -29,14 +31,15 @@ export function BrainEvent({ detail }: { detail: Record<string, unknown> }) {
   return (
     <div className="mx-auto my-2 flex max-w-md items-start gap-2 px-2 text-xs text-muted-foreground">
       <Brain className="mt-0.5 size-3.5 shrink-0 text-brand" />
-      <p>
+      <div>
         <span className="font-medium text-foreground">RecruiterBrain</span>
         {lead ? <span className="ml-1.5">{lead}</span> : null}
         <span className="ml-1.5">Now: {detail.play === "none" ? "no reply" : now.toLowerCase()}</span>
         {next && nextAt ? <span> · Then: {next.toLowerCase()} on {day(nextAt)}</span> : <span> · Nothing planned after</span>}
         {detail.forced ? <span> · chosen by a person</span> : null}
         {typeof detail.reason === "string" && <span className="block">{detail.reason}</span>}
-      </p>
+        <AssessmentLine assessment={assessmentFromRow(detail.assessment)} />
+      </div>
     </div>
   );
 }

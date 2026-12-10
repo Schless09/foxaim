@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { overrideHeldPlay } from "@/app/(app)/drafts/actions";
 import type { Play } from "@/lib/intel/insights";
+import type { Assessment } from "@/lib/campaigns/recruiter-brain-assessment";
+import { AssessmentLine } from "./assessment";
 
 export type HeldView = {
   id: string;
@@ -19,6 +21,8 @@ export type HeldView = {
   campaign: { id: string; name: string } | null;
   /** Held on a hand-off step ("RecruiterBrain checks first"): pitching means handing them off. */
   handoff?: boolean;
+  /** RecruiterBrain's fit and timing behind the decision. */
+  assessment?: Assessment | null;
 };
 
 /** Leads RecruiterBrain decided not to message for now, with a way to write to them anyway (or undo a suppression). */
@@ -53,6 +57,7 @@ function Row({ h, canReview }: { h: HeldView; canReview: boolean }) {
           {" · "}decided {formatDistanceToNowStrict(new Date(h.createdAt), { addSuffix: true })}
         </p>
         {h.reason && <p className="text-xs">{h.reason}</p>}
+        <AssessmentLine assessment={h.assessment} />
       </div>
       {canReview && (
         <div className="flex shrink-0 gap-1.5">

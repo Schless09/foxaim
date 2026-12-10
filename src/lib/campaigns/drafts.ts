@@ -17,6 +17,7 @@ import { routesToOwner } from "@/lib/handoffs/shared";
 import { hasWrittenToUs, suppressEverywhere } from "@/lib/people";
 import { liveConversationElsewhere, liveNote } from "@/lib/people/policy";
 import { memoryFor } from "@/lib/people/memory";
+import { assessmentToRow } from "./recruiter-brain-assessment";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
 export const REPLY_DRAFT_GUIDANCE =
@@ -244,7 +245,7 @@ async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignP
       play: d.play, reason: d.reason, revisit_at: revisitAt, status: handsOff ? "handed_off" : routes ? "routed" : d.draft ? "drafted" : d.play === "wait" ? "waiting" : "skipped",
       segment: { tenure: ctx?.segment.tenure ?? "unknown", seniority: ctx?.segment.seniority ?? "unknown", months_in_role: ctx?.facts.monthsInRole ?? null, months_at_company: ctx?.facts.monthsAtCompany ?? null, raise: ctx?.segment.raise ?? "unknown" },
       company: ctx?.company ? { ...ctx.company, openRoles: ctx.openRoles ?? null } : null,
-      forced: o.forced, model: d.model,
+      forced: o.forced, model: d.model, assessment: assessmentToRow(d.assessment ?? null),
     })
     .select("id")
     .single();
