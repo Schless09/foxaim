@@ -1,6 +1,7 @@
 import "server-only";
 /**
- * Daily timing-signal pass over the leads the AI decided to wait on:
+ * Daily timing-signal pass over the people RecruiterBrain is waiting on (waiting
+ * campaign decisions and planned reply follow-ups):
  *
  *  1. Work anniversaries: a waiting lead whose next work anniversary (from the
  *     start date of their current role) is within ANNIVERSARY_LEAD_DAYS, and
@@ -16,6 +17,9 @@ import "server-only";
  *     an acquisition or a leadership change dated after the AI decided to
  *     wait wakes the lead, with the news as a signal in its context.
  *
+ * Each wakes the person in every workspace (lib/intel/wake): waiting campaign
+ * decisions and planned reply follow-ups.
+ *
  * The revisit date itself needs nothing here: the enrollment's next_action_at
  * is that date, so the scheduler brings them back on its own.
  */
@@ -26,9 +30,10 @@ import { employerKey, nextAnniversary, profileFacts, type Position } from "./pos
 import { BRIEF_MAX_AGE_DAYS, getCompanyBrief } from "./company";
 import { newsKey, newsSince } from "./company-brief";
 import { refreshProfile } from "./profiles";
-import { wakeWaiting } from "./wake";
+import { wakePerson } from "./wake";
 
 export const ANNIVERSARY_LEAD_DAYS = 14;
+const woken = (w: { decisions: number; followUps: number }) => w.decisions + w.followUps;
 export const REFRESH_AFTER_DAYS = 45;
 export const MAX_REFRESHES_PER_RUN = 25;
 export const MAX_COMPANY_RESEARCH_PER_RUN = 15;
@@ -54,7 +59,18 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
     .order("revisit_at", { ascending: true })
     .limit(2000);
   if (error) throw new Error(`waiting decisions failed: ${error.message}`);
-  const waiting = (data ?? []) as Waiting[];
+  // Planned reply follow-ups are waits too: the same signals bring them forward.
+  const { data: plans, error: planErr } = await admin
+    .from("reply_plans")
+    .select("id, workspace_id, prospect_id, account_id, next_at, created_at")
+    .eq("status", "scheduled")
+    .order("next_at", { ascending: true })
+    .limit(2000);
+  if (planErr) throw new Error(`planned follow-ups failed: ${planErr.message}`);
+  const waiting = [
+    ...((data ?? []) as Waiting[]),
+    ...((plans ?? []) as (Omit<Waiting, "revisit_at"> & { next_at: string | null })[]).map(({ next_at, ...p }) => ({ ...p, revisit_at: next_at })),
+  ];
   const result = { waiting: waiting.length, anniversaries: 0, refreshed: 0, jobChanges: 0, companies: 0, companyNews: 0 };
   if (!waiting.length) return result;
 
@@ -78,7 +94,7 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
       )
       .select("id");
     if (!fresh?.length) continue;
-    result.anniversaries += await wakeWaiting(w.workspace_id, w.prospect_id, "work_anniversary", now);
+    result.anniversaries += woken(await wakePerson(w.prospect_id, "work_anniversary", { now }));
   }
 
   // 2. Re-read stale profiles of those still waiting, oldest first.
@@ -159,7 +175,7 @@ async function companyNewsWakes(waiting: Waiting[], profiles: Map<string, { posi
           )
           .select("id");
         if (!fresh?.length) continue;
-        out.companyNews += await wakeWaiting(w.workspace_id, w.prospect_id, "company_news", now);
+        out.companyNews += woken(await wakePerson(w.prospect_id, "company_news", { now }));
       }
     }
   }

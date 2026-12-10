@@ -94,6 +94,26 @@ campaign steps and on replies alike:
 - Stored as JSON in `outreach_decisions.assessment` and `reply_plans.assessment`, and on the Unibox timeline event.
   Shown on drafts, Held back and the Unibox timeline ("Good fit · Timing: later · medium confidence", with "Why?").
 
+## Event-driven waits
+
+A wait ends on its date, or earlier on an event (`src/lib/intel/wake.ts`, `src/lib/intel/signals.ts`,
+`src/lib/intel/role-wakes.ts`). Waits are waiting campaign decisions and planned reply follow-ups alike.
+
+- **Events:** a job change (seen on a fresh profile read), a work anniversary within 14 days, notable company news, the
+  person writing to the team (any reply but an away message or an unsubscribe), and a new role that may fit them.
+- **Everywhere:** an event wakes the person in every workspace of the company (`wakePerson`). When they write, the
+  conversation they wrote in is left alone: RecruiterBrain already decides on that reply. Signals are read across the
+  person's workspaces in their context; one learned elsewhere (they wrote to someone else) is marked not to be mentioned.
+- **A wake never sends.** A woken campaign step is due again, so RecruiterBrain picks a play again (drafts still wait for
+  review, and do-not-contact and outreach rest still apply). A woken follow-up moves to now and the next daily run has
+  RecruiterBrain decide again, told why it came early (`reply_plans.woken_by`).
+- **A new role:** when a campaign launches, the daily cron screens the people RecruiterBrain is waiting on across the
+  company for ones the role could fit (`src/lib/ai/role-screen.ts`, at most 10, precision over recall). A match in the
+  campaign's own workspace gets a `matching_role` signal, an activity, a wake there and a notification; adding them to
+  the campaign stays a person's call. Matches waiting in other workspaces only reach the company's owners and admins, so
+  client workspaces never learn about each other's roles or relationships. Campaigns launched more than 14 days before
+  this ran are skipped (`campaigns.brain_matched_at`).
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
@@ -137,12 +157,12 @@ Rules:
 | Reply play names, shared with the browser | `src/lib/campaigns/recruiter-brain-plays.ts` |
 | Campaign steps: decide, apply, rerun | `src/lib/campaigns/drafts.ts` (`recruiterBrainForStep`, `rerunRecruiterBrain`) |
 | Replies: decide, apply, fire due follow-ups, reschedule | `src/lib/campaigns/recruiter-brain-replies.ts` |
-| Waking waiting leads on signals | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts` |
+| Waking waiting leads and follow-ups on events | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts`, `src/lib/intel/role-wakes.ts`, `src/lib/ai/role-screen.ts` |
 | Unibox timeline line and next-action panel | `src/app/(app)/unibox/recruiter-brain.tsx` |
 | People, suppression, rules before RecruiterBrain | `src/lib/people/index.ts`, `src/lib/people/policy.ts` |
 | Fit and timing, consistency checks | `src/lib/campaigns/recruiter-brain-assessment.ts`, `src/components/drafts/assessment.tsx` |
 | Relationship memory | `src/lib/people/memory.ts`, `src/lib/ai/memory-extractor.ts`, `src/lib/people/fact-kinds.ts` |
-| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/unit/memory.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
+| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/unit/memory.test.ts`, `tests/unit/event-waits.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
 
 ## Stored names
 
@@ -170,7 +190,7 @@ Database values are kept as they were so existing data and API clients keep work
    gets a heads-up
 4. [x] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
 5. [x] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
-6. [ ] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
+6. [x] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
 7. [ ] New plays: `reengage` and `qualify`
 
 Later: business development (people who become hiring managers), learning from interview and placement outcomes, and
@@ -182,4 +202,3 @@ matching people to roles across the network with embeddings (pgvector in the sam
   LinkedIn sender today.
 - A reply on another channel doesn't cancel a LinkedIn conversation's scheduled follow-up, though RecruiterBrain sees it
   in the history when the date comes.
-- Job changes and work anniversaries wake waiting campaign leads early, but not reply follow-ups yet.

@@ -16,7 +16,7 @@ import type { UnipileUserProfile } from "@/lib/unipile/types";
 import type { Prospect } from "@/lib/db/types";
 import { employerKey, positionsFromUnipile, snapshotFromHarvest, snapshotFromUnipile, type Position, type ProfileSnapshot } from "./positions";
 import { harvestConfigured, harvestProfile } from "./harvest";
-import { wakeWaiting } from "./wake";
+import { wakePerson } from "./wake";
 
 export type ProfileRow = {
   prospect_id: string;
@@ -90,7 +90,7 @@ export async function saveProspectProfile(args: {
       { onConflict: "prospect_id,kind,dedupe_key", ignoreDuplicates: true },
     );
     if (sigErr) logger.warn("intel.signal_failed", { prospect: args.prospectId, error: sigErr.message });
-    await wakeWaiting(args.workspaceId, args.prospectId, "job_change", now);
+    await wakePerson(args.prospectId, "job_change", { now });
   }
   return { saved: true, jobChange };
 }

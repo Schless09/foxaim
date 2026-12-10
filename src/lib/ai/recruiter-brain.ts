@@ -255,7 +255,7 @@ export type ReplyBrainInput = DraftInput & {
   /** What has worked for the team (lib/intel/insights), as text. */
   insights?: string | null;
   /** A reply, or an earlier plan's future action coming due (its play and reason). */
-  trigger: { kind: "reply" } | { kind: "follow_up"; play: NextPlay; reason: string | null; plannedOn: string };
+  trigger: { kind: "reply" } | { kind: "follow_up"; play: NextPlay; reason: string | null; plannedOn: string; wokenBy?: string | null };
   /** A date they gave for getting back in touch (YYYY-MM-DD), from the reply's classification. */
   followUpOn?: string | null;
   /** No campaign context or workspace knowledge to answer from: only warm, no-ask plays. */
@@ -324,7 +324,17 @@ ${ASSESSMENT_RULES}
 - On a reply, what they just wrote is the strongest evidence for timing. The assessment covers both decisions: a later timing with a strong fit usually means check_in now and a pitch or check_in planned for when timing should be better.`;
 
 const followUpRule = (t: Extract<ReplyBrainInput["trigger"], { kind: "follow_up" }>) =>
-  `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} today${t.reason ? `: ${t.reason}` : "."} The conversation went quiet since. Decide again with what you know now: reply_play is the follow-up message (none to hold off), and next_play is the action after that.\n</planned_follow_up>`;
+  t.wokenBy
+    ? `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} later${t.reason ? `: ${t.reason}` : "."} It was brought forward because ${WAKE_TEXT[t.wokenBy] ?? t.wokenBy} (see the timing signals). Decide again with what you know now: reply_play is a message now only if that event makes one welcome (none to keep waiting), and next_play is the action after that. Mention the event only if it's public (a new job, a work anniversary, company news), never that they wrote to someone else on the team.\n</planned_follow_up>`
+    : `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} today${t.reason ? `: ${t.reason}` : "."} The conversation went quiet since. Decide again with what you know now: reply_play is the follow-up message (none to hold off), and next_play is the action after that.\n</planned_follow_up>`;
+
+const WAKE_TEXT: Record<string, string> = {
+  job_change: "they changed jobs",
+  work_anniversary: "a work anniversary is coming up",
+  company_news: "there's news at their company",
+  they_wrote: "they wrote to the team",
+  matching_role: "a new role may fit them",
+};
 
 export function buildReplyBrainInput(d: ReplyBrainInput): string {
   return [

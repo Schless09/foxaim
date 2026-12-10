@@ -20,9 +20,12 @@ import { cancelReplyPlans, recruiterBrainOnReply } from "./recruiter-brain-repli
 import { INTENT_LABEL } from "./intents";
 import { suppressEverywhere } from "@/lib/people";
 import { learnFromReply } from "@/lib/people/memory";
+import { wakePerson } from "@/lib/intel/wake";
 import type { ReplyChannel } from "./triggers";
 
 const HOT: readonly string[] = ["interested", "question", "referral"];
+/** An away message wakes nothing; an unsubscribe suppresses them everywhere instead. */
+const NO_WAKE_INTENTS: readonly string[] = ["out_of_office", "unsubscribe"];
 
 export type ReplyIntake = {
   workspaceId: string;
@@ -134,6 +137,10 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
       : recruiterBrainOnReply({ workspaceId: r.workspaceId, conversationId, prospectId: r.prospectId, classificationId, intent: classification.intent, summary: classification.summary, followUpOn: classification.follow_up_on, at: r.at })
     ).catch((e) => logger.warn("reply_intake.recruiter_brain_failed", { error: (e as Error).message }));
   }
+  // They wrote: anyone RecruiterBrain is waiting on them for, in any workspace, gets a fresh look.
+  if (!NO_WAKE_INTENTS.includes(classification.intent)) {
+    await theyWrote(r, classification.intent).catch((e) => logger.warn("reply_intake.wake_failed", { error: (e as Error).message }));
+  }
   await recordActivity({ workspaceId: r.workspaceId, kind: "reply_classified", title: `${who}: ${INTENT_LABEL[classification.intent]}. ${classification.summary}`.slice(0, 300), prospectId: r.prospectId, conversationId: r.conversationId ?? null });
   return { classification, outcomes };
 }
@@ -208,4 +215,15 @@ async function addReferral(r: ReplyIntake, ref: NonNullable<ReplyClassification[
     )
     .select("id");
   if (data?.length) await recordActivity({ workspaceId: r.workspaceId, kind: "referral_added", title: `${ref.name ?? "A referral"} added as a prospect (referred by ${referrer})`, prospectId: data[0].id as string });
+}
+
+/** Records that they wrote (a timing signal) and wakes their other waits, everywhere but this conversation. */
+async function theyWrote(r: ReplyIntake, intent: string) {
+  await createAdminClient()
+    .from("prospect_signals")
+    .upsert(
+      { workspace_id: r.workspaceId, prospect_id: r.prospectId, kind: "they_wrote", dedupe_key: r.sourceRef ?? r.at, detail: { intent, channel: r.channel }, occurred_at: r.at },
+      { onConflict: "prospect_id,kind,dedupe_key", ignoreDuplicates: true },
+    );
+  await wakePerson(r.prospectId, "they_wrote", { skipConversationId: r.conversationId ?? null });
 }

@@ -42,6 +42,7 @@ export type ReplyPlanRow = {
   id: string; workspace_id: string; conversation_id: string; prospect_id: string; account_id: string | null; campaign_id: string | null;
   reply_classification_id: string | null; trigger: "reply" | "follow_up"; now_play: ReplyPlay; reason: string | null; draft_id: string | null;
   next_play: NextPlay | null; next_at: string | null; next_reason: string | null; status: "scheduled" | "done" | "fired" | "cancelled" | "replaced"; created_at: string;
+  woken_by?: string | null;
 };
 
 const name = (p: { first_name?: string | null; last_name?: string | null } | null) => (p ? [p.first_name, p.last_name].filter(Boolean).join(" ") || null : null);
@@ -119,7 +120,7 @@ export async function runDueReplyFollowUps(opts: { now?: Date; deadline?: number
     try {
       r = await decideOnConversation({
         workspaceId: plan.workspace_id, conversationId: plan.conversation_id, prospectId: plan.prospect_id,
-        trigger: { kind: "follow_up", play: plan.next_play!, reason: plan.next_reason, plannedOn: plan.created_at.slice(0, 10) },
+        trigger: { kind: "follow_up", play: plan.next_play!, reason: plan.next_reason, plannedOn: plan.created_at.slice(0, 10), wokenBy: plan.woken_by ?? null },
         classificationId: null, reply: null, followUpOn: null, surface: true,
       });
     } catch (e) {
@@ -243,7 +244,7 @@ async function decideOnConversation(args: {
     workspace_id: args.workspaceId,
     conversation_id: conv.id,
     kind: "recruiter_brain",
-    detail: { trigger: args.trigger.kind, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model, assessment: assessmentToRow(decision.assessment ?? null) },
+    detail: { trigger: args.trigger.kind, woken_by: args.trigger.kind === "follow_up" ? args.trigger.wokenBy ?? null : null, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model, assessment: assessmentToRow(decision.assessment ?? null) },
     occurred_at: args.eventAt ?? now.toISOString(),
   });
   const who = name(p) ?? "A prospect";

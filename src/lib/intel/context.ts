@@ -13,6 +13,7 @@ import { logger } from "@/lib/logger";
 import type { Prospect } from "@/lib/db/types";
 import { findPriorOutreach } from "@/lib/campaigns/prior-outreach";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
+import { prospectsOfSamePerson } from "@/lib/people";
 import { loadProfile, refreshProfile, type ProfileRow } from "./profiles";
 import { getCompanyBrief } from "./company";
 import { openRolesAt } from "./open-roles";
@@ -23,7 +24,7 @@ import { nextAnniversary, profileFacts, seniorityOf, tenureBucket, type ProfileF
 export type ContextTouch = { at: string | null; label: string; campaignName: string | null; replied: boolean; preview?: string | null };
 export type ContextReply = { at: string; intent: string; summary: string | null };
 export type ContextPlay = { at: string; play: string; reason: string | null };
-export type ContextSignal = { at: string; kind: string; detail: Record<string, unknown> };
+export type ContextSignal = { at: string; kind: string; detail: Record<string, unknown>; elsewhere?: boolean };
 
 export type ProspectContext = {
   profile: Pick<ProfileRow, "source" | "headline" | "location" | "about" | "positions" | "read_at"> | null;
@@ -87,8 +88,11 @@ export async function buildProspectContext(args: {
       return ((data ?? []) as { play: string; reason: string | null; created_at: string }[]).map((r) => ({ at: r.created_at, play: r.play, reason: r.reason }));
     }),
     part("signals", [] as ContextSignal[], async () => {
-      const { data } = await admin.from("prospect_signals").select("kind, detail, occurred_at").eq("workspace_id", workspaceId).eq("prospect_id", prospect.id).gt("occurred_at", since).order("occurred_at", { ascending: false }).limit(5);
-      return ((data ?? []) as { kind: string; detail: Record<string, unknown>; occurred_at: string }[]).map((r) => ({ at: r.occurred_at, kind: r.kind, detail: r.detail ?? {} }));
+      // The person's signals from every workspace (a job change is the same news everywhere).
+      const ids = (await prospectsOfSamePerson(prospect.id)).map((p) => p.id);
+      const { data } = await admin.from("prospect_signals").select("workspace_id, kind, detail, occurred_at").in("prospect_id", ids.length ? ids : [prospect.id]).gt("occurred_at", since).order("occurred_at", { ascending: false }).limit(8);
+      return ((data ?? []) as { workspace_id: string; kind: string; detail: Record<string, unknown>; occurred_at: string }[]).map((r) => ({ at: r.occurred_at, kind: r.kind, detail: r.detail ?? {}, elsewhere: r.workspace_id !== workspaceId }))
+        .filter((r) => !(r.elsewhere && r.kind === "matching_role")); // another workspace's roles stay there
     }),
   ]);
 
@@ -122,6 +126,8 @@ function signalLine(s: ContextSignal): string {
   if (s.kind === "job_change") return `job change: ${String(s.detail.from ?? "?")} to ${String(s.detail.to ?? "?")}`;
   if (s.kind === "work_anniversary") return `work anniversary: ${String(s.detail.years ?? "?")} year(s) on ${String(s.detail.on ?? "?")}`;
   if (s.kind === "company_news") return `company news at ${String(s.detail.company ?? "their company")}: ${String(s.detail.kind ?? "")}: ${String(s.detail.headline ?? "")}`;
+  if (s.kind === "they_wrote") return `they wrote to the team${s.elsewhere ? " (elsewhere: don't mention it)" : ""}${s.detail.intent ? `, read as ${String(s.detail.intent).replace("_", " ")}` : ""}`;
+  if (s.kind === "matching_role") return `a new role may fit them: ${String(s.detail.campaign ?? "?")}${s.detail.why ? ` (${String(s.detail.why)})` : ""}`;
   return s.kind;
 }
 
