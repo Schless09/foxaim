@@ -14,6 +14,8 @@ import { loadInsights, renderInsights, PLAY_LABEL, type Play } from "@/lib/intel
 import { normalizeEmail } from "@/lib/email/address";
 import { handedOffNote, handoffDestinationName, ownerDestinationName, queueHandoff } from "@/lib/handoffs";
 import { routesToOwner } from "@/lib/handoffs/shared";
+import { hasWrittenToUs, suppressEverywhere } from "@/lib/people";
+import { liveConversationElsewhere, liveNote } from "@/lib/people/policy";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 
 export const REPLY_DRAFT_GUIDANCE =
@@ -147,6 +149,10 @@ export async function insightsFor(workspaceId: string, ctx: ProspectContext | nu
   }
 }
 
+/** The sender sees the live conversation elsewhere on the draft, next to anything else worth checking. */
+export const withElsewhere = (reviewReason: string | null | undefined, elsewhere: string | null | undefined) =>
+  [elsewhere ? `Heads-up: ${elsewhere}.` : null, reviewReason?.trim() || null].filter(Boolean).join(" ") || null;
+
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 /**
@@ -176,8 +182,11 @@ export async function recruiterBrainForStep(c: Campaign, step: CampaignStep, cp:
     await admin.from("campaign_prospects").update({ last_error: "Looking up their company before RecruiterBrain decides", next_action_at: new Date(now.getTime() + 2 * 60_000).toISOString() }).eq("id", cp.id);
     return "retry";
   }
+  const live = await liveConversationElsewhere(p.id, c.workspace_id, now);
+  const elsewhere = live ? liveNote(live) : null;
   const decision = await askRecruiterBrain({
     ...(await stepInput(c, step, cp, p, null, await profileFor(ctx, cp, now))),
+    elsewhere,
     insights: await insightsFor(c.workspace_id, ctx),
     forcedPlay: opts.forcedPlay ?? null,
     monthsInRole: ctx?.facts.monthsAtCompany ?? ctx?.facts.monthsInRole ?? null,
@@ -192,7 +201,7 @@ export async function recruiterBrainForStep(c: Campaign, step: CampaignStep, cp:
       .eq("id", cp.id);
     return off ? "off" : "retry";
   }
-  return applyBrainDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now, steps: handoff?.steps });
+  return applyBrainDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now, steps: handoff?.steps, elsewhere });
 }
 
 /**
@@ -218,8 +227,10 @@ async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspec
   return { destination: await handoffDestinationName(step), owner: await ownerDestinationName(step), steps };
 }
 
-async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: BrainDecision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[] }): Promise<StepDraftOutcome> {
+async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: BrainDecision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[]; elsewhere?: string | null }): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
+  // Suppression must come from the person: without anything they wrote to us, it's only a skip here.
+  if (d.play === "suppress" && !(await hasWrittenToUs(p.id))) d = { ...d, play: "skip", reason: `Not suppressed (they haven't written to us): ${d.reason}`.slice(0, 500) };
   const handsOff = step.action === "handoff" && d.play === "pitch";
   // Kept warm on a hand-off check with a relationship owner: the owner campaign takes the lead.
   const routes = routesToOwner(step, d.play);
@@ -253,6 +264,11 @@ async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignP
     await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_wait", title: `RecruiterBrain holds off on ${who} until ${shortDate(revisitAt!)} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
     return "held";
   }
+  if (d.play === "suppress") {
+    await suppressEverywhere({ workspaceId: c.workspace_id, prospectId: p.id, reason: `RecruiterBrain: ${d.reason}`, except: [cp.id], name: who });
+    await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Suppressed everywhere by RecruiterBrain: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
+    return "skipped";
+  }
   if (d.play === "skip") {
     await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Skipped by RecruiterBrain: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
     await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_skip", title: `RecruiterBrain skipped ${who} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
@@ -264,7 +280,7 @@ async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignP
     .insert({
       workspace_id: c.workspace_id, source: "step", channel: step.action === "email" ? "email" : "linkedin", action: draftAction(step), account_id: cp.assigned_account_id,
       email_account_id: step.action === "email" ? c.email_account_id : null, prospect_id: p.id, campaign_id: c.id, campaign_prospect_id: cp.id, step_id: step.id,
-      subject: draft.subject, body: draft.body, ai_subject: draft.subject, ai_body: draft.body, review_reason: draft.reviewReason, model: draft.model,
+      subject: draft.subject, body: draft.body, ai_subject: draft.subject, ai_body: draft.body, review_reason: withElsewhere(draft.reviewReason, o.elsewhere), model: draft.model,
       status: "pending", decision_id: decisionId, play: d.play,
     })
     .select("id")

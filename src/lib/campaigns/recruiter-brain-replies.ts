@@ -22,7 +22,8 @@ import { recordActivity } from "@/lib/audit";
 import { askRecruiterBrainOnReply, REPLY_PLAY_LABEL, type NextPlay, type ReplyBrainDecision, type ReplyBrainInput, type ReplyPlay } from "@/lib/ai/recruiter-brain";
 import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
 import { saveDraft } from "@/lib/inbox/templates";
-import { insightsFor, knowledgeOf, loadHistory, notifyDraftsWaiting, REPLY_DRAFT_GUIDANCE, replyContextMissing, senderOf, supersede } from "./drafts";
+import { insightsFor, knowledgeOf, loadHistory, notifyDraftsWaiting, REPLY_DRAFT_GUIDANCE, replyContextMissing, senderOf, supersede, withElsewhere } from "./drafts";
+import { liveConversationElsewhere, liveNote, outreachRest } from "@/lib/people/policy";
 import type { Prospect } from "@/lib/db/types";
 
 /** Intents RecruiterBrain doesn't answer: unsubscribe stops everything; an away message pauses the sequence. */
@@ -93,16 +94,23 @@ export async function rerunReplyBrain(args: { planId: string; play: Exclude<Repl
 }
 
 /** Fires due future actions (daily signals job). */
-export async function runDueReplyFollowUps(opts: { now?: Date; deadline?: number } = {}): Promise<{ due: number; drafted: number; planned: number; nothing: number; failed: number }> {
+export async function runDueReplyFollowUps(opts: { now?: Date; deadline?: number } = {}): Promise<{ due: number; drafted: number; planned: number; nothing: number; failed: number; rested: number }> {
   const admin = createAdminClient();
   const now = opts.now ?? new Date();
   const deadline = opts.deadline ?? Date.now() + 120_000;
   const { data, error } = await admin.from("reply_plans").select("*").eq("status", "scheduled").lte("next_at", now.toISOString()).order("next_at", { ascending: true }).limit(FOLLOW_UPS_PER_RUN);
   if (error) throw new Error(`due follow-ups failed: ${error.message}`);
   const due = (data ?? []) as ReplyPlanRow[];
-  const out = { due: due.length, drafted: 0, planned: 0, nothing: 0, failed: 0 };
+  const out = { due: due.length, drafted: 0, planned: 0, nothing: 0, failed: 0, rested: 0 };
   for (const plan of due) {
     if (Date.now() > deadline) break;
+    // Rules before RecruiterBrain: several unanswered messages (in any workspace) push the follow-up back.
+    const rest = await outreachRest(plan.prospect_id, now);
+    if (rest.resting) {
+      await admin.from("reply_plans").update({ next_at: rest.until }).eq("id", plan.id).eq("status", "scheduled");
+      out.rested++;
+      continue;
+    }
     const { data: claimed } = await admin.from("reply_plans").update({ status: "fired", fired_at: now.toISOString() }).eq("id", plan.id).eq("status", "scheduled").select("id");
     if (!claimed?.length) continue;
     let r: { outcome: ReplyPlanOutcome };
@@ -163,7 +171,10 @@ async function decideOnConversation(args: {
     logger.warn("recruiter_brain.context_failed", { conversation: conv.id, error: (e as Error).message });
   }
   const followUp = args.trigger.kind === "follow_up";
+  const live = await liveConversationElsewhere(p.id, args.workspaceId, now);
+  const elsewhere = live ? liveNote(live) : null;
   const decision: ReplyBrainDecision | null = await askRecruiterBrainOnReply({
+    elsewhere,
     kind: followUp ? "message" : "reply",
     channel: "linkedin",
     instructions: followUp ? FOLLOW_UP_GUIDANCE : REPLY_DRAFT_GUIDANCE,
@@ -211,7 +222,7 @@ async function decideOnConversation(args: {
       .insert({
         workspace_id: args.workspaceId, source: "reply", channel: "linkedin", action: "manual_message", account_id: accountId, conversation_id: conv.id, prospect_id: p.id,
         campaign_id: campaignId, reply_classification_id: args.classificationId, subject: null, body: decision.draft.body, ai_body: decision.draft.body,
-        review_reason: decision.draft.reviewReason, model: decision.draft.model, status: "pending", play: decision.play, reply_plan_id: planId,
+        review_reason: withElsewhere(decision.draft.reviewReason, elsewhere), model: decision.draft.model, status: "pending", play: decision.play, reply_plan_id: planId,
       })
       .select("id")
       .single();

@@ -230,6 +230,8 @@ export type Prospect = {
   avatar_url: string | null;
   headline: string | null;
   do_not_contact?: boolean;
+  /** The company-wide person record (people), shared by this member's prospects in every workspace. */
+  person_id?: string | null;
   created_at: string;
   deleted_at?: string | null;
 };

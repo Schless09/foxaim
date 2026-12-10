@@ -17,11 +17,46 @@ The same context everywhere (`lib/intel/context.ts`, rendered into the prompt):
 - The campaign's AI context, the workspace's AI knowledge (Settings), and what has worked for the team
   (`lib/intel/insights.ts`, reply rates per play and segment).
 
+## Whose relationships
+
+RecruiterBrain is the relationship engine for Andy and Drew, run from the Recruitcha workspace. Each client is its own
+workspace sourcing for immediate needs: client workspaces feed what RecruiterBrain knows and respect its rules, but don't
+own the relationship.
+
+## People and suppression
+
+- **One person across workspaces.** `people` holds one row per LinkedIn member per company; every prospect links to it
+  (`prospects.person_id`), matched on the LinkedIn member id, then the public identifier. The database keeps the link
+  (trigger `prospects_link_person`). Server code only (`src/lib/people`): client-workspace users can't read it.
+- **Suppress vs skip.** `skip` means "not this campaign". Suppression means "never again, anywhere": someone who asked
+  not to be contacted, in any workspace, is suppressed in every workspace, including prospects added later. It rides on
+  each prospect's `do_not_contact`, so every existing send-time check applies. RecruiterBrain can choose `suppress`
+  on a campaign step only if the person has written to the team; otherwise code turns it into a skip. Reviewers can
+  undo a suppression from Held back on the Drafts page.
+
+## Rules before RecruiterBrain
+
+Deterministic checks in code that RecruiterBrain never gets a say in (`src/lib/people/policy.ts`, counted in Postgres by
+`person_outreach_rest` and `person_live_elsewhere`):
+
+- **Outreach rest.** Only unanswered outreach counts: LinkedIn messages and InMails, emails, and invitations with a
+  note, sent to the person after the last thing they wrote, in every workspace. 3 unanswered: no campaign outreach until
+  90 days after the last one. 5: 180 days. Anything they write resets it, so a two-way conversation never rests anyone.
+  The scheduler checks before drafting or queueing a step (RecruiterBrain isn't even asked), the executor checks again
+  before a campaign send, and due reply follow-ups move to the end of the rest. A resting enrollment stays in progress
+  with `next_action_at` at the end of the rest; a held job is cancelled with `outreach_rest` and revived then. Unibox
+  replies and owner requests are a person's own choice: never held back, but they do count.
+- **A live conversation elsewhere never blocks.** If the person wrote to another workspace in the last 30 days, a client
+  workspace can still reach out. Its senders see "Andy is in an active conversation with this person" on the draft,
+  RecruiterBrain gets it as context (and won't double up on the same opportunity), and when a campaign send goes out the
+  other workspace gets a heads-up (at most every two weeks per person).
+- **Not yet:** protecting people in an active interview process or recently placed. There's no reliable data for it yet.
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
 | --- | --- | --- | --- |
-| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `wait` (look again in N days) or `skip` | `outreach_decisions` |
+| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `wait` (look again in N days), `skip` or `suppress` | `outreach_decisions` |
 | Hand-off step with **RecruiterBrain checks first** | The step comes due | Same plays; `pitch` means hand off to the destination campaign | `outreach_decisions` |
 | **A LinkedIn reply** | Reply intake, after the reply is labelled | Two actions: respond now, and a future action with a date | `reply_plans` |
 | **A planned follow-up comes due** | Daily signals cron | Same two actions, with the planned follow-up in mind | `reply_plans` |
@@ -62,7 +97,8 @@ Rules:
 | Replies: decide, apply, fire due follow-ups, reschedule | `src/lib/campaigns/recruiter-brain-replies.ts` |
 | Waking waiting leads on signals | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts` |
 | Unibox timeline line and next-action panel | `src/app/(app)/unibox/recruiter-brain.tsx` |
-| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies) |
+| People, suppression, rules before RecruiterBrain | `src/lib/people/index.ts`, `src/lib/people/policy.ts` |
+| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
 
 ## Stored names
 
@@ -75,8 +111,24 @@ Database values are kept as they were so existing data and API clients keep work
 | A reply decision (both actions) | `reply_plans` row (`now_play`, `reason`, `next_play`, `next_at`, `next_reason`, `status`) |
 | Its draft | `ai_drafts` with `play`, and `decision_id` (steps) or `reply_plan_id` (replies) |
 | Timeline entry in the Unibox | `inbox_events.kind = 'recruiter_brain'` |
-| Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply` |
+| Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply`, `live_conversation_heads_up` |
+| A send held for a rest | `sending_jobs.last_error = 'outreach_rest'` (cancelled, revived when the rest ends) |
 | Log keys | `recruiter_brain.*` |
+
+## Roadmap
+
+1. [x] One person record across all workspaces
+2. [x] Global suppression, separate from skip
+3. [x] Rules layer before RecruiterBrain: cooldowns count only unanswered outreach across all workspaces (3 unanswered: 90
+   days, 5: 180 days); a live Andy/Drew conversation never blocks a client, but the client sender sees it and the owner
+   gets a heads-up
+4. [ ] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
+5. [ ] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
+6. [ ] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
+7. [ ] New plays: `reengage` and `qualify`
+
+Later: business development (people who become hiring managers), learning from interview and placement outcomes, and
+matching people to roles across the network with embeddings (pgvector in the same database).
 
 ## Not yet
 

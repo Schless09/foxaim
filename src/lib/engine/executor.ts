@@ -31,6 +31,7 @@ import { recordExistingConnection } from "@/lib/sync/connections";
 import { handOffProspect } from "@/lib/campaigns/handoff";
 import { saveProfilePosition } from "@/lib/companies/profile-positions";
 import { saveUnipileRead } from "@/lib/intel/profiles";
+import { headsUpLiveConversation, outreachRest, restNote } from "@/lib/people/policy";
 import type { UnipileUserProfile } from "@/lib/unipile/types";
 
 export type ExecResult = { jobId: string; outcome: "succeeded" | "simulated" | "failed" | "unknown" | "deferred" | "blocked"; detail?: string };
@@ -48,12 +49,29 @@ class RetryLater extends Error {
   }
 }
 
+/** A campaign step that reaches the person (owner requests and Unibox replies are a person's own choice). */
+function isCampaignOutreach(j: { action: unknown; campaign_prospect_id: unknown; prospect_id: unknown; is_owner_request: unknown }): boolean {
+  return !!j.campaign_prospect_id && !!j.prospect_id && !j.is_owner_request && ["connection_request", "message", "inmail", "email"].includes(j.action as string);
+}
+
 /** Enrollment states the engine never moves out of. */
 const TERMINAL_CP_STATUSES: CampaignProspect["status"][] = ["replied", "completed", "failed", "skipped", "handed_off"];
 
 export async function executeJob(jobId: string): Promise<ExecResult> {
   const admin = createAdminClient();
-  const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id").eq("id", jobId).maybeSingle();
+  const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id, prospect_id, is_owner_request").eq("id", jobId).maybeSingle();
+  if (pre && isCampaignOutreach(pre)) {
+    // Rules before RecruiterBrain: they left several messages unanswered (in any workspace), so they rest.
+    // The job comes back when the rest ends (the scheduler revives it, same message).
+    const rest = await outreachRest(pre.prospect_id as string);
+    if (rest.resting) {
+      const { data: held } = await admin.from("sending_jobs").update({ status: "cancelled", last_error: "outreach_rest", completed_at: new Date().toISOString() }).eq("id", jobId).eq("status", "scheduled").select("id");
+      if (held?.length) {
+        await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: rest.until, last_error: restNote(rest) }).eq("id", pre.campaign_prospect_id as string).in("status", ["pending", "in_progress"]);
+        return { jobId, outcome: "blocked", detail: "outreach_rest" };
+      }
+    }
+  }
   if (pre?.action === "withdraw_invite") {
     // Don't spend a LinkedIn action on a withdrawal that no longer applies.
     const moot = await withdrawalMoot(pre.campaign_prospect_id as string | null);
@@ -99,6 +117,13 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
     if (ctx.prospect?.deleted_at && contacts) throw new SkipProspect("Prospect deleted");
     const result = ctx.testMode ? await simulate(ctx) : await perform(ctx);
     await markSucceeded(ctx, result);
+    if (!ctx.testMode && isCampaignOutreach(ctx.job) && ctx.prospect) {
+      // Never held back, but the workspace that's talking with them hears about it.
+      const name = [ctx.prospect.first_name, ctx.prospect.last_name].filter(Boolean).join(" ") || null;
+      await headsUpLiveConversation({ workspaceId: ctx.job.workspace_id, prospectId: ctx.prospect.id, name }).catch((e) =>
+        logger.warn("executor.heads_up_failed", { job: ctx.job.id, error: e instanceof Error ? e.message : String(e) }),
+      );
+    }
     return { jobId, outcome: ctx.testMode ? "simulated" : "succeeded" };
   } catch (e) {
     return handleFailure(ctx, e);
