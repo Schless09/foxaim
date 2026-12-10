@@ -16,6 +16,8 @@ import { clearDraft, composeSoftReject, composeTemplate, conversationContext, sa
 import { draftWithAi } from "./ai-draft";
 import { refreshReplyAlert } from "./slack-alert";
 import { SendError, sendConversationReply } from "./send";
+import { sendToSuggestedRoute } from "@/lib/handoffs";
+import { enrollmentFor } from "@/lib/handoffs/route";
 
 export type SlackMember = { userId: string; name: string };
 
@@ -97,6 +99,17 @@ export async function handleInboxAction(a: { actionId: string; conversationId: s
         if (r.outcome === "unknown") return tell(r.message);
         if (r.outcome === "simulated") return tell("Test mode is on for this workspace: the reply was recorded but not sent.");
         return;
+      }
+      case INBOX_ACTIONS.handoff: {
+        const { data: c } = await createAdminClient().from("conversations").select("prospect_id, account_id").eq("id", a.conversationId).maybeSingle();
+        const e = c?.prospect_id ? await enrollmentFor(ws, c.prospect_id as string, c.account_id as string | null) : null;
+        if (!e) return tell("This person isn't in a campaign, so there's no hand-off route.");
+        const r = await sendToSuggestedRoute({ workspaceId: ws, userId: me.userId, campaignProspectId: e.campaignProspectId });
+        revalidatePath("/handoffs");
+        revalidatePath("/unibox");
+        if (!r.sent.length) return tell(`Hand-off failed: ${r.errors.join("; ") || "nothing was sent"}. You can try again.`);
+        await refreshReplyAlert(a.conversationId);
+        return tell(`Handed off to ${r.sent.join(" + ")}${r.errors.length ? `. Some of it failed: ${r.errors.join("; ")}` : "."}`);
       }
       case INBOX_ACTIONS.acknowledge: {
         const admin = createAdminClient();

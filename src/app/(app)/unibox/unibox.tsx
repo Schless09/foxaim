@@ -20,7 +20,7 @@ import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, loadMoveOptions, markRead, moveConversationLead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
+import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, handOffConversation, loadMoveOptions, markRead, moveConversationLead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
 import { MoveToCampaignDialog } from "@/components/campaign/move-dialog";
 import type { HandoffTarget } from "@/lib/handoffs/shared";
 import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
@@ -306,7 +306,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
   const [items, setItems] = useState<TimelineItem[] | null>(null);
   const [info, setInfo] = useState<ContactInfo | null>(null);
   /** The "Move to campaign" dialog: the campaign they'd leave and where they can go. */
-  const [move, setMove] = useState<{ from: string; targets: HandoffTarget[] } | null>(null);
+  const [move, setMove] = useState<{ from: string; targets: HandoffTarget[]; route: { id: string; name: string }[] } | null>(null);
   const [loadingMove, setLoadingMove] = useState(false);
   const openMove = async () => {
     setLoadingMove(true);
@@ -314,7 +314,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
     setLoadingMove(false);
     if (!r.ok) return void toast.error(r.error);
     if (!r.data.source) return void toast.error("This person isn't in a campaign yet. Add them to one from Prospects instead.");
-    setMove({ from: r.data.source.campaignName, targets: r.data.targets });
+    setMove({ from: r.data.source.campaignName, targets: r.data.targets, route: r.data.route });
   };
   // Starts from the shared draft (a quick reply or soft reject picked in Slack).
   const [text, setText] = useState(c.draft_body ?? "");
@@ -452,6 +452,16 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
           title={`Move ${fullName} to other campaigns`}
           description={`From ${move?.from ?? "their campaign"}. Each campaign you choose gets a hand-off on the Hand-offs page. Once one is approved, they leave ${move?.from ?? "it"} and the new campaign's senders take over.`}
           submitLabel="Queue for approval"
+          suggested={move?.route.length ? {
+            names: move.route.map((s) => s.name),
+            onSend: async () => {
+              const r = await handOffConversation({ conversationId: c.id });
+              if (!r.ok) return r.error ?? "Something went wrong";
+              toast.success(`Handed off to ${r.data.sent.join(" + ")}`);
+              for (const e of r.data.errors) toast.error(e);
+              return null;
+            },
+          } : null}
           onSubmit={async (targetIds, note) => {
             const r = await moveConversationLead({ conversationId: c.id, targetIds, note: note || undefined });
             if (!r.ok) return r.error;

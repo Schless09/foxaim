@@ -141,6 +141,8 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   loadMoveOptions: { reason: "Feeds the Unibox's move dialog only." },
   moveConversationLead: { reason: "Queues a lead to move to other campaigns from the Unibox, which can start LinkedIn outreach once approved; needs campaigns:write and a human's OK to expose.", later: true },
   redirectHandoffs: { reason: "Approves a hand-off to campaigns other than the step's; approval must stay a human action." },
+  approveToRoute: { reason: "Approves a hand-off down the campaign's suggested route (e.g. + Andy intro); approval must stay a human action." },
+  handOffConversation: { reason: "Hands a Unibox lead off down their campaign's suggested route right away; approval must stay a human action." },
   draftReplyNow: { reason: "Writes a suggested reply for a person to review in the Unibox; candidate for an inbox scope.", later: true },
   dismissReplyDrafts: { reason: "Inbox UI state: hides a suggested reply." },
   disconnectDoverAction: { reason: "Integration credentials: connecting and disconnecting stays a human action in Settings." },

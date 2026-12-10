@@ -8,6 +8,8 @@ import { EmptyState, PageBody, PageHeader } from "@/components/shell/page";
 import { HandoffList, type HandoffView } from "./handoff-list";
 import { SlackRepostButton } from "./slack-button";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
+import { suggestedRoutes } from "@/lib/handoffs/route";
+import { routeButtonLabel } from "@/lib/handoffs/shared";
 
 export const metadata: Metadata = { title: "Hand-offs" };
 
@@ -48,6 +50,8 @@ export default async function HandoffsPage() {
   const moverName = new Map(((moverRows ?? []) as { id: string; full_name: string | null; email: string | null }[]).map((m) => [m.id, m.full_name?.trim() || m.email || "A teammate"]));
   const canDecide = hasRole(workspace.role, "member");
   const targets = canDecide ? await loadHandoffTargets(workspace.company_id) : [];
+  // Each campaign's suggested route (its hand-off step's campaign + relationship owner, e.g. Andy intro).
+  const routes = canDecide ? await suggestedRoutes(rows.map((r) => r.campaign_id as string)) : new Map();
 
   const convFor = (accountId: string | null, prospectId: string) => (convs ?? []).find((c) => c.account_id === accountId && c.prospect_id === prospectId)?.id ?? null;
 
@@ -74,6 +78,7 @@ export default async function HandoffsPage() {
       source: (r.source as string | null) === "manual" ? "manual" : "step",
       movedBy: r.source === "manual" ? (moverName.get(r.requested_by as string) ?? "A teammate") : null,
       note: (r.note as string | null) ?? null,
+      routeLabel: routeButtonLabel(routes.get(r.campaign_id as string) ?? [], r.target_campaign_id as string),
       aiReason: r.decision_id ? aiReason.get(r.decision_id as string) ?? null : null,
       company: r.decision_id ? aiCompany.get(r.decision_id as string) ?? null : null,
     };

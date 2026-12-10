@@ -7,7 +7,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { appUrl } from "@/lib/env";
 import { postToUniboxChannelDetailed, slackConfigured, slackInteractive, updateSlackMessage } from "@/lib/slack";
-import { notifyWorkspace, recordActivity } from "@/lib/audit";
+import { audit, notifyWorkspace, recordActivity } from "@/lib/audit";
+import { suggestedRoute, type RouteStop } from "./route";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
 import { advanceFor } from "@/lib/campaigns/step-senders";
@@ -27,6 +28,7 @@ import {
   handoffDestination,
   handoffSlackMessage,
   readAimfoxResponse,
+  routeButtonLabel,
 } from "./shared";
 
 export type HandoffRow = {
@@ -138,7 +140,7 @@ export async function queueHandoff(
     )
     .eq("id", cp.id);
 
-  if (outcome === "queued" && p) await announce(c, cp, p, handoffId, await destinationOf(provider, targetCampaignId), opts.reason ?? null).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
+  if (outcome === "queued" && p) await announce(c, cp, p, handoffId, await destinationOf(provider, targetCampaignId), opts.reason ?? null, targetCampaignId).catch((e) => logger.warn("handoff.announce_failed", { cp: cp.id, error: (e as Error).message }));
   logger.info("handoff.queued", { campaign: c.id, cp: cp.id, outcome });
   return outcome;
 }
@@ -190,7 +192,7 @@ async function destinationOf(provider: string | null | undefined, targetCampaign
   return handoffDestination(provider, (data as { name: string } | null)?.name);
 }
 
-async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string | null, destination: string, aiReason: string | null) {
+async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffId: string | null, destination: string, aiReason: string | null, targetCampaignId: string) {
   const admin = createAdminClient();
   const name = fullName(p);
   const [{ data: sender }, { data: conv }] = await Promise.all([
@@ -203,7 +205,10 @@ async function announce(c: Campaign, cp: CampaignProspect, p: Prospect, handoffI
   await notifyWorkspace(c.workspace_id, { kind: "handoff_pending", title: destination === "Aimfox" ? `${name} is ready to hand off to Aimfox` : `${name} is ready to hand off`, body: `Accepted in ${c.name} and hasn't replied.${aiReason ? ` AI checked first: ${aiReason}` : ""}`.slice(0, 500), link: handoffLink(handoffId) }, "member");
   await recordActivity({ workspaceId: c.workspace_id, kind: "handoff_pending", title: `${name} is waiting for hand-off approval (${c.name})`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
 
-  if (slackConfigured()) await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, handoffId, destination);
+  if (slackConfigured()) {
+    const routeLabel = routeButtonLabel(await suggestedRoute(c.id), targetCampaignId);
+    await postHandoffToSlack(c, cp, p, senderName, (conv as { id: string } | null)?.id ?? null, handoffId, destination, null, routeLabel);
+  }
 }
 
 async function postHandoffToSlack(
@@ -215,6 +220,7 @@ async function postHandoffToSlack(
   handoffId: string | null,
   destination?: string,
   moved?: { by: string; note: string | null } | null,
+  routeLabel?: string | null,
 ) {
   const acceptedAt = cp.connected_at ?? cp.track_started_at;
   const msg = handoffSlackMessage({
@@ -230,6 +236,7 @@ async function postHandoffToSlack(
     destination,
     movedBy: moved?.by ?? null,
     note: moved?.note ?? null,
+    routeLabel: moved ? null : (routeLabel ?? null),
   });
   const r = await postToUniboxChannelDetailed(msg);
   // Remember the message, so a decision made in the app can replace its buttons too.
@@ -278,7 +285,7 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
   const admin = createAdminClient();
   const { data } = await admin
     .from("handoffs")
-    .select("id, account_id, provider, source, note, requested_by, target_campaign_id, campaigns(name), prospects(*), campaign_prospects!handoffs_workspace_id_campaign_prospect_id_fkey(connected_at, track_started_at)")
+    .select("id, account_id, campaign_id, provider, source, note, requested_by, target_campaign_id, campaigns(name), prospects(*), campaign_prospects!handoffs_workspace_id_campaign_prospect_id_fkey(connected_at, track_started_at)")
     .eq("workspace_id", workspaceId)
     .eq("status", "pending")
     .order("created_at")
@@ -295,7 +302,8 @@ export async function repostPendingHandoffs(workspaceId: string): Promise<{ post
     ]);
     const destination = await destinationOf(h.provider as string | null, h.target_campaign_id as string);
     const moved = h.source === "manual" ? { by: await personName(h.requested_by as string | null), note: (h.note as string | null) ?? null } : null;
-    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string, destination, moved);
+    const routeLabel = moved ? null : routeButtonLabel(await suggestedRoute(h.campaign_id as string), h.target_campaign_id as string);
+    const r = await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, h.id as string, destination, moved, routeLabel);
     if (!r.ok) return { posted, error: r.error };
     posted++;
   }
@@ -573,4 +581,57 @@ async function announceMove(c: Campaign, cp: CampaignProspect, p: Prospect, hand
   if (slackConfigured()) {
     await postHandoffToSlack(c, cp, p, (sender as { display_name: string | null } | null)?.display_name ?? null, (conv as { id: string } | null)?.id ?? null, handoffId, destination, { by: mover, note });
   }
+}
+
+export type RouteResult = { sent: string[]; errors: string[]; route: RouteStop[] };
+
+/**
+ * Sends a lead down their campaign's suggested route (see ./route) right away,
+ * approved by the person who pressed the button: one manual hand-off per
+ * campaign on the route, each sent at once, so the lead leaves the campaign
+ * they were in. Open hand-offs of the same enrollment that the route replaces
+ * are closed, and their Slack messages say so.
+ */
+export async function sendToSuggestedRoute(opts: { workspaceId: string; userId: string; campaignProspectId: string }): Promise<RouteResult> {
+  const admin = createAdminClient();
+  const { data: cp } = await admin.from("campaign_prospects").select("id, campaign_id").eq("id", opts.campaignProspectId).eq("workspace_id", opts.workspaceId).maybeSingle();
+  if (!cp) return { sent: [], errors: ["This lead isn't in a campaign anymore"], route: [] };
+  const route = await suggestedRoute(cp.campaign_id as string);
+  if (!route.length) return { sent: [], errors: ["Their campaign has no hand-off route. Use Move instead."], route };
+  const targetIds = route.map((r) => r.id);
+
+  await queueManualHandoffs({ workspaceId: opts.workspaceId, userId: opts.userId, campaignProspectIds: [cp.id as string], targetIds, announce: false });
+  const { data: open } = await admin
+    .from("handoffs")
+    .select("*")
+    .eq("campaign_prospect_id", cp.id)
+    .eq("source", "manual")
+    .in("status", ["pending", "failed"])
+    .in("target_campaign_id", targetIds);
+  const sent: string[] = [];
+  const errors: string[] = [];
+  for (const h of (open ?? []) as HandoffRow[]) {
+    const r = await sendHandoff(h, opts.userId);
+    if (r.ok) sent.push(route.find((s) => s.id === h.target_campaign_id)?.name ?? r.note);
+    else errors.push(r.error);
+    await recordAudit(opts.workspaceId, opts.userId, h, r);
+  }
+
+  // The route replaces the hand-offs still waiting for this lead (e.g. the step's own one).
+  if (sent.length) {
+    const { data: closed } = await admin
+      .from("handoffs")
+      .update({ status: "dismissed", decided_by: opts.userId, decided_at: new Date().toISOString(), response: { redirected_to: targetIds, via: "route" } })
+      .eq("campaign_prospect_id", cp.id)
+      .in("status", ["pending", "failed"])
+      .select("id");
+    const ids = ((closed ?? []) as { id: string }[]).map((c) => c.id);
+    await clearHandoffNotifications(opts.workspaceId, ids);
+    await markHandoffsDecidedInSlack(ids.map((id) => ({ id, status: "sent" as const, note: `sent to ${sent.join(" + ")}` })), opts.userId);
+  }
+  return { sent, errors: [...new Set(errors)], route };
+}
+
+async function recordAudit(workspaceId: string, userId: string, h: HandoffRow, r: { ok: boolean; error?: string }) {
+  await audit({ workspaceId, actorId: userId, action: r.ok ? "handoff.sent" : "handoff.failed", entityType: "handoff", entityId: h.id, metadata: { target: h.target_campaign_id, via: "route", ...(r.ok ? {} : { error: r.error }) } });
 }

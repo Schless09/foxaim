@@ -7,8 +7,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { hasRole, type WorkspaceRole } from "@/lib/db/types";
 import { verifySlackSignature } from "@/lib/slack-signature";
 import { respondToSlack, slackUserEmail } from "@/lib/slack";
-import { decideHandoff } from "@/lib/handoffs";
-import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS, handoffDecidedNote } from "@/lib/handoffs/shared";
+import { decideHandoff, sendToSuggestedRoute } from "@/lib/handoffs";
+import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS, HANDOFF_ROUTE, handoffDecidedNote } from "@/lib/handoffs/shared";
 import { INBOX_ACTIONS, INBOX_EDIT_CALLBACK, inboxActionBase, parseActionValue, parseEditSubmission } from "@/lib/inbox/slack-blocks";
 import { handleInboxAction, openEditModal, saveEditedDraft } from "@/lib/inbox/slack-actions";
 import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
     );
     return new Response(null, { status: 200 });
   }
-  const decision = act?.action_id === HANDOFF_APPROVE ? "approve" : act?.action_id === HANDOFF_DISMISS ? "dismiss" : null;
+  const decision = act?.action_id === HANDOFF_APPROVE ? "approve" : act?.action_id === HANDOFF_DISMISS ? "dismiss" : act?.action_id === HANDOFF_ROUTE ? "route" : null;
   // Link buttons ("Review in app", "Open in Unibox") also report clicks: nothing to do.
   if (!decision || !act?.value || !UUID.test(act.value) || !payload.user?.id || !payload.response_url) return new Response(null, { status: 200 });
 
@@ -100,12 +100,12 @@ export async function POST(request: Request) {
   return new Response(null, { status: 200 });
 }
 
-async function handle(payload: BlockActions, handoffId: string, decision: "approve" | "dismiss") {
+async function handle(payload: BlockActions, handoffId: string, decision: "approve" | "dismiss" | "route") {
   const responseUrl = payload.response_url!;
   const tell = (text: string) => respondToSlack(responseUrl, { response_type: "ephemeral", replace_original: false, text });
   const admin = createAdminClient();
 
-  const { data: h } = await admin.from("handoffs").select("id, workspace_id").eq("id", handoffId).maybeSingle();
+  const { data: h } = await admin.from("handoffs").select("id, workspace_id, campaign_prospect_id, status").eq("id", handoffId).maybeSingle();
   if (!h) return tell("This hand-off no longer exists.");
 
   const who = await slackUserEmail(payload.user!.id!);
@@ -118,8 +118,21 @@ async function handle(payload: BlockActions, handoffId: string, decision: "appro
     return tell(`Only members of this Recruitcha GTM workspace can decide hand-offs, and ${who.email} isn't one.`);
   }
 
-  const r = await decideHandoff(handoffId, h.workspace_id as string, profile.id as string, decision);
   const name = (profile.full_name as string | null) || (profile.email as string);
+  if (decision === "route") {
+    if (h.status === "sent" || h.status === "dismissed") return tell("This hand-off was already decided.");
+    // Audited per hand-off inside; the step's own hand-off is closed and this message updated there too.
+    const rr = await sendToSuggestedRoute({ workspaceId: h.workspace_id as string, userId: profile.id as string, campaignProspectId: h.campaign_prospect_id as string });
+    revalidatePath("/handoffs");
+    revalidatePath("/", "layout");
+    if (!rr.sent.length) return tell(`Hand-off failed: ${rr.errors.join("; ") || "nothing was sent"}. You can try again.`);
+    const note = handoffDecidedNote({ status: "sent", by: name, note: `sent to ${rr.sent.join(" + ")}` });
+    await respondToSlack(responseUrl, { replace_original: true, text: payload.message?.text ?? "Hand-off", blocks: decidedSlackBlocks(payload.message?.blocks, note) });
+    if (rr.errors.length) await tell(`Some of the route failed: ${rr.errors.join("; ")}`);
+    return;
+  }
+
+  const r = await decideHandoff(handoffId, h.workspace_id as string, profile.id as string, decision);
   await audit({
     workspaceId: h.workspace_id as string,
     actorId: profile.id as string,

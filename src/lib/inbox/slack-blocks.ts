@@ -12,6 +12,7 @@ export const INBOX_ACTIONS = {
   send: "inbox_send",
   acknowledge: "inbox_acknowledge",
   open: "inbox_open",
+  handoff: "inbox_handoff",
 } as const;
 export const INBOX_EDIT_CALLBACK = "inbox_edit_submit";
 
@@ -46,6 +47,8 @@ export type AlertView = {
   doneBy?: string | null;
   url: string;
   testMode?: boolean;
+  /** Their campaign's suggested hand-off route (e.g. "Nirat · Senior Full Stack Engineer + Andy intro"): a button sends them down it. */
+  route?: string | null;
 };
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -110,6 +113,22 @@ export function alertBlocks(v: AlertView): { text: string; blocks: unknown[] } {
   choose.push(btn("Acknowledge", INBOX_ACTIONS.acknowledge, id));
   choose.push({ type: "button", text: { type: "plain_text", text: "Open in Unibox" }, action_id: INBOX_ACTIONS.open, url: v.url });
   blocks.push({ type: "actions", elements: choose.slice(0, 25) });
+  if (v.route) {
+    blocks.push({
+      type: "actions",
+      elements: [
+        {
+          ...btn(`Hand off: ${v.route}`, INBOX_ACTIONS.handoff, id),
+          confirm: {
+            title: { type: "plain_text", text: "Hand off now?" },
+            text: { type: "mrkdwn", text: `${esc(v.leadName)} is added to ${esc(v.route)} right away and leaves ${v.campaignName ? esc(v.campaignName) : "their campaign"}.` },
+            confirm: { type: "plain_text", text: "Hand off" },
+            deny: { type: "plain_text", text: "Cancel" },
+          },
+        },
+      ],
+    });
+  }
   return { text, blocks };
 }
 

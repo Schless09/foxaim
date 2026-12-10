@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
-import { clearHandoffNotifications, markHandoffsDecidedInSlack, queueManualHandoffs, repostPendingHandoffs, sendHandoff, type HandoffRow } from "@/lib/handoffs";
+import { clearHandoffNotifications, markHandoffsDecidedInSlack, queueManualHandoffs, repostPendingHandoffs, sendHandoff, sendToSuggestedRoute, type HandoffRow } from "@/lib/handoffs";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
 
 const ids = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) });
@@ -103,6 +103,28 @@ export const redirectHandoffs = action(
     return { sent, errors: [...new Set(errors)] };
   },
 );
+
+/**
+ * Sends each lead down their campaign's suggested route (the hand-off step's
+ * campaign plus its relationship owner campaign, e.g. Andy intro), right away.
+ * The hand-offs waiting for them are closed.
+ */
+export const approveToRoute = action(ids, async ({ ids: handoffIds }) => {
+  const { rows, user, workspace } = await loadDecidable(handoffIds);
+  await enforceRateLimit(`handoff:${user.id}`, 50, 60);
+  let sent = 0;
+  const errors: string[] = [];
+  const done = new Set<string>();
+  for (const h of rows) {
+    if (done.has(h.campaign_prospect_id)) continue; // one lead, several hand-offs: one route
+    done.add(h.campaign_prospect_id);
+    const r = await sendToSuggestedRoute({ workspaceId: workspace.id, userId: user.id, campaignProspectId: h.campaign_prospect_id });
+    if (r.sent.length) sent++;
+    errors.push(...r.errors);
+  }
+  refresh();
+  return { sent, errors: [...new Set(errors)] };
+});
 
 /** Dismisses hand-offs: the leads stay with you and are never sent to Aimfox. */
 export const dismissHandoffs = action(ids, async ({ ids: handoffIds }) => {
