@@ -15,7 +15,7 @@ import { DraftsRefresher } from "./refresher";
 
 export const metadata: Metadata = { title: "Drafts" };
 
-/** Leads the AI held back (wait / skip) in the last 30 days, newest first. */
+/** Leads RecruiterBrain held back (wait / skip) in the last 30 days, newest first. */
 async function loadHeld(supabase: Awaited<ReturnType<typeof requirePageContext>>["supabase"], workspaceId: string) {
   const { data } = await supabase
     .from("outreach_decisions")
@@ -71,12 +71,19 @@ export default async function DraftsPage() {
     if (list.length < CONTEXT) list.push({ direction: m.direction as "inbound" | "outbound", body: m.body as string, sent_at: m.sent_at as string });
     thread.set(m.conversation_id as string, list);
   }
-  // "AI picks the play" drafts: the reason behind each play.
+  // "RecruiterBrain picks the play" drafts: the reason behind each play.
   const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
   const { data: decisions } = decisionIds.length
     ? await supabase.from("outreach_decisions").select("id, reason, company").in("id", decisionIds)
     : { data: [] as { id: string; reason: string | null; company: CompanyBrief | null }[] };
   const reasonOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
+  // RecruiterBrain reply drafts: the reason and the company brief from their plan.
+  const planIds = [...new Set(rows.map((r) => r.reply_plan_id as string | null).filter((id): id is string => !!id))];
+  const { data: plans } = planIds.length
+    ? await supabase.from("reply_plans").select("id, reason, company").in("id", planIds)
+    : { data: [] as { id: string; reason: string | null; company: CompanyBrief | null }[] };
+  const planReason = new Map((plans ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
+  const planCompany = new Map((plans ?? []).map((x) => [x.id as string, (x.company as CompanyBrief | null) ?? null]));
   const companyOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.company as CompanyBrief | null) ?? null]));
 
   const heldRows = await loadHeld(supabase, workspace.id);
@@ -114,11 +121,11 @@ export default async function DraftsPage() {
       prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: r.campaigns as unknown as { id: string; name: string } | null,
-      stepLabel: step ? `${step.track && step.track !== "main" ? `${TRACK_LABEL[step.track]}: ` : ""}${STEP_LABEL[step.action]}` : r.source === "reply" ? "Reply suggestion" : null,
+      stepLabel: step ? `${step.track && step.track !== "main" ? `${TRACK_LABEL[step.track]}: ` : ""}${STEP_LABEL[step.action]}` : r.source === "reply" ? (r.reply_plan_id ? "RecruiterBrain reply" : "Reply suggestion") : null,
       play: (r.play as Play | null) ?? null,
-      playReason: r.decision_id ? reasonOf.get(r.decision_id as string) ?? null : null,
+      playReason: r.decision_id ? reasonOf.get(r.decision_id as string) ?? null : r.reply_plan_id ? planReason.get(r.reply_plan_id as string) ?? null : null,
       handoff: step?.action === "handoff",
-      company: r.decision_id ? companyOf.get(r.decision_id as string) ?? null : null,
+      company: r.decision_id ? companyOf.get(r.decision_id as string) ?? null : r.reply_plan_id ? planCompany.get(r.reply_plan_id as string) ?? null : null,
     };
   });
   const mode = drafterMode();
@@ -135,7 +142,7 @@ export default async function DraftsPage() {
         <EmptyState
           icon={Sparkles}
           title="Nothing to review"
-          description="Turn on “Written by AI” for a campaign step, or wait for an interested reply: suggested messages show up here."
+          description="Turn on “Written by AI” for a campaign step, or wait for a LinkedIn reply: RecruiterBrain's suggested messages show up here."
         />
       ) : (
         <div className="space-y-4">
@@ -145,8 +152,8 @@ export default async function DraftsPage() {
       )}
       {held.length > 0 && (
         <section className="mt-8 space-y-2">
-          <h2 className="text-sm font-medium">Held back by AI</h2>
-          <p className="text-xs text-muted-foreground">Leads the AI chose not to message for now. Waiting leads come back on their date, or sooner if they change jobs or hit a work anniversary.</p>
+          <h2 className="text-sm font-medium">Held back by RecruiterBrain</h2>
+          <p className="text-xs text-muted-foreground">Leads RecruiterBrain chose not to message for now. Waiting leads come back on their date, or sooner if they change jobs or hit a work anniversary.</p>
           <HeldBack items={held} canReview={canReview} />
         </section>
       )}

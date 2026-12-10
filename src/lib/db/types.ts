@@ -167,7 +167,7 @@ export type CampaignStep = {
   track: import("@/lib/campaigns/triggers").StepTrack;
   /** AI writes this step from `body` (the instructions); a person reviews every draft before it's sent. "smart": the AI first picks the play (pitch, check in, referral ask, wait, skip). */
   ai_mode?: "review" | "smart" | null;
-  /** Hand-off steps with ai_mode "smart": optional guidance for the AI's check (the body holds the target campaign). */
+  /** Hand-off steps with ai_mode "smart": optional guidance for RecruiterBrain's check (the body holds the target campaign). */
   ai_instructions?: string | null;
   /**
    * Hand-off steps with ai_mode "smart": the internal campaign that owns the

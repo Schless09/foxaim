@@ -111,6 +111,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   markRead: { reason: "Inbox UI state: whether someone has read a conversation." },
   loadEarlierMessages: { reason: "Inbox UI: pulls a conversation's earlier LinkedIn messages once, when someone opens it." },
   setConversationStatus: { reason: "Inbox triage; candidate for an inbox scope.", later: true },
+  setReplyFollowUp: { reason: "Changes when RecruiterBrain follows up on a conversation; inbox triage, candidate for an inbox scope.", later: true },
   dismissNewConnection: { reason: "Inbox UI state: hides a new-connection card." },
 
   // Templates

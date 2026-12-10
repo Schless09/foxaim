@@ -182,7 +182,7 @@ function IntentRouting(p: Props) {
         <div className="min-w-0 flex-1 space-y-1">
           <p className="text-sm font-medium">Route replies by what they say</p>
           <p className="text-xs text-muted-foreground">
-            Each reply is read by AI and labelled. Choose what each kind of reply does; anything left on “Use the reply rule above” follows the LinkedIn / email reply settings.
+            Each reply is read by AI and labelled. Choose what each kind of reply does; anything left on “Use the reply rule above” follows the LinkedIn / email reply settings. On LinkedIn, RecruiterBrain then drafts a response for you to review and plans a follow-up date, unless you set steps for that kind of reply here.
           </p>
           {p.aiMode === "off" && <p className="text-xs text-warning">AI reply classification is off on this deployment (no GEMINI_API_KEY or ANTHROPIC_API_KEY), so replies use the reply rules above.</p>}
           {p.aiMode === "mock" && <p className="text-xs text-muted-foreground">Development mode: replies are labelled with simple keyword rules, not AI.</p>}

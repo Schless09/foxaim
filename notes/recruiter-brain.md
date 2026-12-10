@@ -1,0 +1,87 @@
+# RecruiterBrain
+
+RecruiterBrain is FoxAim's decision engine. It reads everything known about a person, then decides
+what to do with them and writes the message for it. **A person reviews every message before it is sent.**
+Use this name in code, UI, logs and conversation. Older names you may see in history: "smart outreach",
+"AI picks the play", "the decider".
+
+## What it reads
+
+The same context everywhere (`lib/intel/context.ts`, rendered into the prompt):
+
+- Their LinkedIn profile and full work history with dates (`prospect_profiles`): current role, time at the
+  company, how long they usually stay, recent moves.
+- A brief on their company (`lib/intel/company.ts`): funding, headcount trend, news, open roles.
+- The conversation so far (LinkedIn and email), the team's past outreach to them, teammates already connected,
+  past reply labels and earlier plays.
+- The campaign's AI context, the workspace's AI knowledge (Settings), and what has worked for the team
+  (`lib/intel/insights.ts`, reply rates per play and segment).
+
+## Where it runs
+
+| Where | Trigger | What it decides | Stored in |
+| --- | --- | --- | --- |
+| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `wait` (look again in N days) or `skip` | `outreach_decisions` |
+| Hand-off step with **RecruiterBrain checks first** | The step comes due | Same plays; `pitch` means hand off to the destination campaign | `outreach_decisions` |
+| **A LinkedIn reply** | Reply intake, after the reply is labelled | Two actions: respond now, and a future action with a date | `reply_plans` |
+| **A planned follow-up comes due** | Daily signals cron | Same two actions, with the planned follow-up in mind | `reply_plans` |
+
+## On replies: two actions
+
+When someone replies on LinkedIn (`lib/campaigns/reply-intake.ts`), the reply is first labelled
+(`lib/ai/reply-classifier.ts`, e.g. "Not interested") and routed through the campaign's reply rules (stop, continue,
+branch). Then RecruiterBrain (`lib/campaigns/recruiter-brain-replies.ts`) makes two decisions in one model call:
+
+1. **Respond now**: `pitch`, `check_in`, `referral_ask` (a draft that waits in the Unibox and on the Drafts page)
+   or `none` (no reply).
+2. **Future action**: `pitch`, `check_in` or `referral_ask` after 2 to 540 days, with a one-line reason, or nothing.
+
+Example: "Not looking for a new role, but would love to stay connected" → respond now with a warm check-in, and
+check in again in about 6 months, near when their tenure makes a move likelier.
+
+Rules:
+
+- **Skipped:** unsubscribe (the prospect is marked do not contact), out-of-office (the sequence pauses), do-not-contact
+  prospects, email-only threads, and replies the campaign handles with its own branch steps.
+- **No offer to answer from** (the campaign has no AI context and the workspace has no AI knowledge): only `check_in` or
+  `none`, so it never writes filler pitches.
+- **A new reply cancels the scheduled future action** (`cancelled_by = 'new_reply'`) and RecruiterBrain decides again.
+- **When the date comes**, the daily cron (`/api/cron/signals`) runs it again on the conversation. A follow-up draft lands
+  in the composer and the conversation moves to Needs reply. If the model fails, it retries the next day.
+- **People stay in charge:** change the play on a draft (it is rewritten, and the future action is planned again),
+  rewrite with guidance, discard (the future action stays), or change the date or clear it in the Unibox contact panel
+  ("RecruiterBrain · next action").
+
+## Code map
+
+| Piece | File |
+| --- | --- |
+| Prompts, schemas, model calls (steps and replies) | `src/lib/ai/recruiter-brain.ts` |
+| Reply play names, shared with the browser | `src/lib/campaigns/recruiter-brain-plays.ts` |
+| Campaign steps: decide, apply, rerun | `src/lib/campaigns/drafts.ts` (`recruiterBrainForStep`, `rerunRecruiterBrain`) |
+| Replies: decide, apply, fire due follow-ups, reschedule | `src/lib/campaigns/recruiter-brain-replies.ts` |
+| Waking waiting leads on signals | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts` |
+| Unibox timeline line and next-action panel | `src/app/(app)/unibox/recruiter-brain.tsx` |
+| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies) |
+
+## Stored names
+
+Database values are kept as they were so existing data and API clients keep working:
+
+| Concept | Stored as |
+| --- | --- |
+| A step that uses RecruiterBrain | `campaign_steps.ai_mode = 'smart'` |
+| A step decision | `outreach_decisions` row (`play`, `reason`, `revisit_at`, `status`) |
+| A reply decision (both actions) | `reply_plans` row (`now_play`, `reason`, `next_play`, `next_at`, `next_reason`, `status`) |
+| Its draft | `ai_drafts` with `play`, and `decision_id` (steps) or `reply_plan_id` (replies) |
+| Timeline entry in the Unibox | `inbox_events.kind = 'recruiter_brain'` |
+| Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply` |
+| Log keys | `recruiter_brain.*` |
+
+## Not yet
+
+- Email replies (Instantly threads) are labelled and routed but RecruiterBrain doesn't draft for them: AI drafts need a
+  LinkedIn sender today.
+- A reply on another channel doesn't cancel a LinkedIn conversation's scheduled follow-up, though RecruiterBrain sees it
+  in the history when the date comes.
+- Job changes and work anniversaries wake waiting campaign leads early, but not reply follow-ups yet.

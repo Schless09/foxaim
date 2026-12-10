@@ -20,6 +20,7 @@ import { addConversationToDover, doverStatus } from "@/lib/inbox/dover-log";
 import { queueManualHandoffs, sendToSuggestedRoute } from "@/lib/handoffs";
 import { enrollmentFor, suggestedRoute } from "@/lib/handoffs/route";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
+import { updateReplyFollowUp } from "@/lib/campaigns/recruiter-brain-replies";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -203,6 +204,21 @@ export const setConversationStatus = action(z.object({ conversationId: z.string(
     await clearDraft(conv.id as string);
     await refreshReplyAlert(conv.id as string, "acknowledged", await displayName(user.id)).catch(() => undefined);
   }
+  revalidatePath("/unibox");
+  return { ok: true };
+});
+
+/** Moves RecruiterBrain's planned follow-up on this conversation to another date (YYYY-MM-DD), or clears it (null). */
+export const setReplyFollowUp = action(z.object({ conversationId: z.string().uuid(), on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date").nullable() }), async ({ conversationId, on }) => {
+  const { conv, user, workspace } = await loadConversation(conversationId, "member");
+  let changed: boolean;
+  try {
+    changed = await updateReplyFollowUp({ workspaceId: workspace.id, conversationId: conv.id as string, on });
+  } catch (e) {
+    throw new UserFacingError((e as Error).message);
+  }
+  if (!changed) throw new UserFacingError("Nothing is planned for this conversation anymore");
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: on ? "reply_plan.rescheduled" : "reply_plan.cleared", entityType: "conversation", entityId: conv.id as string, metadata: { on } });
   revalidatePath("/unibox");
   return { ok: true };
 });

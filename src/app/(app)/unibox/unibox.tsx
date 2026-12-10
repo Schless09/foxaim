@@ -27,6 +27,8 @@ import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
 import { addNote, setProspectTags } from "../prospects/actions";
 import { EmailThread } from "./email-thread";
 import { DoverRow, ReplySettings, ReplyTools, useComposerOptions } from "./reply-tools";
+import { BrainEvent, NextActionSection } from "./recruiter-brain";
+import type { Play } from "@/lib/intel/insights";
 
 type Account = { id: string; display_name: string | null; avatar_url: string | null; workspace_id: string; status: string };
 type Props = {
@@ -343,7 +345,9 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
   const loadDraft = useCallback(async () => {
     const { data } = await supabase.from("ai_drafts").select("*").eq("conversation_id", c.id).eq("source", "reply").eq("status", "pending").order("created_at", { ascending: false }).limit(1);
     const r = data?.[0];
-    setDraft(r ? { id: r.id, source: "reply", channel: "linkedin", action: r.action, subject: null, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model, created_at: r.created_at, error: r.error, prospectName: c.attendee_name ?? "Prospect", conversationId: c.id } : null);
+    // A RecruiterBrain draft: show its play and why.
+    const { data: plan } = r?.reply_plan_id ? await supabase.from("reply_plans").select("reason").eq("id", r.reply_plan_id).maybeSingle() : { data: null };
+    setDraft(r ? { id: r.id, source: "reply", channel: "linkedin", action: r.action, subject: null, body: r.body, ai_body: r.ai_body, review_reason: r.review_reason, model: r.model, created_at: r.created_at, error: r.error, prospectName: c.attendee_name ?? "Prospect", conversationId: c.id, play: r.reply_plan_id ? ((r.play as Play | null) ?? null) : null, playReason: (plan?.reason as string | null) ?? null } : null);
   }, [supabase, c.id, c.attendee_name]);
 
   const loadInfo = useCallback(async () => {
@@ -500,6 +504,8 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
                         </div>
                       ) : it.event.kind === "reply_classified" ? (
                         <ClassifiedEvent detail={it.event.detail} />
+                      ) : it.event.kind === "recruiter_brain" ? (
+                        <BrainEvent detail={it.event.detail} />
                       ) : it.event.kind.startsWith("email_") ? (
                         <EmailEvent kind={it.event.kind} detail={it.event.detail} at={it.at} />
                       ) : null
@@ -636,6 +642,7 @@ function ContactPanel({ resize, conversation: c, account, accounts, info, canEdi
         {c.prospect_id && <AtlasRow conversationId={c.id} canEdit={canEdit} />}
         {p?.email && <Row label="Email"><a href={`mailto:${p.email}`} className="truncate hover:underline">{p.email}</a></Row>}
       </dl>
+      <NextActionSection conversationId={c.id} canEdit={canEdit} refreshKey={info} />
       {settings}
       {p && (
         <div className="space-y-2 border-b px-5 py-4">

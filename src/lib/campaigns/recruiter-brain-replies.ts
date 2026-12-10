@@ -1,0 +1,253 @@
+import "server-only";
+/**
+ * RecruiterBrain on replies (LinkedIn conversations).
+ *
+ * When a prospect replies, RecruiterBrain reads everything known about them
+ * (profile and work history, company brief, the conversation, past replies and
+ * plays, what has worked for the team) and makes two decisions:
+ *
+ *   1. respond now: a draft (pitch, check in, ask for referrals) that waits for
+ *      a person in the Unibox and on the Drafts page, or no reply;
+ *   2. a future action: what to do later if the conversation goes quiet, and when.
+ *
+ * Both are stored as one reply_plans row. The daily signals job fires due
+ * future actions: RecruiterBrain looks at the conversation again and writes the
+ * follow-up draft (or plans another date). A new reply from them cancels the
+ * scheduled action first, and RecruiterBrain decides again. Nothing is ever
+ * sent without a person's approval.
+ */
+import { createAdminClient } from "@/lib/supabase/admin";
+import { logger } from "@/lib/logger";
+import { recordActivity } from "@/lib/audit";
+import { askRecruiterBrainOnReply, REPLY_PLAY_LABEL, type NextPlay, type ReplyBrainDecision, type ReplyBrainInput, type ReplyPlay } from "@/lib/ai/recruiter-brain";
+import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
+import { saveDraft } from "@/lib/inbox/templates";
+import { insightsFor, knowledgeOf, loadHistory, notifyDraftsWaiting, REPLY_DRAFT_GUIDANCE, replyContextMissing, senderOf, supersede } from "./drafts";
+import type { Prospect } from "@/lib/db/types";
+
+/** Intents RecruiterBrain doesn't answer: unsubscribe stops everything; an away message pauses the sequence. */
+export const BRAIN_SKIPS_INTENTS: readonly string[] = ["unsubscribe", "out_of_office"];
+/** Due future actions handled per run (each is a model call). */
+export const FOLLOW_UPS_PER_RUN = 100;
+
+export const FOLLOW_UP_GUIDANCE =
+  "Follow up in this conversation. They haven't written since the last messages below: build on what was said, keep it short and natural, and don't repeat earlier messages.";
+
+export type ReplyPlanOutcome = "drafted" | "planned" | "nothing" | "skipped" | "off" | "failed";
+
+export type ReplyPlanRow = {
+  id: string; workspace_id: string; conversation_id: string; prospect_id: string; account_id: string | null; campaign_id: string | null;
+  reply_classification_id: string | null; trigger: "reply" | "follow_up"; now_play: ReplyPlay; reason: string | null; draft_id: string | null;
+  next_play: NextPlay | null; next_at: string | null; next_reason: string | null; status: "scheduled" | "done" | "fired" | "cancelled" | "replaced"; created_at: string;
+};
+
+const name = (p: { first_name?: string | null; last_name?: string | null } | null) => (p ? [p.first_name, p.last_name].filter(Boolean).join(" ") || null : null);
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+/** Cancels a conversation's scheduled future actions. Returns how many were cancelled. */
+export async function cancelReplyPlans(conversationId: string, by: "new_reply" | "person"): Promise<number> {
+  const { data } = await createAdminClient().from("reply_plans").update({ status: "cancelled", cancelled_by: by }).eq("conversation_id", conversationId).eq("status", "scheduled").select("id");
+  return data?.length ?? 0;
+}
+
+/** Called by reply intake for every classified LinkedIn reply. */
+export async function recruiterBrainOnReply(args: {
+  workspaceId: string; conversationId: string; prospectId: string; classificationId: string | null;
+  intent: string; summary: string | null; followUpOn: string | null; at: string;
+}): Promise<ReplyPlanOutcome> {
+  // Whatever was planned assumed they'd gone quiet: they haven't.
+  await cancelReplyPlans(args.conversationId, "new_reply");
+  if (BRAIN_SKIPS_INTENTS.includes(args.intent)) return "skipped";
+  const r = await decideOnConversation({
+    workspaceId: args.workspaceId, conversationId: args.conversationId, prospectId: args.prospectId,
+    trigger: { kind: "reply" }, classificationId: args.classificationId, reply: { intent: args.intent, summary: args.summary }, followUpOn: args.followUpOn,
+    // Right after the classification line it belongs to.
+    eventAt: new Date(Date.parse(args.at) + 2).toISOString(),
+  });
+  return r.outcome;
+}
+
+/**
+ * A person picked another way to respond (or asked for a rewrite) on a pending
+ * RecruiterBrain reply draft: RecruiterBrain decides again with that play.
+ */
+export async function rerunReplyBrain(args: { planId: string; play: Exclude<ReplyPlay, "none">; extra?: string | null; draftId: string; userId: string }): Promise<ReplyPlanOutcome> {
+  const admin = createAdminClient();
+  const { data: plan } = await admin.from("reply_plans").select("*").eq("id", args.planId).maybeSingle();
+  if (!plan) throw new Error("RecruiterBrain's plan for this reply no longer exists");
+  const p = plan as ReplyPlanRow;
+  const { data: rc } = p.reply_classification_id ? await admin.from("reply_classifications").select("intent, summary, follow_up_on").eq("id", p.reply_classification_id).maybeSingle() : { data: null };
+  const { data: gone } = await admin.from("ai_drafts").update({ status: "superseded", decided_by: args.userId, decided_at: new Date().toISOString() }).eq("id", args.draftId).eq("status", "pending").select("id");
+  if (!gone?.length) throw new Error("This draft was already handled");
+  const r = await decideOnConversation({
+    workspaceId: p.workspace_id, conversationId: p.conversation_id, prospectId: p.prospect_id,
+    trigger: p.trigger === "follow_up" ? { kind: "follow_up", play: (p.now_play === "none" ? "check_in" : p.now_play) as NextPlay, reason: p.reason, plannedOn: p.created_at.slice(0, 10) } : { kind: "reply" },
+    classificationId: p.reply_classification_id, reply: rc ? { intent: rc.intent as string, summary: (rc.summary as string | null) ?? null } : null,
+    followUpOn: (rc?.follow_up_on as string | null) ?? null, forcedPlay: args.play, extra: args.extra ?? null, replacing: p.id,
+  });
+  if (r.outcome === "off" || r.outcome === "failed") {
+    // Keep the person's draft rather than leave them with nothing.
+    await admin.from("ai_drafts").update({ status: "pending", decided_by: null, decided_at: null }).eq("id", args.draftId);
+  }
+  return r.outcome;
+}
+
+/** Fires due future actions (daily signals job). */
+export async function runDueReplyFollowUps(opts: { now?: Date; deadline?: number } = {}): Promise<{ due: number; drafted: number; planned: number; nothing: number; failed: number }> {
+  const admin = createAdminClient();
+  const now = opts.now ?? new Date();
+  const deadline = opts.deadline ?? Date.now() + 120_000;
+  const { data, error } = await admin.from("reply_plans").select("*").eq("status", "scheduled").lte("next_at", now.toISOString()).order("next_at", { ascending: true }).limit(FOLLOW_UPS_PER_RUN);
+  if (error) throw new Error(`due follow-ups failed: ${error.message}`);
+  const due = (data ?? []) as ReplyPlanRow[];
+  const out = { due: due.length, drafted: 0, planned: 0, nothing: 0, failed: 0 };
+  for (const plan of due) {
+    if (Date.now() > deadline) break;
+    const { data: claimed } = await admin.from("reply_plans").update({ status: "fired", fired_at: now.toISOString() }).eq("id", plan.id).eq("status", "scheduled").select("id");
+    if (!claimed?.length) continue;
+    let r: { outcome: ReplyPlanOutcome };
+    try {
+      r = await decideOnConversation({
+        workspaceId: plan.workspace_id, conversationId: plan.conversation_id, prospectId: plan.prospect_id,
+        trigger: { kind: "follow_up", play: plan.next_play!, reason: plan.next_reason, plannedOn: plan.created_at.slice(0, 10) },
+        classificationId: null, reply: null, followUpOn: null, surface: true,
+      });
+    } catch (e) {
+      logger.warn("recruiter_brain.follow_up_failed", { plan: plan.id, error: (e as Error).message });
+      r = { outcome: "failed" };
+    }
+    if (r.outcome === "off" || r.outcome === "failed") {
+      // Try again tomorrow; with RecruiterBrain off, stop for this run.
+      await admin.from("reply_plans").update({ status: "scheduled", fired_at: null, next_at: new Date(now.getTime() + 86400_000).toISOString() }).eq("id", plan.id);
+      out.failed++;
+      if (r.outcome === "off") break;
+      continue;
+    }
+    if (r.outcome === "drafted") out.drafted++;
+    else if (r.outcome === "planned") out.planned++;
+    else out.nothing++;
+  }
+  if (out.due) logger.info("recruiter_brain.follow_ups", out);
+  return out;
+}
+
+/**
+ * The core: decide on one conversation and apply the decision. With
+ * `surface`, a follow-up draft also lands in the conversation's composer and
+ * the conversation moves to Needs reply (a reply already did both).
+ */
+async function decideOnConversation(args: {
+  workspaceId: string; conversationId: string; prospectId: string;
+  trigger: ReplyBrainInput["trigger"]; classificationId: string | null;
+  reply: { intent: string; summary: string | null } | null; followUpOn: string | null;
+  forcedPlay?: Exclude<ReplyPlay, "none"> | null; extra?: string | null; replacing?: string | null;
+  eventAt?: string; surface?: boolean;
+}): Promise<{ outcome: ReplyPlanOutcome; planId?: string }> {
+  const admin = createAdminClient();
+  const now = new Date();
+  const [{ data: conv }, { data: prospect }] = await Promise.all([
+    admin.from("conversations").select("id, workspace_id, channel, account_id, campaign_id, status").eq("id", args.conversationId).eq("workspace_id", args.workspaceId).maybeSingle(),
+    admin.from("prospects").select("*").eq("id", args.prospectId).eq("workspace_id", args.workspaceId).maybeSingle(),
+  ]);
+  const p = prospect as Prospect | null;
+  if (!conv || conv.channel !== "linkedin" || !conv.account_id || !p || p.do_not_contact || p.deleted_at) return { outcome: "skipped" };
+  const accountId = conv.account_id as string;
+  const campaignId = (conv.campaign_id as string | null) ?? null;
+
+  const noOffer = !!(await replyContextMissing(args.workspaceId, campaignId));
+  const { data: camp } = campaignId ? await admin.from("campaigns").select("name, description, ai_brief").eq("id", campaignId).maybeSingle() : { data: null };
+  let ctx: ProspectContext | null = null;
+  try {
+    ctx = await buildProspectContext({ workspaceId: args.workspaceId, prospect: p, campaign: campaignId ? { id: campaignId, name: (camp?.name as string) ?? "" } : null, accountId });
+  } catch (e) {
+    logger.warn("recruiter_brain.context_failed", { conversation: conv.id, error: (e as Error).message });
+  }
+  const followUp = args.trigger.kind === "follow_up";
+  const decision: ReplyBrainDecision | null = await askRecruiterBrainOnReply({
+    kind: followUp ? "message" : "reply",
+    channel: "linkedin",
+    instructions: followUp ? FOLLOW_UP_GUIDANCE : REPLY_DRAFT_GUIDANCE,
+    extra: args.extra ?? null,
+    sender: await senderOf(accountId, null),
+    prospect: { name: name(p), company: p.company, title: p.job_title, headline: p.headline },
+    profile: ctx ? renderProspectContext(ctx, now) : null,
+    campaign: camp ? { name: camp.name as string, description: (camp.description as string | null) ?? null, brief: (camp.ai_brief as string | null) ?? null } : null,
+    knowledge: await knowledgeOf(args.workspaceId),
+    history: await loadHistory(args.workspaceId, p.id, accountId, conv.id as string),
+    reply: args.reply,
+    today: now.toISOString().slice(0, 10),
+    insights: await insightsFor(args.workspaceId, ctx),
+    trigger: args.trigger,
+    followUpOn: args.followUpOn,
+    noOffer,
+    forcedPlay: args.forcedPlay ?? null,
+  });
+  if (!decision) {
+    logger.info("recruiter_brain.reply_no_decision", { conversation: conv.id });
+    return { outcome: "failed" };
+  }
+
+  const nextAt = decision.next ? new Date(now.getTime() + decision.next.afterDays * 86400_000).toISOString() : null;
+  const { data: row, error } = await admin
+    .from("reply_plans")
+    .insert({
+      workspace_id: args.workspaceId, conversation_id: conv.id, prospect_id: p.id, account_id: accountId, campaign_id: campaignId,
+      reply_classification_id: args.classificationId, trigger: args.trigger.kind, now_play: decision.play, reason: decision.reason,
+      next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null,
+      status: decision.next ? "scheduled" : "done", forced: !!args.forcedPlay, model: decision.model, created_at: now.toISOString(),
+      company: ctx?.company ? { ...ctx.company, openRoles: ctx.openRoles ?? null } : null,
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(`reply plan insert failed: ${error.message}`);
+  const planId = (row as { id: string }).id;
+  if (args.replacing) await admin.from("reply_plans").update({ status: "replaced" }).eq("id", args.replacing).neq("id", planId);
+
+  let draftId: string | null = null;
+  if (decision.draft) {
+    await supersede({ conversationId: conv.id as string, source: "reply" });
+    const { data: d, error: draftErr } = await admin
+      .from("ai_drafts")
+      .insert({
+        workspace_id: args.workspaceId, source: "reply", channel: "linkedin", action: "manual_message", account_id: accountId, conversation_id: conv.id, prospect_id: p.id,
+        campaign_id: campaignId, reply_classification_id: args.classificationId, subject: null, body: decision.draft.body, ai_body: decision.draft.body,
+        review_reason: decision.draft.reviewReason, model: decision.draft.model, status: "pending", play: decision.play, reply_plan_id: planId,
+      })
+      .select("id")
+      .single();
+    if (draftErr) logger.warn("recruiter_brain.draft_insert_failed", { conversation: conv.id, error: draftErr.message });
+    else {
+      draftId = (d as { id: string }).id;
+      await admin.from("reply_plans").update({ draft_id: draftId }).eq("id", planId);
+      if (args.surface || args.replacing) await saveDraft(conv.id as string, { body: decision.draft.body, subject: null, source: "ai" });
+      if (args.surface && conv.status !== "needs_reply") await admin.from("conversations").update({ status: "needs_reply", last_activity_at: now.toISOString() }).eq("id", conv.id);
+      await notifyDraftsWaiting(args.workspaceId);
+    }
+  }
+
+  await admin.from("inbox_events").insert({
+    workspace_id: args.workspaceId,
+    conversation_id: conv.id,
+    kind: "recruiter_brain",
+    detail: { trigger: args.trigger.kind, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model },
+    occurred_at: args.eventAt ?? now.toISOString(),
+  });
+  const who = name(p) ?? "A prospect";
+  const nextText = decision.next && nextAt ? ` Then ${REPLY_PLAY_LABEL[decision.next.play].toLowerCase()} on ${shortDate(nextAt)}.` : "";
+  await recordActivity({
+    workspaceId: args.workspaceId, kind: "recruiter_brain_reply",
+    title: `RecruiterBrain on ${who}: ${decision.play === "none" ? "no reply now" : `${REPLY_PLAY_LABEL[decision.play].toLowerCase()} now`}.${nextText} ${decision.reason}`.slice(0, 300),
+    prospectId: p.id, conversationId: conv.id as string, campaignId,
+  });
+  return { outcome: draftId ? "drafted" : decision.next ? "planned" : "nothing", planId };
+}
+
+/** Moves a scheduled future action to another date, or clears it. */
+export async function updateReplyFollowUp(args: { workspaceId: string; conversationId: string; on: string | null }): Promise<boolean> {
+  const admin = createAdminClient();
+  if (args.on === null) return (await cancelReplyPlans(args.conversationId, "person")) > 0;
+  const at = new Date(`${args.on}T15:00:00Z`);
+  if (!Number.isFinite(at.getTime()) || at.getTime() < Date.now()) throw new Error("Pick a date in the future");
+  const { data } = await admin.from("reply_plans").update({ next_at: at.toISOString() }).eq("workspace_id", args.workspaceId).eq("conversation_id", args.conversationId).eq("status", "scheduled").select("id");
+  return !!data?.length;
+}

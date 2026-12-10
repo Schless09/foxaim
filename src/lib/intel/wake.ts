@@ -1,6 +1,6 @@
 import "server-only";
 /**
- * Brings a lead the AI decided to wait on back now: the campaign step is due
+ * Brings a lead RecruiterBrain decided to wait on back now: the campaign step is due
  * again, so the scheduler re-reads their context and picks a play again (a
  * job change or a work anniversary is in that context).
  */
@@ -27,7 +27,7 @@ export async function wakeWaiting(workspaceId: string, prospectId: string, reaso
       .eq("status", "waiting")
       .select("id");
     if (!claimed?.length) continue;
-    // Only an enrollment still parked on the smart step comes back.
+    // Only an enrollment still parked on RecruiterBrain step comes back.
     const { data: cp } = await admin
       .from("campaign_prospects")
       .update({ next_action_at: now.toISOString(), last_error: null })

@@ -330,7 +330,7 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], due: Campaig
 
 /**
  * A due hand-off step. Plain: queue the lead for approval. With "AI checks
- * first" the AI picks the play: hand off, a check-in or referral draft from
+ * first" RecruiterBrain picks the play: hand off, a check-in or referral draft from
  * the same sender for review, wait, or skip (lib/campaigns/drafts). Without
  * AI on this deployment the lead is queued as if the check were off.
  */

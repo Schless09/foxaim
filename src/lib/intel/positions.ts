@@ -1,7 +1,7 @@
 /**
  * A person's work history, read from a full LinkedIn profile (Unipile's
  * experience section, or HarvestAPI's profile JSON), normalized to one shape
- * with dates, plus the facts the AI uses to pick a play: how long they've been
+ * with dates, plus the facts RecruiterBrain uses to pick a play: how long they've been
  * in their current role, how long they usually stay, how often they move.
  *
  * Pure: no database, no network. Field shapes are read defensively because

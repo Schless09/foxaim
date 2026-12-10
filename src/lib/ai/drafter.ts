@@ -118,7 +118,7 @@ export function __setOpenAIClient(c: Pick<OpenAI, "responses"> | null) {
 function openai() {
   return (client ??= new OpenAI({ apiKey: env().OPENAI_API_KEY, timeout: 60_000, maxRetries: 2 }));
 }
-/** The same client for the play decider (lib/ai/decider). */
+/** The same client for RecruiterBrain (lib/ai/recruiter-brain). */
 export const openaiClient = () => openai();
 
 /** Returns null when drafting is off or failed (the caller decides how to retry). */

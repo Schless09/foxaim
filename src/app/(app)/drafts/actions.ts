@@ -8,8 +8,9 @@ import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import { executeJob, advanceCampaignProspect } from "@/lib/engine/executor";
 import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
-import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, replayStep, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
+import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, rerunRecruiterBrain, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
 import { PLAYS, PLAY_LABEL } from "@/lib/intel/insights";
+import { rerunReplyBrain } from "@/lib/campaigns/recruiter-brain-replies";
 import type { SendingJob } from "@/lib/db/types";
 
 /** Loads a draft and checks the caller's role in ITS workspace (members can review drafts, like Unibox replies). */
@@ -76,7 +77,11 @@ export const regenerateDraft = action(z.object({ draftId: z.string().uuid(), gui
   const { d, user } = await loadForReview(draftId);
   await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
   try {
-    await regenerate(d, guidance || null);
+    // A RecruiterBrain reply draft keeps its play: only the wording changes.
+    if (d.reply_plan_id && d.play && d.play !== "wait" && d.play !== "skip") {
+      const out = await rerunReplyBrain({ planId: d.reply_plan_id, play: d.play as "pitch" | "check_in" | "referral_ask", extra: guidance || null, draftId: d.id, userId: user.id });
+      if (out !== "drafted") throw new Error("RecruiterBrain couldn't write it right now. Try again in a minute.");
+    } else await regenerate(d, guidance || null);
   } catch (e) {
     throw new UserFacingError((e as Error).message);
   }
@@ -87,15 +92,29 @@ export const regenerateDraft = action(z.object({ draftId: z.string().uuid(), gui
 const playOutcome = (o: string) =>
   o === "drafted" ? "New draft ready" : o === "held" ? "The AI will look again on the date it set" : o === "skipped" ? "Skipped for this campaign" : o === "handed_off" ? "Queued on the Hand-offs page for approval" : o === "off" ? "AI drafting is off on this deployment" : "The AI couldn't write it right now: it retries shortly";
 
-/** A person picks another play for a pending "AI picks the play" draft. */
+/** A person picks another play for a pending "RecruiterBrain picks the play" draft. */
 export const changeDraftPlay = action(z.object({ draftId: z.string().uuid(), play: z.enum(PLAYS) }), async ({ draftId, play }) => {
   const { d, user, workspace } = await loadForReview(draftId);
-  if (d.source !== "step" || !d.campaign_prospect_id || !d.step_id) throw new UserFacingError("Only campaign step drafts have a play");
   if (d.play === play) throw new UserFacingError(`This draft is already a ${PLAY_LABEL[play].toLowerCase()}`);
+  if (d.source === "reply" && d.reply_plan_id) {
+    // A RecruiterBrain reply: rewrite it for another play (the future action is planned again with it).
+    if (play === "wait" || play === "skip") throw new UserFacingError("To not reply, discard the draft: the planned follow-up stays.");
+    await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
+    let out: string;
+    try {
+      out = await rerunReplyBrain({ planId: d.reply_plan_id, play, draftId: d.id, userId: user.id });
+    } catch (e) {
+      throw new UserFacingError((e as Error).message);
+    }
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "ai_draft.play_changed", entityType: "ai_draft", entityId: d.id, metadata: { from: d.play ?? null, to: play } });
+    refresh();
+    return { message: out === "drafted" ? "New draft ready" : "RecruiterBrain couldn't write it right now. Try again in a minute." };
+  }
+  if (d.source !== "step" || !d.campaign_prospect_id || !d.step_id) throw new UserFacingError("Only campaign step drafts have a play");
   await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
   let out: string;
   try {
-    out = await replayStep({ workspaceId: d.workspace_id, campaignProspectId: d.campaign_prospect_id, stepId: d.step_id, play, userId: user.id, replacing: { draftId: d.id, decisionId: d.decision_id ?? null } });
+    out = await rerunRecruiterBrain({ workspaceId: d.workspace_id, campaignProspectId: d.campaign_prospect_id, stepId: d.step_id, play, userId: user.id, replacing: { draftId: d.id, decisionId: d.decision_id ?? null } });
   } catch (e) {
     throw new UserFacingError((e as Error).message);
   }
@@ -114,7 +133,7 @@ export const overrideHeldPlay = action(z.object({ decisionId: z.string().uuid(),
   await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
   let out: string;
   try {
-    out = await replayStep({ workspaceId: workspace.id, campaignProspectId: dec.campaign_prospect_id as string, stepId: dec.step_id as string, play, userId: user.id, replacing: { decisionId } });
+    out = await rerunRecruiterBrain({ workspaceId: workspace.id, campaignProspectId: dec.campaign_prospect_id as string, stepId: dec.step_id as string, play, userId: user.id, replacing: { decisionId } });
   } catch (e) {
     throw new UserFacingError((e as Error).message);
   }

@@ -1,7 +1,7 @@
 /**
  * What has worked: reply rates of each play, overall and per segment (time in
  * role, seniority), from outreach_play_outcomes, plus a few messages that got
- * a positive reply. Fed back to the AI when it picks a play, and shown on the
+ * a positive reply. Fed back to RecruiterBrain when it picks a play, and shown on the
  * Drafts page. Groups with fewer than MIN_SAMPLE sends are left out: too few
  * to mean anything.
  *

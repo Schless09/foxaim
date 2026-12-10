@@ -38,7 +38,7 @@ export default async function HandoffsPage() {
     ((targetRows ?? []) as unknown as { id: string; name: string; workspaces: { name: string } }[]).map((t) => [t.id, `${t.name} (${t.workspaces.name})`]),
   );
 
-  // "AI checks first": why the AI chose to hand each lead off.
+  // "RecruiterBrain checks first": why RecruiterBrain chose to hand each lead off.
   const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
   const { data: decisions } = decisionIds.length ? await supabase.from("outreach_decisions").select("id, reason, company").in("id", decisionIds) : { data: [] };
   const aiReason = new Map(((decisions ?? []) as { id: string; reason: string | null }[]).map((d) => [d.id, d.reason]));

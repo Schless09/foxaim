@@ -35,10 +35,10 @@ export type DraftView = {
   senderName?: string | null;
   /** Latest messages of the conversation, oldest first. */
   context?: { direction: "inbound" | "outbound"; body: string; sent_at: string }[];
-  /** "AI picks the play" steps: the play and why. */
+  /** RecruiterBrain drafts (a "RecruiterBrain picks the play" step, or a reply): the play and why. */
   play?: Play | null;
   playReason?: string | null;
-  /** Written on a hand-off step ("AI checks first"): the pitch play hands the lead off instead. */
+  /** Written on a hand-off step ("RecruiterBrain checks first"): the pitch play hands the lead off instead. */
   handoff?: boolean;
   /** The company brief the AI decided with. */
   company?: CompanyBrief | null;
@@ -68,7 +68,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
     <div className={cn("rounded-xl border bg-card", !compact && "shadow-xs")}>
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm">
         <Sparkles className="size-4 text-brand" />
-        <span className="font-medium">{compact ? "AI suggested reply" : d.prospectName}</span>
+        <span className="font-medium">{compact ? (d.play ? "RecruiterBrain suggested reply" : "AI suggested reply") : d.prospectName}</span>
         {!compact && d.prospectLine && <span className="truncate text-xs text-muted-foreground">{d.prospectLine}</span>}
         <span className="ml-auto text-xs text-muted-foreground">
           {ACTION_LABEL[d.action] ?? d.action}
@@ -120,19 +120,19 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
   );
 }
 
-/** The play the AI picked and why; picking another one rewrites the draft for it (or holds / skips the lead). */
+/** The play RecruiterBrain picked and why; picking another one rewrites the draft for it (or holds / skips the lead). */
 function PlayBar({ draft: d, disabled, onChange }: { draft: DraftView; disabled: boolean; onChange: (p: Play) => void }) {
   return (
     <div className="flex flex-wrap items-start gap-2 rounded-lg border border-brand/30 bg-brand/5 px-3 py-2 text-xs">
       <Compass className="mt-0.5 size-3.5 shrink-0 text-brand" />
       <div className="min-w-0 flex-1">
-        <span className="font-medium">Play: {PLAY_LABEL[d.play!]}</span>
+        <span className="font-medium">RecruiterBrain play: {PLAY_LABEL[d.play!]}</span>
         {d.playReason ? <span className="text-muted-foreground"> · {d.playReason}</span> : null}
       </div>
       <Select value={d.play!} disabled={disabled} onValueChange={(v) => v !== d.play && onChange(v as Play)}>
         <SelectTrigger size="sm" className="h-7 w-44" aria-label="Change the play"><SelectValue /></SelectTrigger>
         <SelectContent>
-          {PLAYS.map((p) => (
+          {PLAYS.filter((p) => d.source !== "reply" || (p !== "wait" && p !== "skip")).map((p) => (
             <SelectItem key={p} value={p}>{p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : p === "pitch" && d.handoff ? "Hand off instead (for the pitch)" : `Rewrite as: ${PLAY_LABEL[p]}`}</SelectItem>
           ))}
         </SelectContent>

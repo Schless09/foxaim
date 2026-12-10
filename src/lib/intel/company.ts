@@ -2,7 +2,7 @@ import "server-only";
 /**
  * Company briefs: funding (stage, last round and when, total raised), size and
  * recent public news for a prospect's current employer, so the AI can weigh
- * them when it picks a play (lib/ai/decider).
+ * them when it picks a play (lib/ai/recruiter-brain).
  *
  * market_companies is read first (exact LinkedIn page, else a unique name).
  * A web search fills what it lacks and finds news: Gemini with Google Search

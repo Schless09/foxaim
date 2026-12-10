@@ -21,3 +21,7 @@ When you add or change a server action (`"use server"` files):
 3. Document new operations in `docs/api.md` (`METHOD /path`) and `docs/mcp.md` (tool name in backticks). The coverage test checks both.
 4. Never expose without asking a human: launching campaigns, sending messages, deleting data, team or credential management, or safety controls (emergency stop, limits).
 5. A new scope needs a migration (the scope check constraints on `api_keys` and `oauth_grants`, and the list in `oauth_create_auth_code`), plus `API_KEY_SCOPES` and the scope text in Settings → API keys and on the consent page.
+
+## RecruiterBrain
+
+RecruiterBrain is the engine that reads everything known about a person and decides what to do with them (pitch, check in, ask for referrals, wait, skip), on campaign steps and on LinkedIn replies (respond now plus a future action). Call it RecruiterBrain in code, UI text, logs and docs. Read `notes/recruiter-brain.md` before changing it: it maps the code, the stored names (`ai_mode = 'smart'`, `outreach_decisions`, `reply_plans`) and the rules.

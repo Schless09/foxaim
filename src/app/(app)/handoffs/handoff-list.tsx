@@ -37,7 +37,7 @@ export type HandoffView = {
   note: string | null;
   /** Their campaign's suggested route, when it adds to this hand-off: e.g. "Approve + Andy intro". */
   routeLabel?: string | null;
-  /** "AI checks first" hand-off steps: why the AI handed them off. */
+  /** "RecruiterBrain checks first" hand-off steps: why RecruiterBrain handed them off. */
   aiReason?: string | null;
   /** The company brief the AI decided with. */
   company?: CompanyBrief | null;

@@ -10,7 +10,7 @@ export function PlayResults({ insights: i }: { insights: Insights }) {
       <div className="border-b px-4 py-2.5 text-sm">
         <span className="font-medium">What&apos;s working</span>
         <span className="ml-2 text-xs text-muted-foreground">
-          Last 180 days · replies within 30 days of the send · the AI sees these when it picks a play
+          Last 180 days · replies within 30 days of the send · RecruiterBrain sees these when it picks a play
         </span>
       </div>
       {rows.length === 0 ? (

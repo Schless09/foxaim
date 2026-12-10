@@ -197,7 +197,7 @@ export function handedOffLine(h: { on: string; from: string | null; sdr: string 
   if (h.manual) parts.push(`A teammate moved them here${h.note?.trim() ? `: ${h.note.trim()}` : "."}`);
   else if (h.sdr) parts.push(`They accepted ${h.sdr}'s invitation there and hadn't replied.`);
   if (h.decision) {
-    parts.push(`The AI check there chose "${PLAY_LABEL[h.decision.play]}"${h.decision.reason ? `: ${h.decision.reason}` : "."}`);
+    parts.push(`RecruiterBrain's check there chose "${PLAY_LABEL[h.decision.play]}"${h.decision.reason ? `: ${h.decision.reason}` : "."}`);
     if (h.decision.play === "wait" && h.decision.revisit_at) parts.push(`It suggested waiting until ${h.decision.revisit_at.slice(0, 10)}.`);
   }
   return parts.join(" ");

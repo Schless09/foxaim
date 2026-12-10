@@ -166,7 +166,7 @@ export function SequenceBuilder({
                       <SelectContent>
                         <SelectItem value="template">You (template with variables)</SelectItem>
                         <SelectItem value="review">AI (you review every draft before it&apos;s sent)</SelectItem>
-                        <SelectItem value="smart">AI picks the play: pitch, check in, ask for referrals, wait or skip (you review every draft)</SelectItem>
+                        <SelectItem value="smart">RecruiterBrain picks the play: pitch, check in, ask for referrals, wait or skip (you review every draft)</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -239,9 +239,9 @@ export function SequenceBuilder({
                     <label className="flex items-start gap-2 text-sm">
                       <Checkbox className="mt-0.5" checked={s.ai_mode === "smart"} onCheckedChange={(v) => update(i, { ai_mode: v === true ? "smart" : null, ai_instructions: v === true ? s.ai_instructions ?? null : null, owner_campaign_id: v === true ? s.owner_campaign_id ?? null : null })} />
                       <span>
-                        <span className="font-medium">AI checks first</span>
+                        <span className="font-medium">RecruiterBrain checks first</span>
                         <span className="block text-xs text-muted-foreground">
-                          Before queueing each lead, the AI reads their LinkedIn profile, work history and the team&apos;s past outreach, then picks a play and tells you why: <span className="font-medium">hand off</span> for the pitch, <span className="font-medium">check in</span> (no ask, e.g. they just started a job) or <span className="font-medium">ask for referrals</span> as a draft from the same sender for you to review, <span className="font-medium">wait</span> (looks again on a date it sets, or sooner if they change jobs) or <span className="font-medium">skip</span>. With a relationship owner, check-ins, referral asks and waits go to that campaign instead.
+                          Before queueing each lead, RecruiterBrain reads their LinkedIn profile, work history and the team&apos;s past outreach, then picks a play and tells you why: <span className="font-medium">hand off</span> for the pitch, <span className="font-medium">check in</span> (no ask, e.g. they just started a job) or <span className="font-medium">ask for referrals</span> as a draft from the same sender for you to review, <span className="font-medium">wait</span> (looks again on a date it sets, or sooner if they change jobs) or <span className="font-medium">skip</span>. With a relationship owner, check-ins, referral asks and waits go to that campaign instead.
                         </span>
                       </span>
                     </label>
@@ -268,7 +268,7 @@ export function SequenceBuilder({
                         onChange={(e) => update(i, { ai_instructions: e.target.value })}
                         rows={3}
                         maxLength={4000}
-                        aria-label="Guidance for the AI check"
+                        aria-label="Guidance for RecruiterBrain"
                         placeholder="Optional guidance, e.g. Hand off anyone open to a move. If they started a new role in the last year, check in and congratulate them. If they're not technical enough for the role, ask who they'd recommend."
                       />
                     )}

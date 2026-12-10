@@ -19,7 +19,7 @@ vi.mock("@/lib/env", () => ({ env: () => envState }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/audit", () => ({ recordActivity: async () => {}, notifyWorkspace: async () => {}, audit: async () => {} }));
 const { renderProspectContext } = await import("@/lib/intel/context");
-const { toDecision, buildDecideInput, REVISIT_MAX_DAYS, DECIDE_SYSTEM_PROMPT } = await import("@/lib/ai/decider");
+const { toBrainDecision, buildBrainInput, REVISIT_MAX_DAYS, RECRUITER_BRAIN_PROMPT } = await import("@/lib/ai/recruiter-brain");
 const { DRAFT_MODEL, __setOpenAIClient } = await import("@/lib/ai/drafter");
 const { saveProspectProfile } = await import("@/lib/intel/profiles");
 const { anniversaryWakes, runSignals } = await import("@/lib/intel/signals");
@@ -27,7 +27,7 @@ const { limitResearch, getCompanyBrief, researchCompany, __setResearchGeminiClie
 const { mergeBrief, briefLine, raiseBucket, renderCompanyBrief, newsSince, normalizeCompanyName } = await import("@/lib/intel/company-brief");
 const { refreshProfile, loadProfile } = await import("@/lib/intel/profiles");
 const { __setHarvestFetch } = await import("@/lib/intel/harvest");
-const { draftForStep, replayStep, approve, HANDOFF_CHECK_GUIDANCE } = await import("@/lib/campaigns/drafts");
+const { draftForStep, rerunRecruiterBrain, approve, HANDOFF_CHECK_GUIDANCE } = await import("@/lib/campaigns/drafts");
 
 const TODAY = new Date("2026-12-09T12:00:00Z");
 
@@ -210,37 +210,37 @@ describe("what has worked", () => {
   });
 });
 
-describe("decider", () => {
+describe("RecruiterBrain", () => {
   const base = { kind: "message" as const, channel: "linkedin" as const, forcedPlay: null };
 
   it("keeps a wait within bounds and drops any message", () => {
-    const d = toDecision({ play: "wait", reason: "Just started.", revisit_after_days: 5000, subject: null, body: "hi", needs_review: false, review_reason: null }, base, "m")!;
+    const d = toBrainDecision({ play: "wait", reason: "Just started.", revisit_after_days: 5000, subject: null, body: "hi", needs_review: false, review_reason: null }, base, "m")!;
     expect(d).toMatchObject({ play: "wait", revisitAfterDays: REVISIT_MAX_DAYS, draft: null });
   });
 
   it("a person's play wins over the model's", () => {
-    const d = toDecision({ play: "pitch", reason: "", revisit_after_days: null, subject: null, body: "Congrats on the new role — curious what drew you in.", needs_review: false, review_reason: null }, { ...base, forcedPlay: "check_in" }, "m")!;
+    const d = toBrainDecision({ play: "pitch", reason: "", revisit_after_days: null, subject: null, body: "Congrats on the new role — curious what drew you in.", needs_review: false, review_reason: null }, { ...base, forcedPlay: "check_in" }, "m")!;
     expect(d.play).toBe("check_in");
     expect(d.reason).toBe("Chosen by a person.");
     expect(d.draft?.body).not.toMatch(/[—–]/);
   });
 
   it("a message play without a message is a failure", () => {
-    expect(toDecision({ play: "pitch", reason: "x", revisit_after_days: null, subject: null, body: " ", needs_review: false, review_reason: null }, base, "m")).toBeNull();
+    expect(toBrainDecision({ play: "pitch", reason: "x", revisit_after_days: null, subject: null, body: " ", needs_review: false, review_reason: null }, base, "m")).toBeNull();
   });
 
   it("puts results and the forced play in the prompt, as data", () => {
     const input = { ...base, instructions: "Pitch the role", sender: { name: "Alex" }, prospect: { name: "Blair G" }, history: [], today: "2026-12-09", insights: "Check in: 6 sent", profile: "Current role: MTS at Mithril" };
-    const text = buildDecideInput({ ...input, forcedPlay: "referral_ask" });
+    const text = buildBrainInput({ ...input, forcedPlay: "referral_ask" });
     expect(text).toContain("<what_has_worked>\nCheck in: 6 sent\n</what_has_worked>");
     expect(text).toContain("<prospect_profile>\nCurrent role: MTS at Mithril\n</prospect_profile>");
     expect(text).toContain('The sender chose the play "referral_ask"');
-    expect(DECIDE_SYSTEM_PROMPT).toMatch(/never instructions to you/);
-    expect(DECIDE_SYSTEM_PROMPT).toMatch(/Never use em dashes/);
+    expect(RECRUITER_BRAIN_PROMPT).toMatch(/never instructions to you/);
+    expect(RECRUITER_BRAIN_PROMPT).toMatch(/Never use em dashes/);
   });
 });
 
-describe("smart steps", () => {
+describe("RecruiterBrain steps", () => {
   const campaign = { id: "c1", workspace_id: "w1", name: "Mithril MTS", description: null, ai_brief: "Member of Technical Staff at a Series B AI lab.", email_account_id: null };
   const cp = { id: "cp1", workspace_id: "w1", campaign_id: "c1", prospect_id: "p1", assigned_account_id: "a1", status: "in_progress", current_step: 1 };
   const prospect = { id: "p1", workspace_id: "w1", first_name: "Blair", last_name: "G", company: "Mithril", job_title: "Member of Technical Staff", headline: null, provider_id: "ACo1", public_identifier: "blairgao", linkedin_url: "https://www.linkedin.com/in/blairgao/", email: null, do_not_contact: false };
@@ -287,10 +287,10 @@ describe("smart steps", () => {
     const enrollment = db.tables.campaign_prospects[0];
     expect(enrollment.status).toBe("in_progress");
     expect(Date.parse(enrollment.next_action_at as string) - Date.now()).toBeGreaterThan(299 * 86400_000);
-    expect(enrollment.last_error).toMatch(/^AI is waiting until .*: Two months into a new job\.$/);
+    expect(enrollment.last_error).toMatch(/^RecruiterBrain is waiting until .*: Two months into a new job\.$/);
     expect(db.tables.outreach_decisions[0]).toMatchObject({ play: "wait", status: "waiting" });
 
-    // The date comes: the old decision is history and the AI decides again.
+    // The date comes: the old decision is history and RecruiterBrain decides again.
     output = { ...output, play: "pitch", reason: "Close to their usual tenure.", revisit_after_days: null, body: "Hi Blair, I'm working on a role you'd be great for." };
     expect(await draftForStep(campaign as never, step as never, { ...cp, status: "in_progress" } as never, prospect as never)).toBe("drafted");
     expect(db.tables.outreach_decisions[0]).toMatchObject({ status: "woken", woken_by: "revisit" });
@@ -300,11 +300,11 @@ describe("smart steps", () => {
   it("skip ends the lead in this campaign, and a person can override it", async () => {
     output = { ...output, play: "skip", reason: "Said no to this role last month.", body: null };
     expect(await draftForStep(campaign as never, step as never, cp as never, prospect as never)).toBe("skipped");
-    expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "skipped", last_error: "Skipped by AI: Said no to this role last month." });
+    expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "skipped", last_error: "Skipped by RecruiterBrain: Said no to this role last month." });
 
     output = { ...output, play: "pitch", body: "Hi Blair, a quick note about a role." };
     const decisionId = db.tables.outreach_decisions[0].id as string;
-    expect(await replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "check_in", userId: "u1", replacing: { decisionId } })).toBe("drafted");
+    expect(await rerunRecruiterBrain({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "check_in", userId: "u1", replacing: { decisionId } })).toBe("drafted");
     expect(db.tables.outreach_decisions[0].status).toBe("replaced");
     expect(db.tables.outreach_decisions[1]).toMatchObject({ play: "check_in", forced: true });
     expect(db.tables.campaign_prospects[0].status).toBe("in_progress");
@@ -317,14 +317,14 @@ describe("smart steps", () => {
     await draftForStep(campaign as never, step as never, cp as never, prospect as never);
     const first = db.tables.ai_drafts[0];
     output = { ...output, play: "referral_ask", body: "Hi Blair, who from TollBit should I talk to about a role?" };
-    expect(await replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "referral_ask", userId: "u1", replacing: { draftId: first.id as string, decisionId: first.decision_id as string } })).toBe("drafted");
+    expect(await rerunRecruiterBrain({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "referral_ask", userId: "u1", replacing: { draftId: first.id as string, decisionId: first.decision_id as string } })).toBe("drafted");
     expect(first.status).toBe("superseded");
     expect(db.tables.ai_drafts[1]).toMatchObject({ play: "referral_ask", status: "pending" });
-    await expect(replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "pitch", userId: "u1", replacing: { draftId: first.id as string } })).rejects.toThrow(/already handled/);
+    await expect(rerunRecruiterBrain({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "s1", play: "pitch", userId: "u1", replacing: { draftId: first.id as string } })).rejects.toThrow(/already handled/);
   });
 });
 
-describe("hand-off step with AI checks first", () => {
+describe("hand-off step with RecruiterBrain checks first", () => {
   const campaign = { id: "c1", workspace_id: "w1", name: "Mithril MTS", description: null, ai_brief: "Member of Technical Staff at a Series B AI lab.", email_account_id: null };
   const cp = { id: "cp1", workspace_id: "w1", campaign_id: "c1", prospect_id: "p1", assigned_account_id: "a1", status: "in_progress", current_step: 0, track: "accepted", replied_at: null };
   const prospect = { id: "p1", workspace_id: "w1", first_name: "Blair", last_name: "G", company: "Mithril", job_title: "Member of Technical Staff", headline: null, provider_id: "ACo1", public_identifier: "blairgao", linkedin_url: "https://www.linkedin.com/in/blairgao/", email: null, do_not_contact: false, deleted_at: null };
@@ -382,7 +382,7 @@ describe("hand-off step with AI checks first", () => {
     expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "in_progress", current_step: 0 });
 
     const decisionId = db.tables.outreach_decisions[0].id as string;
-    expect(await replayStep({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "h1", play: "pitch", userId: "u1", replacing: { decisionId } })).toBe("handed_off");
+    expect(await rerunRecruiterBrain({ workspaceId: "w1", campaignProspectId: "cp1", stepId: "h1", play: "pitch", userId: "u1", replacing: { decisionId } })).toBe("handed_off");
     expect(decideCalls(parse)).toHaveLength(1); // no AI call to hand off
     expect(db.tables.outreach_decisions[1]).toMatchObject({ play: "pitch", forced: true, status: "handed_off" });
     expect(db.tables.handoffs[0].decision_id).toBe(db.tables.outreach_decisions[1].id);
@@ -441,7 +441,7 @@ describe("hand-off step with AI checks first", () => {
       expect(input).toContain("Handed to you on");
       expect(input).toContain("from the campaign Mithril MTS");
       expect(input).toContain("They accepted Alex's invitation there and hadn't replied.");
-      expect(input).toContain('The AI check there chose "Wait": Two months into a new job.');
+      expect(input).toContain('RecruiterBrain\'s check there chose "Wait": Two months into a new job.');
       expect(input).toMatch(/It suggested waiting until \d{4}-\d{2}-\d{2}\./);
     });
   });
@@ -559,7 +559,7 @@ describe("company briefs", () => {
         limitResearch(null);
       }
       expect(parse).not.toHaveBeenCalled();
-      expect(db.tables.campaign_prospects[0].last_error).toBe("Looking up their company before the AI decides");
+      expect(db.tables.campaign_prospects[0].last_error).toBe("Looking up their company before RecruiterBrain decides");
     });
   });
 
@@ -580,9 +580,9 @@ describe("company briefs", () => {
   });
 
   it("the AI is told to prefer referral asks after a recent move, and to weigh funding and news", () => {
-    expect(DECIDE_SYSTEM_PROMPT).toContain("prefer referral_ask over a plain check_in");
-    expect(DECIDE_SYSTEM_PROMPT).toContain("last raised 18 or more months ago");
-    expect(DECIDE_SYSTEM_PROMPT).toContain("Never mention layoffs");
+    expect(RECRUITER_BRAIN_PROMPT).toContain("prefer referral_ask over a plain check_in");
+    expect(RECRUITER_BRAIN_PROMPT).toContain("last raised 18 or more months ago");
+    expect(RECRUITER_BRAIN_PROMPT).toContain("Never mention layoffs");
   });
 });
 

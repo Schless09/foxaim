@@ -17,7 +17,7 @@ export type HeldView = {
   prospectName: string;
   prospectLine: string | null;
   campaign: { id: string; name: string } | null;
-  /** Held on a hand-off step ("AI checks first"): pitching means handing them off. */
+  /** Held on a hand-off step ("RecruiterBrain checks first"): pitching means handing them off. */
   handoff?: boolean;
 };
 

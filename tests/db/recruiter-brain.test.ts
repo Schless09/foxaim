@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { asUser, createTestDatabase, createUser, dbEnabled } from "./harness";
 
-describe.skipIf(!dbEnabled)("smart outreach schema", () => {
+describe.skipIf(!dbEnabled)("RecruiterBrain schema", () => {
   let db: Awaited<ReturnType<typeof createTestDatabase>>;
   let pool: pg.Pool;
   let ws: string, account: string, prospect: string, campaign: string, cp: string, step: string, member: string, outsider: string;
@@ -118,5 +118,21 @@ describe.skipIf(!dbEnabled)("smart outreach schema", () => {
     )).rows[0].id;
     await pool.query("delete from outreach_decisions where id = $1", [d]);
     expect((await pool.query("select decision_id from handoffs where id = $1", [ho])).rows[0].decision_id).toBeNull();
+  });
+  it("reply plans: two actions per reply, checked, readable by the workspace only", async () => {
+    const conv = (await pool.query("insert into conversations (workspace_id, account_id, attendee_provider_id, prospect_id, campaign_id) values ($1,$2,'ACoRB',$3,$4) returning id", [ws, account, prospect, campaign])).rows[0].id;
+    const plan = (await pool.query(
+      "insert into reply_plans (workspace_id, conversation_id, prospect_id, account_id, campaign_id, trigger, now_play, reason, next_play, next_at, next_reason, status) values ($1,$2,$3,$4,$5,'reply','check_in','Happy in role',  'check_in', now() + interval '180 days', 'Check in near the 2-year mark', 'scheduled') returning id",
+      [ws, conv, prospect, account, campaign],
+    )).rows[0].id;
+    await pool.query("insert into ai_drafts (workspace_id, source, channel, action, account_id, conversation_id, prospect_id, body, ai_body, model, play, reply_plan_id) values ($1,'reply','linkedin','manual_message',$2,$3,$4,'Thanks!','Thanks!','m','check_in',$5)", [ws, account, conv, prospect, plan]);
+    await pool.query("insert into inbox_events (workspace_id, conversation_id, kind, detail) values ($1,$2,'recruiter_brain','{}')", [ws, conv]);
+    // A future action needs both a play and a date; plays and statuses are checked.
+    await expect(pool.query("insert into reply_plans (workspace_id, conversation_id, prospect_id, trigger, now_play, next_play) values ($1,$2,$3,'reply','none','pitch')", [ws, conv, prospect])).rejects.toThrow(/check/);
+    await expect(pool.query("insert into reply_plans (workspace_id, conversation_id, prospect_id, trigger, now_play) values ($1,$2,$3,'reply','wait')", [ws, conv, prospect])).rejects.toThrow(/check/);
+    const seen = async (user: string) => (await asUser(pool, user, (c) => c.query("select id from reply_plans"))).rows.length;
+    expect(await seen(member)).toBe(1);
+    expect(await seen(outsider)).toBe(0);
+    await expect(asUser(pool, member, (c) => c.query("update reply_plans set status = 'cancelled'"))).rejects.toThrow(/permission/);
   });
 });

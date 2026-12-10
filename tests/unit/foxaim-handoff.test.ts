@@ -153,7 +153,7 @@ describe("relationship owner", () => {
     const { handedOffLine } = await import("@/lib/handoffs/shared");
     expect(handedOffLine({ on: "2026-12-08T10:00:00Z", from: "HealthLeap", sdr: "Riya", manual: true, note: "Strong fit for Andy", decision: null })).toBe("Handed to you on 2026-12-08 from the campaign HealthLeap. A teammate moved them here: Strong fit for Andy");
     expect(handedOffLine({ on: "2026-12-08T10:00:00Z", from: null, sdr: "Riya", manual: false, decision: { play: "referral_ask", reason: "Not technical enough.", revisit_at: null } })).toBe(
-      'Handed to you on 2026-12-08. They accepted Riya\'s invitation there and hadn\'t replied. The AI check there chose "Ask for referrals": Not technical enough.',
+      'Handed to you on 2026-12-08. They accepted Riya\'s invitation there and hadn\'t replied. RecruiterBrain\'s check there chose "Ask for referrals": Not technical enough.',
     );
   });
 });

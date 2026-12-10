@@ -8,7 +8,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { notifyWorkspace, recordActivity } from "@/lib/audit";
 import { draftMessage, drafterMode, type Draft, type DraftInput, type HistoryItem } from "@/lib/ai/drafter";
-import { decideAndDraft, type Decision } from "@/lib/ai/decider";
+import { askRecruiterBrain, type BrainDecision } from "@/lib/ai/recruiter-brain";
 import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
 import { loadInsights, renderInsights, PLAY_LABEL, type Play } from "@/lib/intel/insights";
 import { normalizeEmail } from "@/lib/email/address";
@@ -26,6 +26,8 @@ export type DraftRow = {
   conversation_id: string | null; prospect_id: string; campaign_id: string | null; campaign_prospect_id: string | null; step_id: string | null;
   reply_classification_id: string | null; subject: string | null; body: string; status: string; job_id: string | null;
   decision_id?: string | null; play?: string | null;
+  /** RecruiterBrain reply drafts: the plan they belong to (reply_plans). */
+  reply_plan_id?: string | null;
 };
 
 const name = (p: { first_name?: string | null; last_name?: string | null } | null) => (p ? [p.first_name, p.last_name].filter(Boolean).join(" ") || null : null);
@@ -66,12 +68,12 @@ export async function loadHistory(workspaceId: string, prospectId: string, accou
 }
 
 /** The workspace's AI knowledge (Settings). */
-async function knowledgeOf(workspaceId: string): Promise<string | null> {
+export async function knowledgeOf(workspaceId: string): Promise<string | null> {
   const { data } = await createAdminClient().from("workspace_settings").select("ai_knowledge").eq("workspace_id", workspaceId).maybeSingle();
   return (data?.ai_knowledge as string) || null;
 }
 
-async function senderOf(accountId: string, emailAccountId: string | null) {
+export async function senderOf(accountId: string, emailAccountId: string | null) {
   const admin = createAdminClient();
   const { data: a } = await admin.from("linkedin_accounts").select("display_name, headline").eq("id", accountId).single();
   let display = (a?.display_name as string) ?? null;
@@ -136,7 +138,7 @@ async function profileFor(ctx: ProspectContext | null, cp: Pick<CampaignProspect
   return [rendered, note].filter(Boolean).join("\n") || null;
 }
 
-async function insightsFor(workspaceId: string, ctx: ProspectContext | null): Promise<string | null> {
+export async function insightsFor(workspaceId: string, ctx: ProspectContext | null): Promise<string | null> {
   try {
     return renderInsights(await loadInsights(createAdminClient(), workspaceId), ctx?.segment);
   } catch (e) {
@@ -148,14 +150,14 @@ async function insightsFor(workspaceId: string, ctx: ProspectContext | null): Pr
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 /**
- * A step with ai_mode = 'smart': the AI picks the play from the prospect's full
+ * A step with ai_mode = 'smart': RecruiterBrain picks the play from the prospect's full
  * context (their profile is read again when missing or stale) and what has
  * worked, then writes the message for it. Message plays wait on the Drafts
  * page like any AI draft. "wait" parks the lead on this step until the revisit
  * date (a timing signal can wake them sooner); "skip" ends the lead in this
  * campaign. Nothing is ever sent without a person's approval.
  */
-export async function decideForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date } = {}): Promise<StepDraftOutcome> {
+export async function recruiterBrainForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, opts: { forcedPlay?: Play | null; userId?: string | null; now?: Date } = {}): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   const now = opts.now ?? new Date();
   const handoff = step.action === "handoff" ? await handoffCheck(c, step, cp, p, opts) : null;
@@ -171,10 +173,10 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
   const ctx = await contextFor(c, step, cp, p, true);
   if (ctx?.companyPending && !opts.forcedPlay) {
     // Their company is next in line for research: decide once the brief is in.
-    await admin.from("campaign_prospects").update({ last_error: "Looking up their company before the AI decides", next_action_at: new Date(now.getTime() + 2 * 60_000).toISOString() }).eq("id", cp.id);
+    await admin.from("campaign_prospects").update({ last_error: "Looking up their company before RecruiterBrain decides", next_action_at: new Date(now.getTime() + 2 * 60_000).toISOString() }).eq("id", cp.id);
     return "retry";
   }
-  const decision = await decideAndDraft({
+  const decision = await askRecruiterBrain({
     ...(await stepInput(c, step, cp, p, null, await profileFor(ctx, cp, now))),
     insights: await insightsFor(c.workspace_id, ctx),
     forcedPlay: opts.forcedPlay ?? null,
@@ -186,15 +188,15 @@ export async function decideForStep(c: Campaign, step: CampaignStep, cp: Campaig
     const off = drafterMode() === "off";
     await admin
       .from("campaign_prospects")
-      .update(off ? { status: "paused", last_error: "AI drafting is not configured (OPENAI_API_KEY)", next_action_at: null } : { last_error: "AI couldn't pick a play, retrying", next_action_at: new Date(now.getTime() + 30 * 60_000).toISOString() })
+      .update(off ? { status: "paused", last_error: "AI drafting is not configured (OPENAI_API_KEY)", next_action_at: null } : { last_error: "RecruiterBrain couldn't pick a play, retrying", next_action_at: new Date(now.getTime() + 30 * 60_000).toISOString() })
       .eq("id", cp.id);
     return off ? "off" : "retry";
   }
-  return applyDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now, steps: handoff?.steps });
+  return applyBrainDecision(c, step, cp, p, decision, ctx, { forced: !!opts.forcedPlay, now, steps: handoff?.steps });
 }
 
 /**
- * A hand-off step with "AI checks first". Leads the AI shouldn't judge go
+ * A hand-off step with "RecruiterBrain checks first". Leads RecruiterBrain shouldn't judge go
  * straight to queueHandoff, which skips or queues them exactly as without the
  * check: a removed or do-not-contact lead, or one who replied. A person who
  * chose "Hand off" needs no AI call either. Otherwise returns where a pitch
@@ -210,13 +212,13 @@ async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspec
   }
   if (opts.forcedPlay === "pitch") {
     await admin.from("outreach_decisions").update({ status: "woken", woken_at: (opts.now ?? new Date()).toISOString(), woken_by: "revisit" }).eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "waiting");
-    const d: Decision = { play: "pitch", reason: "Chosen by a person.", revisitAfterDays: null, draft: null, model: "person" };
-    return { done: await applyDecision(c, step, cp, p, d, null, { forced: true, now: opts.now ?? new Date(), steps }) };
+    const d: BrainDecision = { play: "pitch", reason: "Chosen by a person.", revisitAfterDays: null, draft: null, model: "person" };
+    return { done: await applyBrainDecision(c, step, cp, p, d, null, { forced: true, now: opts.now ?? new Date(), steps }) };
   }
   return { destination: await handoffDestinationName(step), owner: await ownerDestinationName(step), steps };
 }
 
-async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: Decision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[] }): Promise<StepDraftOutcome> {
+async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: BrainDecision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[] }): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   const handsOff = step.action === "handoff" && d.play === "pitch";
   // Kept warm on a hand-off check with a relationship owner: the owner campaign takes the lead.
@@ -247,13 +249,13 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
     return "handed_off";
   }
   if (d.play === "wait") {
-    await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: revisitAt, last_error: `AI is waiting until ${shortDate(revisitAt!)}: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
-    await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_wait", title: `AI holds off on ${who} until ${shortDate(revisitAt!)} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
+    await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: revisitAt, last_error: `RecruiterBrain is waiting until ${shortDate(revisitAt!)}: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
+    await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_wait", title: `RecruiterBrain holds off on ${who} until ${shortDate(revisitAt!)} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
     return "held";
   }
   if (d.play === "skip") {
-    await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Skipped by AI: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
-    await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_skip", title: `AI skipped ${who} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
+    await admin.from("campaign_prospects").update({ status: "skipped", next_action_at: null, last_error: `Skipped by RecruiterBrain: ${d.reason}`.slice(0, 500) }).eq("id", cp.id);
+    await recordActivity({ workspaceId: c.workspace_id, kind: "ai_play_skip", title: `RecruiterBrain skipped ${who} (${c.name}): ${d.reason}`.slice(0, 300), campaignId: c.id, prospectId: p.id });
     return "skipped";
   }
   const draft = d.draft!;
@@ -274,11 +276,11 @@ async function applyDecision(c: Campaign, step: CampaignStep, cp: CampaignProspe
 }
 
 /**
- * A person picked another play for a pending smart draft, or overrode a wait
- * or skip: the old decision is replaced and the AI decides again with that
+ * A person picked another play for a pending RecruiterBrain draft, or overrode a wait
+ * or skip: the old decision is replaced and RecruiterBrain decides again with that
  * play forced (a message play gives a new draft; wait or skip apply as usual).
  */
-export async function replayStep(args: { workspaceId: string; campaignProspectId: string; stepId: string; play: Play; userId: string; replacing: { draftId?: string | null; decisionId?: string | null } }): Promise<StepDraftOutcome> {
+export async function rerunRecruiterBrain(args: { workspaceId: string; campaignProspectId: string; stepId: string; play: Play; userId: string; replacing: { draftId?: string | null; decisionId?: string | null } }): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   const [{ data: cp }, { data: step }] = await Promise.all([
     admin.from("campaign_prospects").select("*").eq("id", args.campaignProspectId).eq("workspace_id", args.workspaceId).single(),
@@ -301,7 +303,7 @@ export async function replayStep(args: { workspaceId: string; campaignProspectId
   }
   if (args.replacing.decisionId) await admin.from("outreach_decisions").update({ status: "replaced" }).eq("id", args.replacing.decisionId);
   if (fromSkip) await admin.from("campaign_prospects").update({ status: "in_progress", completed_at: null }).eq("id", args.campaignProspectId);
-  return decideForStep(c as Campaign, step as CampaignStep, { ...(cp as CampaignProspect), status: "in_progress" }, p as Prospect, { forcedPlay: args.play, userId: args.userId });
+  return recruiterBrainForStep(c as Campaign, step as CampaignStep, { ...(cp as CampaignProspect), status: "in_progress" }, p as Prospect, { forcedPlay: args.play, userId: args.userId });
 }
 
 /**
@@ -309,7 +311,7 @@ export async function replayStep(args: { workspaceId: string; campaignProspectId
  * for a person: nothing AI-written is sent without review.
  */
 export async function draftForStep(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect): Promise<StepDraftOutcome> {
-  if (step.ai_mode === "smart") return decideForStep(c, step, cp, p);
+  if (step.ai_mode === "smart") return recruiterBrainForStep(c, step, cp, p);
   const admin = createAdminClient();
   const { data: pending } = await admin.from("ai_drafts").select("id").eq("campaign_prospect_id", cp.id).eq("step_id", step.id).eq("status", "pending").maybeSingle();
   if (pending) {
@@ -516,8 +518,8 @@ export async function regenerate(d: DraftRow, extra: string | null): Promise<voi
     const ctx = await contextFor(c as Campaign, step as CampaignStep, cp as CampaignProspect, p as Prospect, false);
     const input = await stepInput(c as Campaign, step as CampaignStep, cp as CampaignProspect, p as Prospect, extra, ctx ? renderProspectContext(ctx, new Date()) : null);
     if (d.play) {
-      // A smart draft keeps its play: only the wording changes.
-      const decision = await decideAndDraft({
+      // A RecruiterBrain draft keeps its play: only the wording changes.
+      const decision = await askRecruiterBrain({
         ...input, forcedPlay: d.play as Play, monthsInRole: ctx?.facts.monthsAtCompany ?? ctx?.facts.monthsInRole ?? null,
         handoffTo: (step as CampaignStep).action === "handoff" ? await handoffDestinationName(step as CampaignStep) : null,
       });

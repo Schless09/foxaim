@@ -271,10 +271,10 @@ Configuration: `OPENAI_API_KEY` (`FOXAIM_DRAFTER=openai|mock|off`, `FOXAIM_DRAFT
 their prospects with a clear reason; in `UNIPILE_MODE=mock` a fixed placeholder text stands in for local development.
 At most 10 drafts are generated per engine tick.
 
-### Smart outreach: the AI picks the play (`lib/intel`, `lib/ai/decider.ts`)
+### RecruiterBrain: it picks the play (`lib/intel`, `lib/ai/recruiter-brain.ts`)
 
-A message, InMail or email step can be set to **AI picks the play** (`campaign_steps.ai_mode = 'smart'`). Before
-writing, the AI decides what to do with this person right now, with a one-sentence reason a person can check:
+A message, InMail or email step can be set to **RecruiterBrain picks the play** (`campaign_steps.ai_mode = 'smart'`). Before
+writing, RecruiterBrain decides what to do with this person right now, with a one-sentence reason a person can check:
 
 | Play | What happens |
 | --- | --- |
@@ -285,11 +285,11 @@ writing, the AI decides what to do with this person right now, with a one-senten
 | `skip` | No message. The lead ends in this campaign (`skipped`, reason in `last_error`). |
 
 Every message still waits on the Drafts page. Reviewers see the play and reason, can switch the play (the draft is
-rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI held back.
+rewritten for it), and can "check in anyway" / "pitch anyway" on leads RecruiterBrain held back.
 
 1. **Full profile context.** Every profile read the engine already makes (invitation, visit, message; no extra
    LinkedIn request) is saved whole in `prospect_profiles`: the raw JSON plus the work history normalized with dates
-   (`positions`). Before a smart step, a missing or stale (60+ days) profile is read again: Unipile first, within the
+   (`positions`). Before a RecruiterBrain step, a missing or stale (60+ days) profile is read again: Unipile first, within the
    sender's daily action limit (`engine_consume_profile_reads`), then HarvestAPI (`HARVEST_API_KEY`, optional). The
    context the AI gets (`lib/intel/context.ts`): current role and how long they've been in it, earlier roles, how long
    they usually stay, recent moves, the team's past outreach to them, teammates already connected, past replies,
@@ -302,7 +302,7 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
    positive reply, go into the prompt as `<what_has_worked>` and show on the Drafts page.
 4. **Timing signals** (`prospect_signals`, `/api/cron/signals` daily). A new current employer between two profile
    reads is a `job_change`; a work anniversary within 14 days is a `work_anniversary`. Either wakes a waiting lead now
-   (the step is due again, and the AI decides again with the signal in its context). The daily pass also re-reads the
+   (the step is due again, and RecruiterBrain decides again with the signal in its context). The daily pass also re-reads the
    profiles of waiting leads every 45 days (up to 25 per run) to spot job changes.
 
 5. **Company briefs** (`company_briefs`, `lib/intel/company.ts`). Before a smart decision the AI gets a brief on the
@@ -334,12 +334,17 @@ rewritten for it), and can "check in anyway" / "pitch anyway" on leads the AI he
    about their former company rather than a plain check-in, as does someone who isn't a fit but works with the right
    people.
 
-**AI checks first on a hand-off step.** A hand-off step can turn on **AI checks first** (`ai_mode = 'smart'`, with
+**RecruiterBrain on replies.** When someone replies on LinkedIn, RecruiterBrain makes two decisions: how to respond
+now (a draft for review, or no reply) and a future action with a date (check in, ask for referrals or pitch, if the
+conversation goes quiet). Stored in `reply_plans`; due follow-ups fire from the daily signals cron. See
+[notes/recruiter-brain.md](notes/recruiter-brain.md) for the full picture.
+
+**RecruiterBrain checks first on a hand-off step.** A hand-off step can turn on **RecruiterBrain checks first** (`ai_mode = 'smart'`, with
 optional guidance in `campaign_steps.ai_instructions`). This is where the split happens: instead of queueing every
-quiet acceptor for the hand-off, the AI picks the play first. `pitch` queues the hand-off as before (the decision is
+quiet acceptor for the hand-off, RecruiterBrain picks the play first. `pitch` queues the hand-off as before (the decision is
 `handed_off` and linked from `handoffs.decision_id`, so the Hand-offs page and notification show why). `check_in` and
 `referral_ask` become a LinkedIn message draft from the same sender on the Drafts page; once it is sent, the lead moves
-past the step without being handed off. `wait` and `skip` work as on any smart step, and "Hand off anyway" or
+past the step without being handed off. `wait` and `skip` work as on any RecruiterBrain step, and "Hand off anyway" or
 "Hand off instead" on the Drafts page queue the hand-off with no AI call. Leads who replied or are marked do not
 contact are skipped exactly as without the check. Without `OPENAI_API_KEY` the step hands off as if the check were off.
 
@@ -348,7 +353,7 @@ contact are skipped exactly as without the check. Without `OPENAI_API_KEY` the s
 "saw you connected with {{sdr_name}}"). Pitches still go to the step's target (the client's campaign); `check_in`,
 `referral_ask` and `wait` are queued as a hand-off to the owner campaign instead of a draft or a wait at the SDR seat
 (the decision is `routed`, linked from the hand-off). The SDR writes nothing. Once approved, the lead joins the owner
-campaign like any FoxAim hand-off; when a smart step there runs, its AI gets a "Handed to you" line with the SDR, the
+campaign like any FoxAim hand-off; when a RecruiterBrain step there runs, RecruiterBrain gets a "Handed to you" line with the SDR, the
 source campaign and the earlier play, reason and wait date, and honours that wait unless something changed.
 
 ### Email steps

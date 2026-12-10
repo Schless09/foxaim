@@ -3,10 +3,10 @@ import "server-only";
  * The full LinkedIn profile of each prospect, kept up to date:
  *  - saved on every profile read the engine already makes (invitation, visit,
  *    message), so it costs no extra LinkedIn request;
- *  - refreshed before the AI picks a play when missing or stale: a Unipile read
+ *  - refreshed before RecruiterBrain picks a play when missing or stale: a Unipile read
  *    within the sender's daily limit first, else HarvestAPI.
  * A new current employer between two reads is recorded as a job_change signal
- * and wakes any lead the AI is waiting on.
+ * and wakes any lead RecruiterBrain is waiting on.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";

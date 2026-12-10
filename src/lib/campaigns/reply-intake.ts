@@ -6,6 +6,7 @@ import "server-only";
  *   3. unsubscribe: mark the prospect do-not-contact and stop every campaign
  *   4. route each enrollment through the campaign's intent routes / reply trigger
  *   5. surface it: Unibox label and timeline entry, hot-lead notifications, referral prospect
+ *   6. LinkedIn: RecruiterBrain drafts a response and plans the next action (recruiter-brain-replies.ts)
  */
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
@@ -15,14 +16,12 @@ import { stripQuotedReply } from "@/lib/ai/reply-text";
 import { parseLinkedInProfileUrl } from "@/lib/prospects/linkedin-url";
 import { normalizeEmail } from "@/lib/email/address";
 import { applyReply, type ReplyOutcome } from "./transitions";
-import { draftForReply } from "./drafts";
+import { cancelReplyPlans, recruiterBrainOnReply } from "./recruiter-brain-replies";
 import { INTENT_LABEL } from "./intents";
 import type { ReplyChannel } from "./triggers";
 
 const OPEN_OR_DONE = ["pending", "in_progress", "waiting_connection", "completed"];
 const HOT: readonly string[] = ["interested", "question", "referral"];
-/** Replies that get an AI-suggested answer waiting in the Unibox. */
-const DRAFT_FOR: readonly string[] = ["interested", "question"];
 
 export type ReplyIntake = {
   workspaceId: string;
@@ -117,11 +116,15 @@ export async function processProspectReply(r: ReplyIntake): Promise<{ classifica
     });
   }
   if (classification.intent === "referral" && classification.referral) await addReferral(r, classification.referral, who);
-  // Hot reply on LinkedIn: prepare a suggested answer, unless the campaign already started its own follow-up steps.
-  if (r.channel === "linkedin" && r.conversationId && DRAFT_FOR.includes(classification.intent) && !outcomes.some((o) => o.outcome === "branched")) {
-    await draftForReply({ workspaceId: r.workspaceId, conversationId: r.conversationId, prospectId: r.prospectId, classificationId, intent: classification.intent, summary: classification.summary }).catch((e) =>
-      logger.warn("reply_intake.draft_failed", { error: (e as Error).message }),
-    );
+  // LinkedIn reply: RecruiterBrain decides how to respond now and what to do later, unless
+  // the campaign already started its own follow-up steps for this reply.
+  if (r.channel === "linkedin" && r.conversationId) {
+    const branched = outcomes.some((o) => o.outcome === "branched");
+    const conversationId = r.conversationId;
+    await (branched
+      ? cancelReplyPlans(conversationId, "new_reply")
+      : recruiterBrainOnReply({ workspaceId: r.workspaceId, conversationId, prospectId: r.prospectId, classificationId, intent: classification.intent, summary: classification.summary, followUpOn: classification.follow_up_on, at: r.at })
+    ).catch((e) => logger.warn("reply_intake.recruiter_brain_failed", { error: (e as Error).message }));
   }
   await recordActivity({ workspaceId: r.workspaceId, kind: "reply_classified", title: `${who}: ${INTENT_LABEL[classification.intent]}. ${classification.summary}`.slice(0, 300), prospectId: r.prospectId, conversationId: r.conversationId ?? null });
   return { classification, outcomes };
