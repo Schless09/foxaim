@@ -46,7 +46,15 @@ export type BrainInput = DraftInput & {
    * and write their own message), so RecruiterBrain writes nothing for those either.
    */
   ownerTo?: string | null;
+  /** Someone in another workspace is talking with them (lib/people/policy liveNote). Never blocks. */
+  elsewhere?: string | null;
 };
+
+/** Another workspace's live conversation with this person: context, never a reason to stay silent. */
+export const elsewhereBlock = (note: string | null | undefined) =>
+  note?.trim()
+    ? `<elsewhere>\n${note.trim().slice(0, 300)}\nThat doesn't stop this outreach. Never mention the other conversation or the other team to them. Don't contradict it: if it's clearly about the same opportunity, prefer wait (or none for a reply's future action), and say so in the reason.\n</elsewhere>`
+    : null;
 
 /**
  * A message play for this input. On a hand-off check, pitch is a hand-off to
@@ -117,6 +125,7 @@ const handoffRule = (to: string, owner?: string | null) =>
 export function buildBrainInput(d: BrainInput): string {
   return [
     buildDraftInput(d),
+    elsewhereBlock(d.elsewhere),
     d.handoffTo ? `<handoff_check>\n${handoffRule(d.handoffTo, d.ownerTo)}\n</handoff_check>` : null,
     d.insights?.trim() ? `<what_has_worked>\n${d.insights.trim().slice(0, 6000)}\n</what_has_worked>` : null,
     d.forcedPlay ? `The sender chose the play "${d.forcedPlay}" (${PLAY_LABEL[d.forcedPlay]}). Use it, and give a reason that fits it.` : "Pick the play, then write the message for it.",
@@ -200,6 +209,8 @@ export type ReplyBrainInput = DraftInput & {
   noOffer?: boolean;
   /** A person chose how to respond now: write for it. */
   forcedPlay?: Exclude<ReplyPlay, "none"> | null;
+  /** Someone in another workspace is talking with them. Never blocks. */
+  elsewhere?: string | null;
 };
 
 export type ReplyBrainDecision = {
@@ -259,6 +270,7 @@ export function buildReplyBrainInput(d: ReplyBrainInput): string {
   return [
     buildDraftInput(d),
     d.trigger.kind === "follow_up" ? followUpRule(d.trigger) : null,
+    elsewhereBlock(d.elsewhere),
     d.followUpOn ? `They said to get back in touch on or after ${d.followUpOn}.` : null,
     d.noOffer ? "<no_offer>\nYou weren't given the offer (no campaign context or company knowledge). Only check_in or none, for reply_play and next_play alike.\n</no_offer>" : null,
     d.insights?.trim() ? `<what_has_worked>\n${d.insights.trim().slice(0, 6000)}\n</what_has_worked>` : null,

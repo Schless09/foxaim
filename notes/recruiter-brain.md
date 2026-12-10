@@ -34,6 +34,24 @@ own the relationship.
   on a campaign step only if the person has written to the team; otherwise code turns it into a skip. Reviewers can
   undo a suppression from Held back on the Drafts page.
 
+## Rules before RecruiterBrain
+
+Deterministic checks in code that RecruiterBrain never gets a say in (`src/lib/people/policy.ts`, counted in Postgres by
+`person_outreach_rest` and `person_live_elsewhere`):
+
+- **Outreach rest.** Only unanswered outreach counts: LinkedIn messages and InMails, emails, and invitations with a
+  note, sent to the person after the last thing they wrote, in every workspace. 3 unanswered: no campaign outreach until
+  90 days after the last one. 5: 180 days. Anything they write resets it, so a two-way conversation never rests anyone.
+  The scheduler checks before drafting or queueing a step (RecruiterBrain isn't even asked), the executor checks again
+  before a campaign send, and due reply follow-ups move to the end of the rest. A resting enrollment stays in progress
+  with `next_action_at` at the end of the rest; a held job is cancelled with `outreach_rest` and revived then. Unibox
+  replies and owner requests are a person's own choice: never held back, but they do count.
+- **A live conversation elsewhere never blocks.** If the person wrote to another workspace in the last 30 days, a client
+  workspace can still reach out. Its senders see "Andy is in an active conversation with this person" on the draft,
+  RecruiterBrain gets it as context (and won't double up on the same opportunity), and when a campaign send goes out the
+  other workspace gets a heads-up (at most every two weeks per person).
+- **Not yet:** protecting people in an active interview process or recently placed. There's no reliable data for it yet.
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
@@ -79,7 +97,8 @@ Rules:
 | Replies: decide, apply, fire due follow-ups, reschedule | `src/lib/campaigns/recruiter-brain-replies.ts` |
 | Waking waiting leads on signals | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts` |
 | Unibox timeline line and next-action panel | `src/app/(app)/unibox/recruiter-brain.tsx` |
-| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies) |
+| People, suppression, rules before RecruiterBrain | `src/lib/people/index.ts`, `src/lib/people/policy.ts` |
+| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
 
 ## Stored names
 
@@ -92,14 +111,15 @@ Database values are kept as they were so existing data and API clients keep work
 | A reply decision (both actions) | `reply_plans` row (`now_play`, `reason`, `next_play`, `next_at`, `next_reason`, `status`) |
 | Its draft | `ai_drafts` with `play`, and `decision_id` (steps) or `reply_plan_id` (replies) |
 | Timeline entry in the Unibox | `inbox_events.kind = 'recruiter_brain'` |
-| Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply` |
+| Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply`, `live_conversation_heads_up` |
+| A send held for a rest | `sending_jobs.last_error = 'outreach_rest'` (cancelled, revived when the rest ends) |
 | Log keys | `recruiter_brain.*` |
 
 ## Roadmap
 
 1. [x] One person record across all workspaces
 2. [x] Global suppression, separate from skip
-3. [ ] Rules layer before RecruiterBrain: cooldowns count only unanswered outreach across all workspaces (3 unanswered: 90
+3. [x] Rules layer before RecruiterBrain: cooldowns count only unanswered outreach across all workspaces (3 unanswered: 90
    days, 5: 180 days); a live Andy/Drew conversation never blocks a client, but the client sender sees it and the owner
    gets a heads-up
 4. [ ] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)

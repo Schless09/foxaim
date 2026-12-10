@@ -20,8 +20,11 @@ import { drafterMode } from "@/lib/ai/drafter";
 import { limitResearch } from "@/lib/intel/company";
 import { normalizeEmail } from "@/lib/email/address";
 import { findTeamConnections } from "@/lib/campaigns/team-connections";
+import { outreachRest, restNote } from "@/lib/people/policy";
 
 const AI_ACTIONS: readonly string[] = ["message", "inmail", "email"];
+/** Steps that reach the person: held back while they rest (lib/people/policy). */
+const CONTACT_ACTIONS: readonly string[] = ["connection_request", "message", "inmail", "email"];
 import { isWithinWindow } from "./window";
 import { prospectVariables, renderStep } from "./render";
 import { needsProfileNames } from "./profile-names";
@@ -248,6 +251,15 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], due: Campaig
   if (step.action === "email" && !c.email_account_id) {
     await admin.from("campaign_prospects").update({ status: "paused", last_error: NO_EMAIL_ACCOUNT, next_action_at: null }).eq("id", cp.id);
     return false;
+  }
+
+  // Rules before RecruiterBrain: someone who left several messages unanswered rests, in every workspace.
+  if (CONTACT_ACTIONS.includes(step.action)) {
+    const rest = await outreachRest(cp.prospect_id);
+    if (rest.resting) {
+      await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: rest.until, last_error: restNote(rest) }).eq("id", cp.id);
+      return false;
+    }
   }
 
   const idempotencyKey = `cp:${cp.id}:step:${step.id}`;

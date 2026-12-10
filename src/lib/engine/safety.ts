@@ -43,6 +43,7 @@ export const DEFER_REASON_LABELS: Record<string, string> = {
   daily_profile_visit_limit: "Daily profile visit limit reached",
   error_backoff: "Retrying after an error",
   recently_contacted: "Another account contacted this person recently",
+  outreach_rest: "Resting: several messages in a row went unanswered",
   awaiting_connection: "Waiting for LinkedIn to show the new connection",
   email_account_unavailable: "Email account paused or not connected",
   email_account_removed: "Email account removed",
