@@ -11,6 +11,7 @@ import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, rerunRecruiterBrain, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
 import { PLAYS, PLAY_LABEL } from "@/lib/intel/insights";
 import { rerunReplyBrain } from "@/lib/campaigns/recruiter-brain-replies";
+import { unsuppressEverywhere } from "@/lib/people";
 import type { SendingJob } from "@/lib/db/types";
 
 /** Loads a draft and checks the caller's role in ITS workspace (members can review drafts, like Unibox replies). */
@@ -95,6 +96,7 @@ const playOutcome = (o: string) =>
 /** A person picks another play for a pending "RecruiterBrain picks the play" draft. */
 export const changeDraftPlay = action(z.object({ draftId: z.string().uuid(), play: z.enum(PLAYS) }), async ({ draftId, play }) => {
   const { d, user, workspace } = await loadForReview(draftId);
+  if (play === "suppress") throw new UserFacingError("Suppression comes from the person asking to stop, not from a draft");
   if (d.play === play) throw new UserFacingError(`This draft is already a ${PLAY_LABEL[play].toLowerCase()}`);
   if (d.source === "reply" && d.reply_plan_id) {
     // A RecruiterBrain reply: rewrite it for another play (the future action is planned again with it).
@@ -123,14 +125,20 @@ export const changeDraftPlay = action(z.object({ draftId: z.string().uuid(), pla
   return { message: playOutcome(out) };
 });
 
-/** Overrides the AI's "wait" or "skip" for one lead: it decides again with the chosen play. */
+/** Overrides RecruiterBrain's "wait", "skip" or "suppress" for one lead: it decides again with the chosen play. */
 export const overrideHeldPlay = action(z.object({ decisionId: z.string().uuid(), play: z.enum(PLAYS) }), async ({ decisionId, play }) => {
   const admin = createAdminClient();
-  const { data: dec } = await admin.from("outreach_decisions").select("id, workspace_id, campaign_prospect_id, step_id, status").eq("id", decisionId).maybeSingle();
+  const { data: dec } = await admin.from("outreach_decisions").select("id, workspace_id, campaign_prospect_id, step_id, prospect_id, play, status").eq("id", decisionId).maybeSingle();
   if (!dec) throw new UserFacingError("Decision not found");
   const { user, workspace } = await requireWorkspace("member", dec.workspace_id as string);
-  if (!["waiting", "skipped"].includes(dec.status as string)) throw new UserFacingError("The AI already looked at this lead again");
+  if (play === "suppress") throw new UserFacingError("Suppression comes from the person asking to stop");
+  if (!["waiting", "skipped"].includes(dec.status as string)) throw new UserFacingError("RecruiterBrain already looked at this lead again");
   await enforceRateLimit(`draft-regen:${user.id}`, 20, 600);
+  if (dec.play === "suppress") {
+    // A person decided RecruiterBrain was wrong: they never asked to stop. Lift it everywhere first.
+    await unsuppressEverywhere(dec.prospect_id as string);
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "prospect.unsuppressed", entityType: "prospect", entityId: dec.prospect_id as string, metadata: { decisionId } });
+  }
   let out: string;
   try {
     out = await rerunRecruiterBrain({ workspaceId: workspace.id, campaignProspectId: dec.campaign_prospect_id as string, stepId: dec.step_id as string, play, userId: user.id, replacing: { decisionId } });

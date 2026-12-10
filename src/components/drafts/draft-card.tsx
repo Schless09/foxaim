@@ -132,7 +132,7 @@ function PlayBar({ draft: d, disabled, onChange }: { draft: DraftView; disabled:
       <Select value={d.play!} disabled={disabled} onValueChange={(v) => v !== d.play && onChange(v as Play)}>
         <SelectTrigger size="sm" className="h-7 w-44" aria-label="Change the play"><SelectValue /></SelectTrigger>
         <SelectContent>
-          {PLAYS.filter((p) => d.source !== "reply" || (p !== "wait" && p !== "skip")).map((p) => (
+          {PLAYS.filter((p) => p !== "suppress" && (d.source !== "reply" || (p !== "wait" && p !== "skip"))).map((p) => (
             <SelectItem key={p} value={p}>{p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : p === "pitch" && d.handoff ? "Hand off instead (for the pitch)" : `Rewrite as: ${PLAY_LABEL[p]}`}</SelectItem>
           ))}
         </SelectContent>

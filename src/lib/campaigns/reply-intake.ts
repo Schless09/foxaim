@@ -18,9 +18,9 @@ import { normalizeEmail } from "@/lib/email/address";
 import { applyReply, type ReplyOutcome } from "./transitions";
 import { cancelReplyPlans, recruiterBrainOnReply } from "./recruiter-brain-replies";
 import { INTENT_LABEL } from "./intents";
+import { suppressEverywhere } from "@/lib/people";
 import type { ReplyChannel } from "./triggers";
 
-const OPEN_OR_DONE = ["pending", "in_progress", "waiting_connection", "completed"];
 const HOT: readonly string[] = ["interested", "question", "referral"];
 
 export type ReplyIntake = {
@@ -168,18 +168,10 @@ async function lastOutbound(workspaceId: string, prospectId: string): Promise<st
   return j.rendered_subject ? `Subject: ${j.rendered_subject}\n\n${j.rendered_message}` : (j.rendered_message as string);
 }
 
-/** Unsubscribe: never contact again, in any campaign, from any account. */
+/** Unsubscribe: never contact again, in any campaign, from any account, in any workspace. */
 async function markDoNotContact(r: ReplyIntake, name: string | null) {
-  const admin = createAdminClient();
-  const now = new Date().toISOString();
-  await admin.from("prospects").update({ do_not_contact: true, do_not_contact_at: now, do_not_contact_reason: `Asked to stop (${r.channel} reply)` }).eq("id", r.prospectId).eq("workspace_id", r.workspaceId);
-  const { data: cps } = await admin.from("campaign_prospects").select("id").eq("prospect_id", r.prospectId).in("status", OPEN_OR_DONE);
-  const others = (cps ?? []).map((c) => c.id as string).filter((id) => !r.campaignProspectIds.includes(id));
-  if (others.length) {
-    await admin.from("sending_jobs").update({ status: "cancelled", last_error: "prospect_unsubscribed", completed_at: now }).in("campaign_prospect_id", others).eq("status", "scheduled");
-    await admin.from("campaign_prospects").update({ status: "skipped", last_error: "Do not contact (unsubscribed)", next_action_at: null }).in("id", others).in("status", ["pending", "in_progress", "waiting_connection"]);
-  }
-  await recordActivity({ workspaceId: r.workspaceId, kind: "do_not_contact", title: `${name ?? "A prospect"} asked to stop: marked do not contact everywhere`, prospectId: r.prospectId });
+  // The enrollments this reply came through are stopped by routing (applyReply); suppression stops the rest, everywhere.
+  await suppressEverywhere({ workspaceId: r.workspaceId, prospectId: r.prospectId, reason: `Asked to stop (${r.channel} reply)`, except: r.campaignProspectIds, name });
 }
 
 /** A referral with a LinkedIn profile becomes a prospect (not enrolled anywhere); the details are noted on the referrer either way. */
