@@ -21,6 +21,8 @@ import { queueManualHandoffs, sendToSuggestedRoute } from "@/lib/handoffs";
 import { enrollmentFor, suggestedRoute } from "@/lib/handoffs/route";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
 import { updateReplyFollowUp } from "@/lib/campaigns/recruiter-brain-replies";
+import { activeFacts, addFact, retractFact } from "@/lib/people/memory";
+import { FACT_KINDS } from "@/lib/people/fact-kinds";
 
 /** Loads a conversation and verifies the caller's role in ITS workspace. */
 async function loadConversation(id: string, min: "viewer" | "member") {
@@ -220,6 +222,43 @@ export const setReplyFollowUp = action(z.object({ conversationId: z.string().uui
   if (!changed) throw new UserFacingError("Nothing is planned for this conversation anymore");
   await audit({ workspaceId: workspace.id, actorId: user.id, action: on ? "reply_plan.rescheduled" : "reply_plan.cleared", entityType: "conversation", entityId: conv.id as string, metadata: { on } });
   revalidatePath("/unibox");
+  return { ok: true };
+});
+
+/**
+ * Relationship memory on this conversation's person: the facts learned in this
+ * workspace, and how many more RecruiterBrain knows from other workspaces.
+ */
+export const listMemory = action(z.object({ conversationId: z.string().uuid() }), async ({ conversationId }) => {
+  const { conv, workspace } = await loadConversation(conversationId, "viewer");
+  if (!conv.prospect_id) return { facts: [], elsewhere: 0 };
+  const all = await activeFacts(conv.prospect_id as string);
+  const facts = all.filter((f) => f.workspace_id === workspace.id).map((f) => ({ id: f.id, kind: f.kind, statement: f.statement, certainty: f.certainty, source: f.source, quote: f.quote, observed_at: f.observed_at, expires_at: f.expires_at }));
+  return { facts, elsewhere: all.length - facts.length };
+});
+
+/** A teammate writes down something they learned about the person, for RecruiterBrain. */
+export const addMemoryFact = action(
+  z.object({ conversationId: z.string().uuid(), kind: z.enum(FACT_KINDS), statement: z.string().trim().min(3, "Write what you learned").max(300), expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() }),
+  async ({ conversationId, kind, statement, expiresOn }) => {
+    const { conv, user, workspace } = await loadConversation(conversationId, "member");
+    if (!conv.prospect_id) throw new UserFacingError("This conversation isn't linked to a prospect");
+    let id: string;
+    try {
+      id = await addFact({ workspaceId: workspace.id, prospectId: conv.prospect_id as string, kind, statement, userId: user.id, expiresOn: expiresOn ?? null });
+    } catch (e) {
+      throw new UserFacingError((e as Error).message);
+    }
+    await audit({ workspaceId: workspace.id, actorId: user.id, action: "memory.fact_added", entityType: "prospect", entityId: conv.prospect_id as string, metadata: { fact: id, kind } });
+    return { id };
+  },
+);
+
+/** Removes a wrong fact (learned in this workspace) from RecruiterBrain's memory. */
+export const forgetMemoryFact = action(z.object({ conversationId: z.string().uuid(), factId: z.string().uuid() }), async ({ conversationId, factId }) => {
+  const { conv, user, workspace } = await loadConversation(conversationId, "member");
+  if (!(await retractFact({ workspaceId: workspace.id, factId, userId: user.id }))) throw new UserFacingError("That fact is already gone");
+  await audit({ workspaceId: workspace.id, actorId: user.id, action: "memory.fact_retracted", entityType: "prospect", entityId: (conv.prospect_id as string | null) ?? factId, metadata: { fact: factId } });
   return { ok: true };
 });
 

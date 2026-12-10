@@ -24,6 +24,7 @@ import { buildProspectContext, renderProspectContext, type ProspectContext } fro
 import { saveDraft } from "@/lib/inbox/templates";
 import { insightsFor, knowledgeOf, loadHistory, notifyDraftsWaiting, REPLY_DRAFT_GUIDANCE, replyContextMissing, senderOf, supersede, withElsewhere } from "./drafts";
 import { liveConversationElsewhere, liveNote, outreachRest } from "@/lib/people/policy";
+import { memoryFor } from "@/lib/people/memory";
 import type { Prospect } from "@/lib/db/types";
 
 /** Intents RecruiterBrain doesn't answer: unsubscribe stops everything; an away message pauses the sequence. */
@@ -175,6 +176,7 @@ async function decideOnConversation(args: {
   const elsewhere = live ? liveNote(live) : null;
   const decision: ReplyBrainDecision | null = await askRecruiterBrainOnReply({
     elsewhere,
+    memory: await memoryFor(p.id, args.workspaceId, now),
     kind: followUp ? "message" : "reply",
     channel: "linkedin",
     instructions: followUp ? FOLLOW_UP_GUIDANCE : REPLY_DRAFT_GUIDANCE,

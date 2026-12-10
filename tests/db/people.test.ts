@@ -66,4 +66,12 @@ describe.skipIf(!dbEnabled)("people: one record per LinkedIn member across a com
   it("people are not readable by app users directly", async () => {
     await expect(asUser(pool, user, (c) => c.query("select id from people"))).rejects.toThrow(/permission/);
   });
+
+  it("relationship memory lives on the person, service role only, and checks its values", async () => {
+    const a = await addProspect(recruitcha, "mem-1");
+    await pool.query("insert into person_facts (person_id, company_id, kind, statement, certainty, source, workspace_id, prospect_id) values ($1,$2,'job_search','Not looking until March','confirmed','reply',$3,$4)", [a.person_id, company, recruitcha, a.id]);
+    await expect(pool.query("insert into person_facts (person_id, company_id, kind, statement, certainty, source) values ($1,$2,'gossip','x','confirmed','reply')", [a.person_id, company])).rejects.toThrow(/check/);
+    await expect(asUser(pool, user, (c) => c.query("select id from person_facts"))).rejects.toThrow(/permission/);
+    expect((await pool.query("select count(*)::int as n from reply_classifications where memory_at is null")).rows[0].n).toBe(0);
+  });
 });

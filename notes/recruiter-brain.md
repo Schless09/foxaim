@@ -52,6 +52,28 @@ Deterministic checks in code that RecruiterBrain never gets a say in (`src/lib/p
   other workspace gets a heads-up (at most every two weeks per person).
 - **Not yet:** protecting people in an active interview process or recently placed. There's no reliable data for it yet.
 
+## Relationship memory
+
+Facts about a person, kept on the company-wide person (`person_facts`), so what someone told Andy in Recruitcha is known
+when a client workspace's campaign reaches them, and the other way round (`src/lib/people/memory.ts`).
+
+- **Each fact** has a kind (job search, timing, preference, constraint, career goal, relationship, other), a one-line
+  statement, a certainty (`confirmed`: they said it, with their words quoted; `inferred`: read between the lines), a
+  source (`reply` or `person`), when it was observed and when it stops being trusted (`expires_at`: by kind when the
+  model gives no date; inferred facts at most 180 days).
+- **Learning.** Every reply (LinkedIn or email, any workspace) is read once, right after it's classified and before
+  RecruiterBrain decides on it (`src/lib/ai/memory-extractor.ts`). A fact it contradicts is superseded. Sensitive
+  categories (health, family plans, religion, politics, ethnicity, sexuality, age, contact details) are never kept.
+  Replies memory couldn't read (older ones, or the model was down) are read by the daily signals cron
+  (`reply_classifications.memory_at` marks the ones done).
+- **Reading.** RecruiterBrain gets every active fact (steps and replies) in `<memory>`. Facts learned in another
+  workspace are marked "learned elsewhere": it uses them to judge and never mentions them.
+- **In the Unibox**, "What we know" lists the facts learned in this workspace (and how many more come from others).
+  Teammates add what they learned elsewhere (a call, an email) and remove wrong facts. The table is service role only;
+  the app shows a workspace only its own facts.
+- Structured Postgres, not a vector store: the facts are few per person and read whole. Embeddings come later, for
+  matching people to roles across the network.
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
@@ -98,7 +120,8 @@ Rules:
 | Waking waiting leads on signals | `src/lib/intel/signals.ts`, `src/lib/intel/wake.ts` |
 | Unibox timeline line and next-action panel | `src/app/(app)/unibox/recruiter-brain.tsx` |
 | People, suppression, rules before RecruiterBrain | `src/lib/people/index.ts`, `src/lib/people/policy.ts` |
-| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
+| Relationship memory | `src/lib/people/memory.ts`, `src/lib/ai/memory-extractor.ts`, `src/lib/people/fact-kinds.ts` |
+| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/unit/memory.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
 
 ## Stored names
 
@@ -112,6 +135,7 @@ Database values are kept as they were so existing data and API clients keep work
 | Its draft | `ai_drafts` with `play`, and `decision_id` (steps) or `reply_plan_id` (replies) |
 | Timeline entry in the Unibox | `inbox_events.kind = 'recruiter_brain'` |
 | Activity feed | `ai_play_wait`, `ai_play_skip`, `recruiter_brain_reply`, `live_conversation_heads_up` |
+| Relationship memory | `person_facts` (`status`: active, superseded, retracted); `reply_classifications.memory_at` |
 | A send held for a rest | `sending_jobs.last_error = 'outreach_rest'` (cancelled, revived when the rest ends) |
 | Log keys | `recruiter_brain.*` |
 
@@ -122,7 +146,7 @@ Database values are kept as they were so existing data and API clients keep work
 3. [x] Rules layer before RecruiterBrain: cooldowns count only unanswered outreach across all workspaces (3 unanswered: 90
    days, 5: 180 days); a live Andy/Drew conversation never blocks a client, but the client sender sees it and the owner
    gets a heads-up
-4. [ ] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
+4. [x] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
 5. [ ] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
 6. [ ] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
 7. [ ] New plays: `reengage` and `qualify`
