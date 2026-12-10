@@ -25,6 +25,7 @@ import { saveDraft } from "@/lib/inbox/templates";
 import { insightsFor, knowledgeOf, loadHistory, notifyDraftsWaiting, REPLY_DRAFT_GUIDANCE, replyContextMissing, senderOf, supersede, withElsewhere } from "./drafts";
 import { liveConversationElsewhere, liveNote, outreachRest } from "@/lib/people/policy";
 import { memoryFor } from "@/lib/people/memory";
+import { assessmentToRow } from "./recruiter-brain-assessment";
 import type { Prospect } from "@/lib/db/types";
 
 /** Intents RecruiterBrain doesn't answer: unsubscribe stops everything; an away message pauses the sequence. */
@@ -205,7 +206,7 @@ async function decideOnConversation(args: {
     .from("reply_plans")
     .insert({
       workspace_id: args.workspaceId, conversation_id: conv.id, prospect_id: p.id, account_id: accountId, campaign_id: campaignId,
-      reply_classification_id: args.classificationId, trigger: args.trigger.kind, now_play: decision.play, reason: decision.reason,
+      reply_classification_id: args.classificationId, trigger: args.trigger.kind, now_play: decision.play, reason: decision.reason, assessment: assessmentToRow(decision.assessment ?? null),
       next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null,
       status: decision.next ? "scheduled" : "done", forced: !!args.forcedPlay, model: decision.model, created_at: now.toISOString(),
       company: ctx?.company ? { ...ctx.company, openRoles: ctx.openRoles ?? null } : null,
@@ -242,7 +243,7 @@ async function decideOnConversation(args: {
     workspace_id: args.workspaceId,
     conversation_id: conv.id,
     kind: "recruiter_brain",
-    detail: { trigger: args.trigger.kind, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model },
+    detail: { trigger: args.trigger.kind, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model, assessment: assessmentToRow(decision.assessment ?? null) },
     occurred_at: args.eventAt ?? now.toISOString(),
   });
   const who = name(p) ?? "A prospect";

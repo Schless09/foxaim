@@ -212,21 +212,36 @@ describe("what has worked", () => {
 
 describe("RecruiterBrain", () => {
   const base = { kind: "message" as const, channel: "linkedin" as const, forcedPlay: null };
+  const A = { fit: "good" as const, fit_evidence: ["Profile: backend engineer, the role's stack"], timing: "soon" as const, timing_evidence: ["Profile: 2 years at Mithril"], confidence: "medium" as const, unknowns: [], risks: [] };
 
   it("keeps a wait within bounds and drops any message", () => {
-    const d = toBrainDecision({ play: "wait", reason: "Just started.", revisit_after_days: 5000, subject: null, body: "hi", needs_review: false, review_reason: null }, base, "m")!;
+    const d = toBrainDecision({ assessment: A, play: "wait", reason: "Just started.", revisit_after_days: 5000, subject: null, body: "hi", needs_review: false, review_reason: null }, base, "m")!;
     expect(d).toMatchObject({ play: "wait", revisitAfterDays: REVISIT_MAX_DAYS, draft: null });
   });
 
   it("a person's play wins over the model's", () => {
-    const d = toBrainDecision({ play: "pitch", reason: "", revisit_after_days: null, subject: null, body: "Congrats on the new role — curious what drew you in.", needs_review: false, review_reason: null }, { ...base, forcedPlay: "check_in" }, "m")!;
+    const d = toBrainDecision({ assessment: A, play: "pitch", reason: "", revisit_after_days: null, subject: null, body: "Congrats on the new role — curious what drew you in.", needs_review: false, review_reason: null }, { ...base, forcedPlay: "check_in" }, "m")!;
     expect(d.play).toBe("check_in");
     expect(d.reason).toBe("Chosen by a person.");
     expect(d.draft?.body).not.toMatch(/[—–]/);
   });
 
+  it("checks the play against fit and timing, and sends mismatches to a careful review", () => {
+    const weak = { ...A, fit: "weak" as const, timing: "later" as const };
+    const d = toBrainDecision({ assessment: weak, play: "pitch", reason: "x", revisit_after_days: null, subject: null, body: "Hi Blair, a role you might like?", needs_review: false, review_reason: null }, base, "m")!;
+    expect(d.assessment?.warnings).toEqual(["Pitching, but fit is rated weak", "Pitching, but timing is rated later"]);
+    expect(d.draft).toMatchObject({ needsReview: true, reviewReason: "Check: Pitching, but fit is rated weak; Pitching, but timing is rated later." });
+    // A person's choice is never second-guessed.
+    const forced = toBrainDecision({ assessment: weak, play: "pitch", reason: "", revisit_after_days: null, subject: null, body: "Hi Blair, a role you might like?", needs_review: false, review_reason: null }, { ...base, forcedPlay: "pitch" }, "m")!;
+    expect(forced.assessment?.warnings).toEqual([]);
+    expect(forced.draft?.needsReview).toBe(false);
+    // No evidence means unknown, and then confidence can't be high.
+    const hunch = toBrainDecision({ assessment: { ...A, fit: "strong", fit_evidence: [" "], timing: "now", timing_evidence: [], confidence: "high" }, play: "skip", reason: "x", revisit_after_days: null, subject: null, body: null, needs_review: false, review_reason: null }, base, "m")!;
+    expect(hunch.assessment).toMatchObject({ fit: "unknown", timing: "unknown", confidence: "low", warnings: [] });
+  });
+
   it("a message play without a message is a failure", () => {
-    expect(toBrainDecision({ play: "pitch", reason: "x", revisit_after_days: null, subject: null, body: " ", needs_review: false, review_reason: null }, base, "m")).toBeNull();
+    expect(toBrainDecision({ assessment: A, play: "pitch", reason: "x", revisit_after_days: null, subject: null, body: " ", needs_review: false, review_reason: null }, base, "m")).toBeNull();
   });
 
   it("puts results and the forced play in the prompt, as data", () => {

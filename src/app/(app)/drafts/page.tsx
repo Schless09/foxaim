@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { assessmentFromRow } from "@/lib/campaigns/recruiter-brain-assessment";
 import type { CompanyBrief } from "@/lib/intel/company-brief";
 import { Sparkles } from "lucide-react";
 import { requirePageContext } from "@/lib/auth/context";
@@ -19,7 +20,7 @@ export const metadata: Metadata = { title: "Drafts" };
 async function loadHeld(supabase: Awaited<ReturnType<typeof requirePageContext>>["supabase"], workspaceId: string) {
   const { data } = await supabase
     .from("outreach_decisions")
-    .select("id, play, reason, revisit_at, created_at, step_id, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
+    .select("id, play, reason, revisit_at, created_at, step_id, assessment, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
     .eq("workspace_id", workspaceId)
     .in("status", ["waiting", "skipped"])
     .gt("created_at", new Date(Date.now() - 30 * 86400_000).toISOString())
@@ -74,17 +75,18 @@ export default async function DraftsPage() {
   // "RecruiterBrain picks the play" drafts: the reason behind each play.
   const decisionIds = [...new Set(rows.map((r) => r.decision_id as string | null).filter((id): id is string => !!id))];
   const { data: decisions } = decisionIds.length
-    ? await supabase.from("outreach_decisions").select("id, reason, company").in("id", decisionIds)
+    ? await supabase.from("outreach_decisions").select("id, reason, company, assessment").in("id", decisionIds)
     : { data: [] as { id: string; reason: string | null; company: CompanyBrief | null }[] };
   const reasonOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
   // RecruiterBrain reply drafts: the reason and the company brief from their plan.
   const planIds = [...new Set(rows.map((r) => r.reply_plan_id as string | null).filter((id): id is string => !!id))];
   const { data: plans } = planIds.length
-    ? await supabase.from("reply_plans").select("id, reason, company").in("id", planIds)
+    ? await supabase.from("reply_plans").select("id, reason, company, assessment").in("id", planIds)
     : { data: [] as { id: string; reason: string | null; company: CompanyBrief | null }[] };
   const planReason = new Map((plans ?? []).map((x) => [x.id as string, (x.reason as string | null) ?? null]));
   const planCompany = new Map((plans ?? []).map((x) => [x.id as string, (x.company as CompanyBrief | null) ?? null]));
   const companyOf = new Map((decisions ?? []).map((x) => [x.id as string, (x.company as CompanyBrief | null) ?? null]));
+  const assessmentOf = new Map([...(decisions ?? []), ...(plans ?? [])].map((x) => [x.id as string, assessmentFromRow((x as { assessment?: unknown }).assessment)]));
 
   const heldRows = await loadHeld(supabase, workspace.id);
   // Held leads on a hand-off step: "Pitch anyway" means handing them off.
@@ -99,6 +101,7 @@ export default async function DraftsPage() {
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: h.campaigns as unknown as { id: string; name: string } | null,
       handoff: handoffStep.has(h.step_id as string),
+      assessment: assessmentFromRow(h.assessment),
     };
   });
   let insights: Insights | null = null;
@@ -126,6 +129,7 @@ export default async function DraftsPage() {
       playReason: r.decision_id ? reasonOf.get(r.decision_id as string) ?? null : r.reply_plan_id ? planReason.get(r.reply_plan_id as string) ?? null : null,
       handoff: step?.action === "handoff",
       company: r.decision_id ? companyOf.get(r.decision_id as string) ?? null : r.reply_plan_id ? planCompany.get(r.reply_plan_id as string) ?? null : null,
+      assessment: assessmentOf.get((r.decision_id ?? r.reply_plan_id) as string) ?? null,
     };
   });
   const mode = drafterMode();
