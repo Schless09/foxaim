@@ -6,9 +6,11 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { deleteUnipileAccount, startHostedAuth } from "@/lib/sync/accounts";
 import { forgetAccountConnections } from "@/lib/sync/connections";
+import { refreshPendingInvites } from "@/lib/sync/pending-invites";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
+import type { LinkedInAccount } from "@/lib/db/types";
 import { nextWarmupUntil } from "@/lib/engine/warmup";
 import { holdEmailJobs } from "@/lib/campaigns/email-hold";
 import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, createReconnectLink, RECONNECT_LINK_EXPIRY_DAYS, revokeConnectLink } from "@/lib/accounts/connect-links";
@@ -116,6 +118,8 @@ export const updateAccountSettings = action(
       daily_inmail_limit: z.number().int().min(0).max(50),
       daily_profile_visit_limit: z.number().int().min(0).max(100),
       daily_action_limit: z.number().int().min(0).max(250),
+      /** New connection requests wait while this many invitations are pending. 0: no cap. Left out: unchanged. */
+      max_pending_invites: z.number().int().min(0).max(1000).optional(),
       timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
       working_days: z.array(z.number().int().min(1).max(7)).min(1, "Pick at least one day"),
       window_start: time,
@@ -142,6 +146,19 @@ export const updateAccountSettings = action(
     return { ok: true };
   },
 );
+
+/** Reads the account's pending invitations from LinkedIn now, instead of waiting for the next sync. */
+export const refreshAccountPendingInvites = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {
+  const { workspace, account } = await loadAccount(accountId, "manager");
+  if (account.status !== "running" || account.is_locked) throw new UserFacingError("Reconnect this account first");
+  const { data: ws } = await createAdminClient().from("workspace_settings").select("test_mode").eq("workspace_id", workspace.id).maybeSingle();
+  if (ws?.test_mode) throw new UserFacingError("Test mode is on: nothing is read from LinkedIn");
+  // Each check lists every pending invitation on LinkedIn: a few per hour at most.
+  await enforceRateLimit(`pending-invites:${accountId}`, 3, 3600);
+  const summary = await refreshPendingInvites(account as LinkedInAccount);
+  revalidatePath("/accounts");
+  return { ok: true, ...summary };
+});
 
 /** Removes the account from this workspace and deletes it in Unipile. Pending activity stops immediately. */
 export const disconnectAccount = action(z.object({ accountId: z.string().uuid() }), async ({ accountId }) => {

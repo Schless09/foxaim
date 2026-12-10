@@ -14,7 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { format } from "date-fns";
 import { updateAccountSettings } from "./actions";
 
-type NumKey = "daily_invite_limit" | "daily_message_limit" | "daily_inmail_limit" | "daily_profile_visit_limit" | "daily_action_limit" | "min_interval_seconds" | "max_interval_seconds" | "cooldown_after_actions" | "cooldown_minutes";
+type NumKey = "daily_invite_limit" | "daily_message_limit" | "daily_inmail_limit" | "daily_profile_visit_limit" | "daily_action_limit" | "min_interval_seconds" | "max_interval_seconds" | "cooldown_after_actions" | "cooldown_minutes" | "max_pending_invites";
 
 export function AccountSettingsDialog({ open, onOpenChange, accountName, settings }: { open: boolean; onOpenChange: (o: boolean) => void; accountName: string; settings: AccountSettings }) {
   const [v, setV] = useState({ ...settings, window_start: settings.window_start.slice(0, 5), window_end: settings.window_end.slice(0, 5) });
@@ -46,6 +46,7 @@ export function AccountSettingsDialog({ open, onOpenChange, accountName, setting
               {num("daily_action_limit", "All actions")}
               {num("daily_profile_visit_limit", "Profile visits")}
               {num("daily_inmail_limit", "InMails")}
+              {num("max_pending_invites", "Max pending invitations", "New invitations wait at this many. 0: no cap")}
             </div>
             <div className="flex items-start justify-between gap-4 rounded-md border p-3">
               <div className="space-y-0.5">

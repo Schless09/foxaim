@@ -58,6 +58,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   disconnectAccount: { reason: "Removes a LinkedIn account and stops its campaigns: humans only." },
   setAccountPaused: { reason: "Account-level sending control; needs an accounts:write scope first.", later: true },
   updateAccountSettings: { reason: "Daily limits and sending safety settings: humans only." },
+  refreshAccountPendingInvites: { reason: "On-demand LinkedIn read for the Accounts page; the hourly sync refreshes the count for everyone else." },
   setAccountContactScope: { reason: "Privacy control over what a teammate's LinkedIn account records: humans only." },
   setPrimarySender: { reason: "Workspace sender routing: which LinkedIn account messages warm leads. Account management stays in the app." },
 
