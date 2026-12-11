@@ -20,6 +20,7 @@ import { addMemoryFact, forgetMemoryFact, listMemory, setReplyFollowUp } from ".
 
 const label = (p: unknown) => ((REPLY_PLAYS as readonly string[]).includes(String(p)) ? REPLY_PLAY_LABEL[p as ReplyPlay] : null);
 const day = (iso: string) => format(new Date(iso), "MMM d, yyyy");
+const WOKEN: Record<string, string> = { job_change: "they changed jobs", work_anniversary: "work anniversary coming up", company_news: "news at their company", they_wrote: "they wrote to the team", matching_role: "a new role may fit them" };
 
 /** RecruiterBrain's two decisions, right under the reply they answer. */
 export function BrainEvent({ detail }: { detail: Record<string, unknown> }) {
@@ -27,7 +28,7 @@ export function BrainEvent({ detail }: { detail: Record<string, unknown> }) {
   if (!now) return null;
   const next = label(detail.next_play);
   const nextAt = typeof detail.next_at === "string" ? detail.next_at : null;
-  const lead = detail.trigger === "follow_up" ? "Planned follow-up came due." : null;
+  const lead = detail.trigger === "follow_up" ? (typeof detail.woken_by === "string" && WOKEN[detail.woken_by] ? `Follow-up brought forward: ${WOKEN[detail.woken_by]}.` : "Planned follow-up came due.") : null;
   return (
     <div className="mx-auto my-2 flex max-w-md items-start gap-2 px-2 text-xs text-muted-foreground">
       <Brain className="mt-0.5 size-3.5 shrink-0 text-brand" />
