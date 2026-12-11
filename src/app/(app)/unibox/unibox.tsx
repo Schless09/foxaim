@@ -520,16 +520,14 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
           )}
         </div>
 
-        {canReply && accountOk && draft && (
-          <div className="border-t bg-brand/[0.03] p-3">
-            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
-          </div>
-        )}
         <footer className="border-t p-3">
           {!canReply ? (
             <p className="text-center text-xs text-muted-foreground">You have read-only access to this workspace.</p>
           ) : !accountOk ? (
             <p className="text-center text-xs text-muted-foreground">{account?.display_name ?? "This account"} isn&apos;t connected. <Link href="/accounts" className="underline">Reconnect it</Link> to reply.</p>
+          ) : draft ? (
+            // A pending AI draft is the composer; discarding it brings the blank one back.
+            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
           ) : (
             <div className="rounded-xl border bg-background focus-within:ring-2 focus-within:ring-ring/30">
               <ReplyTools conversationId={c.id} options={options} showAi={false} onCompose={(d) => setText(d.body)} />

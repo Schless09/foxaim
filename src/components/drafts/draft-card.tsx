@@ -68,6 +68,56 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
       onDone?.();
     });
 
+  const send = () => run(async () => {
+    const r = await approveDraft({ draftId: d.id, subject: hasSubject ? subject || null : null, body });
+    if (r.ok && r.data.outcome === "simulated") toast.message("Simulated (test mode): not sent to LinkedIn");
+    if (r.ok && r.data.outcome === "unknown") toast.warning("Delivery couldn't be confirmed. We'll verify before any retry.");
+    return r;
+  }, d.source === "reply" ? "Sent" : "Approved: it goes out with the next sends, within the account's limits");
+  const changePlay = (play: Play) => start(async () => {
+    const r = await changeDraftPlay({ draftId: d.id, play });
+    if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
+    toast.success(r.data.message);
+    onDone?.();
+  });
+
+  // In a conversation the draft is the composer: one slim line for the play (its reason and
+  // fit and timing are already on the timeline), the review note on one line, then the text.
+  if (compact) return (
+    <div className="rounded-xl border border-brand/30 bg-background focus-within:ring-2 focus-within:ring-ring/30">
+      <div className="flex items-center gap-2 px-3 pt-2 text-xs">
+        <Sparkles className="size-3.5 shrink-0 text-brand" />
+        <span className="font-medium">{d.play ? "RecruiterBrain draft" : "AI draft"}</span>
+        {d.play && <PlaySelect draft={d} disabled={pending} onChange={changePlay} />}
+        <span className="ml-auto truncate text-[11px] text-muted-foreground">{edited ? "Edited · " : ""}{d.model === "mock" ? "placeholder (dev mode)" : `written by ${d.model}`}</span>
+      </div>
+      {d.review_reason && <ReviewNote text={d.review_reason} />}
+      {d.error && <p className="px-3 pt-1 text-xs text-destructive">{d.error}</p>}
+      {hasSubject && <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" maxLength={200} aria-label="Subject" className="mx-3 mt-2 w-[calc(100%-1.5rem)]" />}
+      <Textarea
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !pending) { e.preventDefault(); send(); } }}
+        rows={3}
+        aria-label="Message"
+        className="max-h-40 resize-none border-0 shadow-none focus-visible:ring-0"
+      />
+      {showGuide && (
+        <div className="flex gap-2 px-3 pb-2">
+          <Input value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="e.g. shorter, mention our free trial, more formal" maxLength={500} className="h-8" />
+          <Button variant="outline" size="sm" disabled={pending} onClick={() => run(() => regenerateDraft({ draftId: d.id, guidance: guidance || null }), "New draft ready")}>
+            {pending ? <Loader2 className="animate-spin" /> : <RefreshCw />} Rewrite
+          </Button>
+        </div>
+      )}
+      <div className="flex items-center gap-1.5 px-3 pb-2">
+        <Button variant="ghost" size="sm" disabled={pending} onClick={() => setShowGuide((v) => !v)}><RefreshCw /> Rewrite…</Button>
+        <Button variant="ghost" size="sm" className="hover:text-destructive" disabled={pending} onClick={() => run(() => discardDraft({ draftId: d.id }), "Discarded")}><Trash2 /> Discard</Button>
+        <Button size="sm" className="ml-auto" disabled={pending || !body.trim()} onClick={send}>{pending ? <Loader2 className="animate-spin" /> : <Check />} Send</Button>
+      </div>
+    </div>
+  );
+
   return (
     <div className={cn("rounded-xl border bg-card", !compact && "shadow-xs")}>
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm">
@@ -82,12 +132,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
       </div>
       <div className="space-y-3 p-4">
         {!compact && <Context draft={d} />}
-        {d.play && <PlayBar draft={d} disabled={pending} onChange={(play) => start(async () => {
-          const r = await changeDraftPlay({ draftId: d.id, play });
-          if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
-          toast.success(r.data.message);
-          onDone?.();
-        })} />}
+        {d.play && <PlayBar draft={d} disabled={pending} onChange={changePlay} />}
         {d.company?.name && <CompanyBriefLine brief={d.company} />}
         {d.review_reason && (
           <p className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{d.review_reason}</p>
@@ -105,12 +150,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={pending || !body.trim()} onClick={() => run(async () => {
-            const r = await approveDraft({ draftId: d.id, subject: hasSubject ? subject || null : null, body });
-            if (r.ok && r.data.outcome === "simulated") toast.message("Simulated (test mode): not sent to LinkedIn");
-            if (r.ok && r.data.outcome === "unknown") toast.warning("Delivery couldn't be confirmed. We'll verify before any retry.");
-            return r;
-          }, d.source === "reply" ? "Sent" : "Approved: it goes out with the next sends, within the account's limits")}>
+          <Button size="sm" disabled={pending || !body.trim()} onClick={send}>
             {pending ? <Loader2 className="animate-spin" /> : <Check />} {d.source === "reply" ? "Send" : "Approve"}
           </Button>
           <Button variant="outline" size="sm" disabled={pending} onClick={() => setShowGuide((v) => !v)}><RefreshCw /> Rewrite…</Button>
@@ -121,6 +161,32 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
         </div>
       </div>
     </div>
+  );
+}
+
+const playOptions = (d: DraftView) => PLAYS.filter((p) => p !== "suppress" && (d.source !== "reply" || (p !== "wait" && p !== "skip")));
+const playOptionLabel = (d: DraftView, p: Play) => (p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : p === "pitch" && d.handoff ? "Hand off instead (for the pitch)" : `Rewrite as: ${PLAY_LABEL[p]}`);
+
+/** The play as a small picker; its reason shows on hover. */
+function PlaySelect({ draft: d, disabled, onChange }: { draft: DraftView; disabled: boolean; onChange: (p: Play) => void }) {
+  return (
+    <Select value={d.play!} disabled={disabled} onValueChange={(v) => v !== d.play && onChange(v as Play)}>
+      <SelectTrigger size="sm" className="h-6 w-auto gap-1 px-2 text-xs" aria-label="Change the play" title={d.playReason ?? undefined}><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {playOptions(d).map((p) => <SelectItem key={p} value={p}>{playOptionLabel(d, p)}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** Why a person should look before sending: one line, the rest on click. */
+function ReviewNote({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <button type="button" onClick={() => setOpen((v) => !v)} className="mx-3 mt-1.5 flex w-[calc(100%-1.5rem)] items-start gap-1.5 text-left text-xs text-amber-700 dark:text-amber-400" title={open ? undefined : text}>
+      <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+      <span className={cn(!open && "line-clamp-1")}>{text}</span>
+    </button>
   );
 }
 
@@ -137,9 +203,7 @@ function PlayBar({ draft: d, disabled, onChange }: { draft: DraftView; disabled:
       <Select value={d.play!} disabled={disabled} onValueChange={(v) => v !== d.play && onChange(v as Play)}>
         <SelectTrigger size="sm" className="h-7 w-44" aria-label="Change the play"><SelectValue /></SelectTrigger>
         <SelectContent>
-          {PLAYS.filter((p) => p !== "suppress" && (d.source !== "reply" || (p !== "wait" && p !== "skip"))).map((p) => (
-            <SelectItem key={p} value={p}>{p === d.play ? PLAY_LABEL[p] : p === "wait" ? "Wait (send nothing now)" : p === "skip" ? "Skip this lead" : p === "pitch" && d.handoff ? "Hand off instead (for the pitch)" : `Rewrite as: ${PLAY_LABEL[p]}`}</SelectItem>
-          ))}
+          {playOptions(d).map((p) => <SelectItem key={p} value={p}>{playOptionLabel(d, p)}</SelectItem>)}
         </SelectContent>
       </Select>
     </div>
