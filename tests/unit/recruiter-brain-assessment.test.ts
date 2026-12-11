@@ -20,7 +20,7 @@ describe("RecruiterBrain's assessment", () => {
     expect(consistencyWarnings("wait", a)).toEqual(["Holding off, but this is a strong fit with timing now"]);
     expect(consistencyWarnings("skip", a)).toEqual(["Skipping a strong fit"]);
     expect(consistencyWarnings("pitch", a)).toEqual([]);
-    expect(consistencyWarnings("referral_ask", { ...a, confidence: "low" })).toEqual(["Low confidence: little is known about them"]);
+    expect(consistencyWarnings("referral_ask", { ...a, confidence: "low" })).toEqual(["Low confidence: little is known about them (qualify asks first)"]);
     expect(consistencyWarnings("wait", a, true)).toEqual([]);
   });
 

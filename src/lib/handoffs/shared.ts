@@ -189,7 +189,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 /** Check in, referral ask or wait on a hand-off step with a relationship owner campaign: the owner takes the lead. */
 export const routesToOwner = (step: { action: string; owner_campaign_id?: string | null }, play: Play) =>
-  step.action === "handoff" && !!step.owner_campaign_id && (play === "check_in" || play === "referral_ask" || play === "wait");
+  step.action === "handoff" && !!step.owner_campaign_id && (play === "check_in" || play === "referral_ask" || play === "reengage" || play === "qualify" || play === "wait");
 
 /** Pure: the "Handed to you" line. */
 export function handedOffLine(h: { on: string; from: string | null; sdr: string | null; manual: boolean; note?: string | null; decision: { play: Play; reason: string | null; revisit_at: string | null } | null }): string {

@@ -10,9 +10,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { TENURE_LABEL, type Segment, type Seniority, type TenureBucket } from "./positions";
 
-export const PLAYS = ["pitch", "check_in", "referral_ask", "wait", "skip", "suppress"] as const;
+export const PLAYS = ["pitch", "check_in", "referral_ask", "reengage", "qualify", "wait", "skip", "suppress"] as const;
 export type Play = (typeof PLAYS)[number];
-export const MESSAGE_PLAYS = ["pitch", "check_in", "referral_ask"] as const;
+export const MESSAGE_PLAYS = ["pitch", "check_in", "referral_ask", "reengage", "qualify"] as const;
 export type MessagePlay = (typeof MESSAGE_PLAYS)[number];
 export const isMessagePlay = (p: string): p is MessagePlay => (MESSAGE_PLAYS as readonly string[]).includes(p);
 
@@ -20,6 +20,8 @@ export const PLAY_LABEL: Record<Play, string> = {
   pitch: "Pitch",
   check_in: "Check in",
   referral_ask: "Ask for referrals",
+  reengage: "Re-engage",
+  qualify: "Qualify (ask first)",
   wait: "Wait",
   skip: "Skip",
   suppress: "Suppress everywhere",
