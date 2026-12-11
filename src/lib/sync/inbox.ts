@@ -243,9 +243,11 @@ export async function ingestUnipileMessage(account: LinkedInAccount, msg: Unipil
   }
 
   // An account limited to campaign and list contacts never stores a chat with
-  // anyone else (a conversation already in the system keeps syncing).
+  // anyone else. A conversation already linked to a campaign prospect keeps
+  // syncing; one stored before the account was restricted (a personal DM,
+  // not tied to any campaign) does not.
   if (isRestricted(account)) {
-    const { data: known } = await admin.from("conversations").select("id").eq("account_id", account.id).eq("attendee_provider_id", attendee.providerId).limit(1);
+    const { data: known } = await admin.from("conversations").select("id").eq("account_id", account.id).eq("attendee_provider_id", attendee.providerId).not("prospect_id", "is", null).limit(1);
     if (!known?.length && !(await isTrackedContact(account, { provider_id: attendee.providerId, public_identifier: attendee.publicIdentifier }))) {
       logger.info("inbox.untracked", { account: account.id });
       return { stored: false };
