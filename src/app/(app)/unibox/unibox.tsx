@@ -20,7 +20,7 @@ import { AudienceBadge, Pill, ProspectStatusBadge } from "@/components/status";
 import { AUDIENCE_LABEL, CAMPAIGN_AUDIENCES, type CampaignAudience } from "@/lib/campaigns/audience";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, CpStatus, Message } from "@/lib/db/types";
-import { askOwnerToConnect, dismissNewConnection, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, handOffConversation, loadMoveOptions, markRead, moveConversationLead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
+import { askOwnerToConnect, getAtlasStatus, getOwnerRequestStatus, loadEarlierMessages, handOffConversation, loadMoveOptions, markRead, moveConversationLead, sendReply, sendToAtlas, setConversationStatus, type AtlasStatus } from "./actions";
 import { MoveToCampaignDialog } from "@/components/campaign/move-dialog";
 import type { HandoffTarget } from "@/lib/handoffs/shared";
 import type { OwnerStatus } from "@/lib/campaigns/owner-pick";
@@ -520,12 +520,6 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
           )}
         </div>
 
-        {c.is_new_connection && canReply && (
-          <div className="flex items-center gap-2 border-t bg-brand/5 px-4 py-2 text-xs">
-            <Handshake className="size-3.5 text-brand" /><span className="flex-1">New connection. Say hello or let the campaign continue.</span>
-            <Button variant="ghost" size="xs" onClick={() => start(async () => { await dismissNewConnection({ conversationId: c.id }); router.refresh(); })}><X /> Dismiss</Button>
-          </div>
-        )}
         {canReply && accountOk && draft && (
           <div className="border-t bg-brand/[0.03] p-3">
             <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
