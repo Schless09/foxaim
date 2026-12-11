@@ -114,11 +114,31 @@ A wait ends on its date, or earlier on an event (`src/lib/intel/wake.ts`, `src/l
   client workspaces never learn about each other's roles or relationships. Campaigns launched more than 14 days before
   this ran are skipped (`campaigns.brain_matched_at`).
 
+## Plays
+
+| Play | What it does | Where |
+| --- | --- | --- |
+| `pitch` | Presents the offer (for recruiting, the role) | Steps, respond now, future action |
+| `check_in` | A warm note with no ask | Steps, respond now, future action |
+| `referral_ask` | Asks lightly who they'd recommend | Steps, respond now, future action |
+| `reengage` | Picks a relationship that went quiet back up: refers to what you last talked about, ends with one easy question | Steps, future action, and respond now only when a planned follow-up fires |
+| `qualify` | Asks one or two short questions about what's unknown (open to a move? what would make one worth it?) before pitching | Steps, respond now, future action |
+| `wait`, `skip`, `suppress` | Send nothing: look again later, not this campaign, never again | Steps |
+
+- **Re-engage needs history.** On a campaign step, RecruiterBrain's `reengage` for someone who has never written to the
+  team becomes a `check_in`, and the draft is flagged so a person removes anything implying an earlier conversation. A
+  person choosing `reengage` themselves is trusted. On a reply, `reengage` as the answer to what they just wrote becomes
+  `check_in`; it only fits a planned follow-up after a quiet stretch.
+- **Qualify when it's a guess.** Unknown fit or timing calls for `qualify` over a pitch. A `qualify` when fit is strong,
+  timing is now and confidence is high gets a "Check:" note; so does a low-confidence pitch.
+- **No offer to answer from:** `check_in`, `reengage` (on a planned follow-up) or `none`.
+- With a relationship owner on a hand-off check, every message play but `pitch` goes to the owner, like `check_in`.
+
 ## Where it runs
 
 | Where | Trigger | What it decides | Stored in |
 | --- | --- | --- | --- |
-| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `wait` (look again in N days), `skip` or `suppress` | `outreach_decisions` |
+| Campaign step set to **RecruiterBrain picks the play** | The step comes due | One play: `pitch`, `check_in`, `referral_ask`, `reengage`, `qualify`, `wait` (look again in N days), `skip` or `suppress` | `outreach_decisions` |
 | Hand-off step with **RecruiterBrain checks first** | The step comes due | Same plays; `pitch` means hand off to the destination campaign | `outreach_decisions` |
 | **A LinkedIn reply** | Reply intake, after the reply is labelled | Two actions: respond now, and a future action with a date | `reply_plans` |
 | **A planned follow-up comes due** | Daily signals cron | Same two actions, with the planned follow-up in mind | `reply_plans` |
@@ -129,9 +149,10 @@ When someone replies on LinkedIn (`lib/campaigns/reply-intake.ts`), the reply is
 (`lib/ai/reply-classifier.ts`, e.g. "Not interested") and routed through the campaign's reply rules (stop, continue,
 branch). Then RecruiterBrain (`lib/campaigns/recruiter-brain-replies.ts`) makes two decisions in one model call:
 
-1. **Respond now**: `pitch`, `check_in`, `referral_ask` (a draft that waits in the Unibox and on the Drafts page)
-   or `none` (no reply).
-2. **Future action**: `pitch`, `check_in` or `referral_ask` after 2 to 540 days, with a one-line reason, or nothing.
+1. **Respond now**: `pitch`, `check_in`, `referral_ask`, `qualify` (a draft that waits in the Unibox and on the Drafts
+   page) or `none` (no reply). `reengage` only when a planned follow-up fires.
+2. **Future action**: `pitch`, `check_in`, `referral_ask`, `reengage` or `qualify` after 2 to 540 days, with a one-line
+   reason, or nothing.
 
 Example: "Not looking for a new role, but would love to stay connected" → respond now with a warm check-in, and
 check in again in about 6 months, near when their tenure makes a move likelier.
@@ -140,8 +161,8 @@ Rules:
 
 - **Skipped:** unsubscribe (the prospect is marked do not contact), out-of-office (the sequence pauses), do-not-contact
   prospects, email-only threads, and replies the campaign handles with its own branch steps.
-- **No offer to answer from** (the campaign has no AI context and the workspace has no AI knowledge): only `check_in` or
-  `none`, so it never writes filler pitches.
+- **No offer to answer from** (the campaign has no AI context and the workspace has no AI knowledge): only `check_in`,
+  `reengage` (on a planned follow-up) or `none`, so it never writes filler pitches.
 - **A new reply cancels the scheduled future action** (`cancelled_by = 'new_reply'`) and RecruiterBrain decides again.
 - **When the date comes**, the daily cron (`/api/cron/signals`) runs it again on the conversation. A follow-up draft lands
   in the composer and the conversation moves to Needs reply. If the model fails, it retries the next day.
@@ -162,7 +183,7 @@ Rules:
 | People, suppression, rules before RecruiterBrain | `src/lib/people/index.ts`, `src/lib/people/policy.ts` |
 | Fit and timing, consistency checks | `src/lib/campaigns/recruiter-brain-assessment.ts`, `src/components/drafts/assessment.tsx` |
 | Relationship memory | `src/lib/people/memory.ts`, `src/lib/ai/memory-extractor.ts`, `src/lib/people/fact-kinds.ts` |
-| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/unit/memory.test.ts`, `tests/unit/event-waits.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
+| Tests | `tests/unit/intel.test.ts` (steps), `tests/unit/recruiter-brain-replies.test.ts` (replies), `tests/unit/outreach-rest.test.ts`, `tests/unit/memory.test.ts`, `tests/unit/event-waits.test.ts`, `tests/unit/new-plays.test.ts`, `tests/db/people.test.ts`, `tests/db/outreach-rest.test.ts` |
 
 ## Stored names
 
@@ -191,7 +212,7 @@ Database values are kept as they were so existing data and API clients keep work
 4. [x] Relationship memory: structured facts per person (confirmed or inferred, source, observed, expiry)
 5. [x] Fit and timing judged separately, as bands, with evidence, confidence, unknowns and risks
 6. [x] Event-driven waits: job change, anniversary, company news, a matching role in any workspace, the person writing
-7. [ ] New plays: `reengage` and `qualify`
+7. [x] New plays: `reengage` (needs history) and `qualify` (ask before pitching)
 
 Later: business development (people who become hiring managers), learning from interview and placement outcomes, and
 matching people to roles across the network with embeddings (pgvector in the same database).

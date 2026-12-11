@@ -11,6 +11,7 @@ import { DEFER_REASON_LABELS } from "@/lib/engine/safety";
 import { approve, draftForReply, loadDraft, recordDraftDecision, regenerate, rerunRecruiterBrain, replyContextMissing, supersede } from "@/lib/campaigns/drafts";
 import { PLAYS, PLAY_LABEL } from "@/lib/intel/insights";
 import { rerunReplyBrain } from "@/lib/campaigns/recruiter-brain-replies";
+import type { ReplyPlay } from "@/lib/campaigns/recruiter-brain-plays";
 import { unsuppressEverywhere } from "@/lib/people";
 import type { SendingJob } from "@/lib/db/types";
 
@@ -80,7 +81,7 @@ export const regenerateDraft = action(z.object({ draftId: z.string().uuid(), gui
   try {
     // A RecruiterBrain reply draft keeps its play: only the wording changes.
     if (d.reply_plan_id && d.play && d.play !== "wait" && d.play !== "skip") {
-      const out = await rerunReplyBrain({ planId: d.reply_plan_id, play: d.play as "pitch" | "check_in" | "referral_ask", extra: guidance || null, draftId: d.id, userId: user.id });
+      const out = await rerunReplyBrain({ planId: d.reply_plan_id, play: d.play as Exclude<ReplyPlay, "none">, extra: guidance || null, draftId: d.id, userId: user.id });
       if (out !== "drafted") throw new Error("RecruiterBrain couldn't write it right now. Try again in a minute.");
     } else await regenerate(d, guidance || null);
   } catch (e) {

@@ -230,10 +230,24 @@ async function handoffCheck(c: Campaign, step: CampaignStep, cp: CampaignProspec
   return { destination: await handoffDestinationName(step), owner: await ownerDestinationName(step), steps };
 }
 
+/** Pure: a re-engage for someone who never wrote to the team becomes a flagged check in. */
+export function reengageWithoutHistory(d: BrainDecision): BrainDecision {
+  const flag = "Check: written as a re-engage, but they've never written to the team. Remove anything implying an earlier conversation";
+  return {
+    ...d,
+    play: "check_in",
+    reason: `Check in, not a re-engage (they haven't written to us): ${d.reason}`.slice(0, 500),
+    draft: d.draft ? { ...d.draft, needsReview: true, reviewReason: [flag, d.draft.reviewReason].filter(Boolean).join(". ").slice(0, 500) } : d.draft,
+  };
+}
+
 async function applyBrainDecision(c: Campaign, step: CampaignStep, cp: CampaignProspect, p: Prospect, d: BrainDecision, ctx: ProspectContext | null, o: { forced: boolean; now: Date; steps?: CampaignStep[]; elsewhere?: string | null }): Promise<StepDraftOutcome> {
   const admin = createAdminClient();
   // Suppression must come from the person: without anything they wrote to us, it's only a skip here.
   if (d.play === "suppress" && !(await hasWrittenToUs(p.id))) d = { ...d, play: "skip", reason: `Not suppressed (they haven't written to us): ${d.reason}`.slice(0, 500) };
+  // Re-engaging picks up a conversation: with no word from them ever, it's a check in, and the
+  // draft is flagged so a person removes any "since we last spoke". A person choosing it may know better.
+  if (d.play === "reengage" && !o.forced && !(await hasWrittenToUs(p.id))) d = reengageWithoutHistory(d);
   const handsOff = step.action === "handoff" && d.play === "pitch";
   // Kept warm on a hand-off check with a relationship owner: the owner campaign takes the lead.
   const routes = routesToOwner(step, d.play);

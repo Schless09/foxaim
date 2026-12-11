@@ -63,7 +63,7 @@ export function normalizeAssessment(raw: RawAssessment | null | undefined): Asse
   return { fit, fitEvidence: fit === "unknown" ? [] : fitEvidence, timing, timingEvidence: timing === "unknown" ? [] : timingEvidence, confidence, unknowns: tidy(raw.unknowns), risks: tidy(raw.risks), warnings: [] };
 }
 
-const MESSAGE_PLAYS = ["pitch", "check_in", "referral_ask"];
+const MESSAGE_PLAYS = ["pitch", "check_in", "referral_ask", "reengage", "qualify"];
 
 /**
  * Where the play doesn't follow from the assessment. A person's own choice
@@ -76,7 +76,8 @@ export function consistencyWarnings(play: string, a: Assessment | null, forced =
   if (play === "pitch" && a.timing === "later") out.push("Pitching, but timing is rated later");
   if ((play === "wait" || play === "none") && a.fit === "strong" && a.timing === "now") out.push("Holding off, but this is a strong fit with timing now");
   if (play === "skip" && a.fit === "strong" && a.timing !== "later") out.push("Skipping a strong fit");
-  if (MESSAGE_PLAYS.includes(play) && a.confidence === "low") out.push("Low confidence: little is known about them");
+  if (MESSAGE_PLAYS.includes(play) && play !== "qualify" && a.confidence === "low") out.push("Low confidence: little is known about them (qualify asks first)");
+  if (play === "qualify" && a.fit === "strong" && a.timing === "now" && a.confidence === "high") out.push("Asking first, though fit and timing are already clear");
   return out;
 }
 
