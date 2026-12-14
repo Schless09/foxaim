@@ -16,11 +16,22 @@ import { DraftsRefresher } from "./refresher";
 
 export const metadata: Metadata = { title: "Drafts" };
 
+/** The lead's LinkedIn profile, only as an http(s) link. */
+function profileUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const u = /^https?:\/\//i.test(url) ? url : `https://${url.replace(/^\/+/, "")}`;
+  try {
+    return ["http:", "https:"].includes(new URL(u).protocol) ? u : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Leads RecruiterBrain held back (wait / skip) in the last 30 days, newest first. */
 async function loadHeld(supabase: Awaited<ReturnType<typeof requirePageContext>>["supabase"], workspaceId: string) {
   const { data } = await supabase
     .from("outreach_decisions")
-    .select("id, play, reason, revisit_at, created_at, step_id, assessment, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
+    .select("id, play, reason, revisit_at, created_at, step_id, assessment, prospects(first_name, last_name, company, job_title, linkedin_url), campaigns(id, name)")
     .eq("workspace_id", workspaceId)
     .in("status", ["waiting", "skipped"])
     .gt("created_at", new Date(Date.now() - 30 * 86400_000).toISOString())
@@ -35,7 +46,7 @@ export default async function DraftsPage() {
   // load the steps in a second query instead (embedding it made the whole query fail).
   const { data, error } = await supabase
     .from("ai_drafts")
-    .select("*, prospects(first_name, last_name, company, job_title), campaigns(id, name)")
+    .select("*, prospects(first_name, last_name, company, job_title, linkedin_url), campaigns(id, name)")
     .eq("workspace_id", workspace.id)
     .eq("status", "pending")
     .order("created_at", { ascending: true })
@@ -94,10 +105,11 @@ export default async function DraftsPage() {
   const { data: heldSteps } = heldStepIds.length ? await supabase.from("campaign_steps").select("id, action").in("id", heldStepIds) : { data: [] as { id: string; action: string }[] };
   const handoffStep = new Set([...(steps ?? []), ...(heldSteps ?? [])].filter((s) => s.action === "handoff").map((s) => s.id as string));
   const held: HeldView[] = heldRows.map((h) => {
-    const p = h.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
+    const p = h.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; linkedin_url: string | null } | null;
     return {
       id: h.id as string, play: h.play as "wait" | "skip" | "suppress", reason: (h.reason as string | null) ?? null, revisitAt: (h.revisit_at as string | null) ?? null, createdAt: h.created_at as string,
       prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
+      prospectUrl: profileUrl(p?.linkedin_url),
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: h.campaigns as unknown as { id: string; name: string } | null,
       handoff: handoffStep.has(h.step_id as string),
@@ -113,7 +125,7 @@ export default async function DraftsPage() {
 
   const canReview = hasRole(workspace.role, "member");
   const drafts: DraftView[] = rows.map((r) => {
-    const p = r.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null } | null;
+    const p = r.prospects as unknown as { first_name: string | null; last_name: string | null; company: string | null; job_title: string | null; linkedin_url: string | null } | null;
     const step = r.step_id ? stepById.get(r.step_id) ?? null : null;
     const conv = convFor(r);
     return {
@@ -122,6 +134,7 @@ export default async function DraftsPage() {
       senderName: accountName.get(r.account_id) ?? null,
       context: conv ? [...(thread.get(conv) ?? [])].reverse() : [],
       prospectName: [p?.first_name, p?.last_name].filter(Boolean).join(" ") || "Prospect",
+      prospectUrl: profileUrl(p?.linkedin_url),
       prospectLine: [p?.job_title, p?.company].filter(Boolean).join(" at ") || null,
       campaign: r.campaigns as unknown as { id: string; name: string } | null,
       stepLabel: step ? `${step.track && step.track !== "main" ? `${TRACK_LABEL[step.track]}: ` : ""}${STEP_LABEL[step.action]}` : r.source === "reply" ? (r.reply_plan_id ? "RecruiterBrain reply" : "Reply suggestion") : null,

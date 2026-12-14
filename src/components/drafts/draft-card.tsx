@@ -29,6 +29,8 @@ export type DraftView = {
   created_at: string;
   error: string | null;
   prospectName: string;
+  /** The lead's LinkedIn profile. */
+  prospectUrl?: string | null;
   prospectLine?: string | null;
   campaign?: { id: string; name: string } | null;
   stepLabel?: string | null;
@@ -122,7 +124,11 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
     <div className={cn("rounded-xl border bg-card", !compact && "shadow-xs")}>
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm">
         <Sparkles className="size-4 text-brand" />
-        <span className="font-medium">{compact ? (d.play ? "RecruiterBrain suggested reply" : "AI suggested reply") : d.prospectName}</span>
+        {!compact && d.prospectUrl ? (
+          <a href={d.prospectUrl} target="_blank" rel="noopener noreferrer" className="font-medium underline-offset-2 hover:text-brand hover:underline">{d.prospectName}</a>
+        ) : (
+          <span className="font-medium">{compact ? (d.play ? "RecruiterBrain suggested reply" : "AI suggested reply") : d.prospectName}</span>
+        )}
         {!compact && d.prospectLine && <span className="truncate text-xs text-muted-foreground">{d.prospectLine}</span>}
         <span className="ml-auto text-xs text-muted-foreground">
           {ACTION_LABEL[d.action] ?? d.action}
