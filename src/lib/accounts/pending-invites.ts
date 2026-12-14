@@ -37,7 +37,24 @@ export function summarizePendingInvites(invites: { type?: string; created_at?: s
 /** Auto-withdraw: the shortest age it can be set to, and the default when turned on. */
 export const MIN_AUTO_WITHDRAW_DAYS = 14;
 export const DEFAULT_AUTO_WITHDRAW_DAYS = 21;
-export const DEFAULT_DAILY_WITHDRAW_LIMIT = 40;
+export const DEFAULT_DAILY_WITHDRAW_LIMIT = 100;
+/** Each day's withdrawal count varies by up to this share of the limit (100 a day: 80 to 120). */
+export const WITHDRAW_JITTER_RATIO = 0.2;
+
+/**
+ * Today's withdrawal limit for an account: the setting, moved up or down by up
+ * to 20% so the daily count isn't a fixed number. The same all day (every
+ * read that day agrees), different from one day to the next.
+ */
+export function dailyWithdrawTarget(limit: number, accountId: string, now = new Date()) {
+  const spread = Math.round(limit * WITHDRAW_JITTER_RATIO);
+  if (spread <= 0) return limit;
+  const key = `${accountId}:${now.toISOString().slice(0, 10)}`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  const offset = ((h >>> 0) % (2 * spread + 1)) - spread;
+  return Math.max(1, limit + offset);
+}
 
 /** Sent invitations older than `days`, oldest first (the ones to withdraw first). */
 export function pickStaleInvitations<T extends { id?: string | null; type?: string; created_at?: string | null }>(invites: T[], days: number, now = new Date()): (T & { id: string })[] {

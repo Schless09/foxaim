@@ -8,8 +8,9 @@
 --
 -- With account_settings.auto_withdraw_after_days set, each read of the
 -- account's sent invitations (the periodic sync) queues 'withdraw_invite'
--- jobs for the oldest invitations past that age, at most
--- daily_withdraw_limit a day. The jobs carry the LinkedIn invitation id and
+-- jobs for the oldest invitations past that age, about
+-- daily_withdraw_limit a day (varied by up to 20% each day, so the count
+-- isn't the same every day). The jobs carry the LinkedIn invitation id and
 -- go through the same safety gate as every other action: working hours,
 -- pacing and the daily action ceiling.
 --
@@ -18,13 +19,13 @@
 alter table public.account_settings
   add column if not exists auto_withdraw_after_days int not null default 0
     check (auto_withdraw_after_days = 0 or auto_withdraw_after_days between 14 and 180),
-  add column if not exists daily_withdraw_limit int not null default 40
+  add column if not exists daily_withdraw_limit int not null default 100
     check (daily_withdraw_limit between 1 and 100);
 
 comment on column public.account_settings.auto_withdraw_after_days is
   'Pending invitations older than this many days are withdrawn from LinkedIn, oldest first. 0: off.';
 comment on column public.account_settings.daily_withdraw_limit is
-  'At most this many of those withdrawals a day.';
+  'About this many of those withdrawals a day (varied by up to 20% each day).';
 
 -- The LinkedIn invitation an account-level withdrawal cancels (campaign
 -- withdrawals find theirs from the job that sent it).

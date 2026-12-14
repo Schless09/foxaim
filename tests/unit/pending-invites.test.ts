@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { crossedPendingCap, pendingInviteLevel, pickStaleInvitations, summarizePendingInvites, withdrawalBudget } from "@/lib/accounts/pending-invites";
+import { crossedPendingCap, dailyWithdrawTarget, pendingInviteLevel, pickStaleInvitations, summarizePendingInvites, withdrawalBudget } from "@/lib/accounts/pending-invites";
 import { createFakeDb, type FakeDb } from "../stubs/fake-supabase";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
@@ -40,6 +40,15 @@ describe("picking invitations to withdraw", () => {
       NOW,
     );
     expect(picked.map((i) => i.id)).toEqual(["b", "f", "a"]);
+  });
+
+  it("varies each day's limit by up to 20%, the same all day", () => {
+    const days = Array.from({ length: 60 }, (_, d) => dailyWithdrawTarget(100, "acc", new Date(NOW.getTime() + d * 86400_000)));
+    expect(Math.min(...days)).toBeGreaterThanOrEqual(80);
+    expect(Math.max(...days)).toBeLessThanOrEqual(120);
+    expect(new Set(days).size).toBeGreaterThan(10);
+    expect(dailyWithdrawTarget(100, "acc", new Date("2026-12-10T08:00:00Z"))).toBe(dailyWithdrawTarget(100, "acc", new Date("2026-12-10T20:00:00Z")));
+    expect(dailyWithdrawTarget(2, "acc", NOW)).toBe(2);
   });
 
   it("budgets the daily limit less what's queued or done", () => {
@@ -143,14 +152,17 @@ describe("auto-withdrawing old invitations", () => {
   });
 
   it("counts withdrawals queued or done in the last day against the limit", async () => {
-    on({ daily_withdraw_limit: 3 });
+    on({ daily_withdraw_limit: 4 });
+    const target = dailyWithdrawTarget(4, "acc", NOW); // 3 to 5
     db.tables.sending_jobs = [
       { id: "j1", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "scheduled", idempotency_key: accountWithdrawKey("acc", "old1") },
       { id: "j2", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "succeeded", completed_at: daysAgo(0.5), idempotency_key: "x" },
       { id: "j3", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "succeeded", completed_at: daysAgo(3), idempotency_key: "y" },
     ];
-    expect(await queueStaleWithdrawals(account as never, invites, NOW)).toBe(1);
-    expect(db.tables.sending_jobs.filter((j) => j.invitation_id).map((j) => j.invitation_id)).toEqual(["old2"]);
+    // 1 queued + 1 done today count; old1 is already queued, so old2 and old3 are left.
+    const expected = Math.min(target - 2, 2);
+    expect(await queueStaleWithdrawals(account as never, invites, NOW)).toBe(expected);
+    expect(db.tables.sending_jobs.filter((j) => j.invitation_id).map((j) => j.invitation_id)).toEqual(["old2", "old3"].slice(0, expected));
   });
 
   it("puts a cancelled withdrawal back in the queue", async () => {

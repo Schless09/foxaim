@@ -83,7 +83,7 @@ export function AccountSettingsDialog({ open, onOpenChange, accountName, setting
               {autoWithdraw && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {num("auto_withdraw_after_days", "Older than (days)", `At least ${MIN_AUTO_WITHDRAW_DAYS}`)}
-                  {num("daily_withdraw_limit", "Withdrawals a day", "Up to 100")}
+                  {num("daily_withdraw_limit", "Withdrawals a day", "Varies by up to 20% each day (100: 80 to 120). Up to 100")}
                 </div>
               )}
             </div>

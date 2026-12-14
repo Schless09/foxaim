@@ -212,7 +212,7 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
                     <span className="text-muted-foreground">
                       {" · "}New connection requests are on hold until this account is under {pendingCap}. Messages keep sending.
                       {s?.auto_withdraw_after_days
-                        ? ` Withdrawing invitations older than ${s.auto_withdraw_after_days} days, up to ${s.daily_withdraw_limit} a day.`
+                        ? ` Withdrawing invitations older than ${s.auto_withdraw_after_days} days, about ${s.daily_withdraw_limit} a day.`
                         : a.pending_invites_stale
                           ? ` ${a.pending_invites_stale} are older than ${STALE_INVITE_DAYS} days: turn on "Withdraw old invitations" in Limits & schedule, or set campaigns to withdraw after a few days.`
                           : ""}

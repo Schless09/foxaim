@@ -3,7 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import type { LinkedInAccount } from "@/lib/db/types";
 import type { UnipileRelationRequest } from "@/lib/unipile/types";
-import { pickStaleInvitations, withdrawalBudget } from "@/lib/accounts/pending-invites";
+import { dailyWithdrawTarget, pickStaleInvitations, withdrawalBudget } from "@/lib/accounts/pending-invites";
 
 /** Queued withdrawals are spread over this many hours (about one sync interval). */
 export const WITHDRAW_SPREAD_HOURS = 6;
@@ -15,8 +15,8 @@ export const accountWithdrawKey = (accountId: string, invitationId: string) => `
 /**
  * Queues withdrawals for the account's oldest pending invitations, whoever sent
  * them, when the account has auto-withdraw on (account_settings
- * .auto_withdraw_after_days). At most daily_withdraw_limit in any 24 hours,
- * counting ones still queued. Each is a 'withdraw_invite' job carrying the
+ * .auto_withdraw_after_days). About daily_withdraw_limit in any 24 hours
+ * (varied by up to 20% a day), counting ones still queued. Each is a 'withdraw_invite' job carrying the
  * LinkedIn invitation id, so it goes through the safety gate like any action.
  *
  * `invites` is the full list just read from LinkedIn (refreshPendingInvites).
@@ -33,7 +33,7 @@ export async function queueStaleWithdrawals(account: LinkedInAccount, invites: U
   const { count: open } = await base().in("status", ["scheduled", "executing"]);
   const since = new Date(now.getTime() - 24 * 3600_000).toISOString();
   const { count: recent } = await base().eq("status", "succeeded").gte("completed_at", since);
-  const budget = withdrawalBudget(limit, open ?? 0, recent ?? 0);
+  const budget = withdrawalBudget(dailyWithdrawTarget(limit, account.id, now), open ?? 0, recent ?? 0);
   if (budget <= 0) return 0;
 
   const stale = pickStaleInvitations(invites, days, now);
