@@ -6,6 +6,7 @@ import { getUnipile } from "@/lib/unipile";
 import type { LinkedInAccount } from "@/lib/db/types";
 import type { UnipileRelationRequest } from "@/lib/unipile/types";
 import { crossedPendingCap, summarizePendingInvites, type PendingInviteSummary } from "@/lib/accounts/pending-invites";
+import { queueStaleWithdrawals } from "./stale-withdrawals";
 
 const PAGE = 100;
 /** LinkedIn caps pending invitations well below this; it bounds the reads per refresh. */
@@ -23,6 +24,7 @@ export function pendingInvitesDue(account: Pick<LinkedInAccount, "pending_invite
  * Reads the account's sent invitations from LinkedIn (through Unipile), saves
  * the count, the stale count and the oldest date, and tells the managers once
  * when the account reaches its pending cap (new invitations then wait).
+ * With auto-withdraw on, it then queues withdrawals of the oldest ones.
  */
 export async function refreshPendingInvites(account: LinkedInAccount): Promise<PendingInviteSummary> {
   const unipile = getUnipile();
@@ -57,5 +59,7 @@ export async function refreshPendingInvites(account: LinkedInAccount): Promise<P
     ).catch((e) => logger.warn("pending_invites.notify_failed", { account: account.id, error: (e as Error).message }));
   }
   logger.info("pending_invites.refreshed", { account: account.id, ...summary, cap });
+  // Never fails the read: the count above is what the send cap relies on.
+  await queueStaleWithdrawals(account, all).catch((e) => logger.warn("stale_withdrawals.failed", { account: account.id, error: (e as Error).message }));
   return summary;
 }

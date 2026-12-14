@@ -59,7 +59,7 @@ const TERMINAL_CP_STATUSES: CampaignProspect["status"][] = ["replied", "complete
 
 export async function executeJob(jobId: string): Promise<ExecResult> {
   const admin = createAdminClient();
-  const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id, prospect_id, is_owner_request").eq("id", jobId).maybeSingle();
+  const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id, prospect_id, is_owner_request, invitation_id").eq("id", jobId).maybeSingle();
   if (pre && isCampaignOutreach(pre)) {
     // Rules before RecruiterBrain: they left several messages unanswered (in any workspace), so they rest.
     // The job comes back when the rest ends (the scheduler revives it, same message).
@@ -72,8 +72,9 @@ export async function executeJob(jobId: string): Promise<ExecResult> {
       }
     }
   }
-  if (pre?.action === "withdraw_invite") {
+  if (pre?.action === "withdraw_invite" && !pre.invitation_id) {
     // Don't spend a LinkedIn action on a withdrawal that no longer applies.
+    // (Account-level withdrawals carry their invitation id and were just read from LinkedIn.)
     const moot = await withdrawalMoot(pre.campaign_prospect_id as string | null);
     if (moot) {
       await admin.from("sending_jobs").update({ status: "cancelled", last_error: moot, completed_at: new Date().toISOString() }).eq("id", jobId).eq("status", "scheduled");
@@ -372,6 +373,25 @@ async function findChat(ctx: Ctx, providerId: string): Promise<string | null> {
 /** Test mode: no Unipile calls at all; state transitions mirror real sends. */
 // ----------------------------------------------------------------------------- withdrawals
 
+/**
+ * An account-level withdrawal may have cancelled an invitation a campaign sent:
+ * its enrollments on this account stop waiting for it, and the campaign won't
+ * queue a withdrawal of its own.
+ */
+async function markAccountWithdrawal(ctx: Ctx, providerId: string, at: string) {
+  const admin = createAdminClient();
+  const { data: people } = await admin.from("prospects").select("id").eq("workspace_id", ctx.job.workspace_id).eq("provider_id", providerId);
+  const ids = (people ?? []).map((p) => p.id as string);
+  if (!ids.length) return;
+  const { error } = await admin
+    .from("campaign_prospects")
+    .update({ connection_status: "not_connected", invite_withdrawn_at: at })
+    .in("prospect_id", ids)
+    .eq("assigned_account_id", ctx.account.id)
+    .eq("connection_status", "pending");
+  if (error) logger.warn("executor.account_withdrawal_mark_failed", { job: ctx.job.id, error: error.message });
+}
+
 /** Why a queued withdrawal no longer applies (they accepted or replied), or null. */
 async function withdrawalMoot(cpId: string | null): Promise<string | null> {
   if (!cpId) return "No campaign enrollment";
@@ -392,6 +412,11 @@ async function withdrawInvitation(ctx: Ctx): Promise<ActionResult> {
   const admin = createAdminClient();
   const acc = ctx.account.unipile_account_id;
   const providerId = ctx.job.target_provider_id ?? ctx.prospect?.provider_id ?? null;
+  if (ctx.job.invitation_id) {
+    // Account-level withdrawal (auto-withdraw of old invitations): the id was read from LinkedIn.
+    await getUnipile().cancelInvitation(acc, ctx.job.invitation_id);
+    return { withdrawn: true, invitationId: ctx.job.invitation_id, providerId };
+  }
   const { data: sent } = await admin
     .from("sending_jobs")
     .select("result")
@@ -526,6 +551,8 @@ async function markSucceeded(ctx: Ctx, r: ActionResult) {
     // Not a sequence step: the prospect's steps are where the timeout left them.
     if (r.withdrawn && ctx.job.campaign_prospect_id) {
       await admin.from("campaign_prospects").update({ connection_status: "not_connected" }).eq("id", ctx.job.campaign_prospect_id).eq("connection_status", "pending");
+    } else if (r.withdrawn && r.providerId) {
+      await markAccountWithdrawal(ctx, r.providerId, now);
     }
     return;
   }

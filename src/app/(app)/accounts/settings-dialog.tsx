@@ -12,12 +12,20 @@ import { COMMON_TIMEZONES } from "@/lib/engine/window";
 import { isWarmingUp, WARMUP_FIRST_WEEK_INVITES, WARMUP_SECOND_WEEK_INVITES } from "@/lib/engine/warmup";
 import { Switch } from "@/components/ui/switch";
 import { format } from "date-fns";
+import { DEFAULT_AUTO_WITHDRAW_DAYS, DEFAULT_DAILY_WITHDRAW_LIMIT, MIN_AUTO_WITHDRAW_DAYS } from "@/lib/accounts/pending-invites";
 import { updateAccountSettings } from "./actions";
 
-type NumKey = "daily_invite_limit" | "daily_message_limit" | "daily_inmail_limit" | "daily_profile_visit_limit" | "daily_action_limit" | "min_interval_seconds" | "max_interval_seconds" | "cooldown_after_actions" | "cooldown_minutes" | "max_pending_invites";
+type NumKey = "daily_invite_limit" | "daily_message_limit" | "daily_inmail_limit" | "daily_profile_visit_limit" | "daily_action_limit" | "min_interval_seconds" | "max_interval_seconds" | "cooldown_after_actions" | "cooldown_minutes" | "max_pending_invites" | "auto_withdraw_after_days" | "daily_withdraw_limit";
 
 export function AccountSettingsDialog({ open, onOpenChange, accountName, settings }: { open: boolean; onOpenChange: (o: boolean) => void; accountName: string; settings: AccountSettings }) {
-  const [v, setV] = useState({ ...settings, window_start: settings.window_start.slice(0, 5), window_end: settings.window_end.slice(0, 5) });
+  const [v, setV] = useState({
+    ...settings,
+    window_start: settings.window_start.slice(0, 5),
+    window_end: settings.window_end.slice(0, 5),
+    auto_withdraw_after_days: settings.auto_withdraw_after_days ?? 0,
+    daily_withdraw_limit: settings.daily_withdraw_limit ?? DEFAULT_DAILY_WITHDRAW_LIMIT,
+  });
+  const autoWithdraw = v.auto_withdraw_after_days > 0;
   const warming = isWarmingUp(settings);
   const [warmup, setWarmup] = useState(warming);
   const [errors, setErrors] = useState<Record<string, string[]>>({});
@@ -57,6 +65,27 @@ export function AccountSettingsDialog({ open, onOpenChange, accountName, setting
                 </p>
               </div>
               <Switch id="warmup" checked={warmup} onCheckedChange={setWarmup} />
+            </div>
+            <div className="space-y-3 rounded-md border p-3">
+              <div className="flex items-start justify-between gap-4">
+                <div className="space-y-0.5">
+                  <label htmlFor="auto-withdraw" className="text-sm font-medium">Withdraw old invitations</label>
+                  <p className="text-xs text-muted-foreground">
+                    Withdraws pending invitations older than the age below, oldest first, including ones not sent by a campaign. Paced like any other action and counted in All actions. LinkedIn won&apos;t let you invite the same person again for about 3 weeks after.
+                  </p>
+                </div>
+                <Switch
+                  id="auto-withdraw"
+                  checked={autoWithdraw}
+                  onCheckedChange={(on) => setV({ ...v, auto_withdraw_after_days: on ? DEFAULT_AUTO_WITHDRAW_DAYS : 0 })}
+                />
+              </div>
+              {autoWithdraw && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {num("auto_withdraw_after_days", "Older than (days)", `At least ${MIN_AUTO_WITHDRAW_DAYS}`)}
+                  {num("daily_withdraw_limit", "Withdrawals a day", "Up to 100")}
+                </div>
+              )}
             </div>
           </fieldset>
           <fieldset className="space-y-3">

@@ -75,6 +75,10 @@ export type AccountSettings = {
   warmup_until?: string | null;
   /** New connection requests wait while the account has this many pending invitations. 0: no cap. */
   max_pending_invites: number;
+  /** Pending invitations older than this many days are withdrawn, oldest first. 0: off. */
+  auto_withdraw_after_days: number;
+  /** At most this many of those withdrawals a day. */
+  daily_withdraw_limit: number;
 };
 
 export type DailyUsage = {
@@ -268,6 +272,8 @@ export type SendingJob = {
   created_by: string | null;
   /** A relationship owner's connection request (no enrollment; survives campaign-level cancels). */
   is_owner_request: boolean;
+  /** withdraw_invite queued by auto-withdraw: the LinkedIn invitation to cancel (no enrollment). */
+  invitation_id?: string | null;
 };
 
 export type Conversation = {

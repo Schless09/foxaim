@@ -211,7 +211,11 @@ function AccountRow({ view, canManage, canAdmin, isPrimary = false }: { view: Ac
                     <span className="font-medium">{a.pending_invites_count} pending invitations</span>
                     <span className="text-muted-foreground">
                       {" · "}New connection requests are on hold until this account is under {pendingCap}. Messages keep sending.
-                      {a.pending_invites_stale ? ` Withdraw the ${a.pending_invites_stale} older than ${STALE_INVITE_DAYS} days on LinkedIn, or set campaigns to withdraw after a few days.` : ""}
+                      {s?.auto_withdraw_after_days
+                        ? ` Withdrawing invitations older than ${s.auto_withdraw_after_days} days, up to ${s.daily_withdraw_limit} a day.`
+                        : a.pending_invites_stale
+                          ? ` ${a.pending_invites_stale} are older than ${STALE_INVITE_DAYS} days: turn on "Withdraw old invitations" in Limits & schedule, or set campaigns to withdraw after a few days.`
+                          : ""}
                     </span>
                   </>
                 )}

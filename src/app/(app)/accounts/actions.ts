@@ -12,6 +12,7 @@ import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import type { LinkedInAccount } from "@/lib/db/types";
 import { nextWarmupUntil } from "@/lib/engine/warmup";
+import { MIN_AUTO_WITHDRAW_DAYS } from "@/lib/accounts/pending-invites";
 import { holdEmailJobs } from "@/lib/campaigns/email-hold";
 import { CONNECT_LINK_EXPIRY_DAYS, createConnectLink, createReconnectLink, RECONNECT_LINK_EXPIRY_DAYS, revokeConnectLink } from "@/lib/accounts/connect-links";
 
@@ -120,6 +121,13 @@ export const updateAccountSettings = action(
       daily_action_limit: z.number().int().min(0).max(250),
       /** New connection requests wait while this many invitations are pending. 0: no cap. Left out: unchanged. */
       max_pending_invites: z.number().int().min(0).max(1000).optional(),
+      /** Withdraw pending invitations older than this many days. 0: off. Left out: unchanged. */
+      auto_withdraw_after_days: z
+        .number()
+        .int()
+        .refine((d) => d === 0 || (d >= MIN_AUTO_WITHDRAW_DAYS && d <= 180), `0 (off) or ${MIN_AUTO_WITHDRAW_DAYS} to 180 days`)
+        .optional(),
+      daily_withdraw_limit: z.number().int().min(1).max(100).optional(),
       timezone: z.string().refine(isValidTimeZone, "Unknown timezone"),
       working_days: z.array(z.number().int().min(1).max(7)).min(1, "Pick at least one day"),
       window_start: time,

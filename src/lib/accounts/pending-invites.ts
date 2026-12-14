@@ -34,7 +34,25 @@ export function summarizePendingInvites(invites: { type?: string; created_at?: s
   return { count, stale, oldestAt: oldest === null ? null : new Date(oldest).toISOString() };
 }
 
-export type PendingLevel = "unknown" | "ok" | "high" | "over";
+/** Auto-withdraw: the shortest age it can be set to, and the default when turned on. */
+export const MIN_AUTO_WITHDRAW_DAYS = 14;
+export const DEFAULT_AUTO_WITHDRAW_DAYS = 21;
+export const DEFAULT_DAILY_WITHDRAW_LIMIT = 40;
+
+/** Sent invitations older than `days`, oldest first (the ones to withdraw first). */
+export function pickStaleInvitations<T extends { id?: string | null; type?: string; created_at?: string | null }>(invites: T[], days: number, now = new Date()): (T & { id: string })[] {
+  const before = now.getTime() - days * 86400_000;
+  return invites
+    .filter((i): i is T & { id: string } => !!i.id && (!i.type || i.type === "sent") && Number.isFinite(Date.parse(i.created_at ?? "")) && Date.parse(i.created_at!) < before)
+    .sort((a, b) => Date.parse(a.created_at!) - Date.parse(b.created_at!));
+}
+
+/** How many more withdrawals may be queued: the daily limit less those queued or done in the last 24 hours. */
+export function withdrawalBudget(dailyLimit: number, open: number, doneLast24h: number) {
+  return Math.max(0, dailyLimit - open - doneLast24h);
+}
+
+export type PendingLevel ="unknown" | "ok" | "high" | "over";
 
 /** Where an account stands against its cap. A cap of 0 means no cap. */
 export function pendingInviteLevel(count: number | null | undefined, cap: number | null | undefined): PendingLevel {

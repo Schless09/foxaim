@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { crossedPendingCap, pendingInviteLevel, summarizePendingInvites } from "@/lib/accounts/pending-invites";
+import { crossedPendingCap, pendingInviteLevel, pickStaleInvitations, summarizePendingInvites, withdrawalBudget } from "@/lib/accounts/pending-invites";
 import { createFakeDb, type FakeDb } from "../stubs/fake-supabase";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
@@ -25,6 +25,30 @@ describe("pending invitation summary", () => {
   });
 });
 
+describe("picking invitations to withdraw", () => {
+  it("keeps sent invitations past the age, oldest first", () => {
+    const picked = pickStaleInvitations(
+      [
+        { id: "a", type: "sent", created_at: daysAgo(15) },
+        { id: "b", type: "sent", created_at: daysAgo(90) },
+        { id: "c", type: "sent", created_at: daysAgo(3) },
+        { id: "d", type: "received", created_at: daysAgo(60) },
+        { id: "e", type: "sent", created_at: null },
+        { id: "f", type: "sent", created_at: daysAgo(30) },
+      ],
+      14,
+      NOW,
+    );
+    expect(picked.map((i) => i.id)).toEqual(["b", "f", "a"]);
+  });
+
+  it("budgets the daily limit less what's queued or done", () => {
+    expect(withdrawalBudget(40, 0, 0)).toBe(40);
+    expect(withdrawalBudget(40, 10, 25)).toBe(5);
+    expect(withdrawalBudget(40, 30, 25)).toBe(0);
+  });
+});
+
 describe("pending level against the cap", () => {
   it("warns from 80% and is over at the cap", () => {
     expect(pendingInviteLevel(null, 400)).toBe("unknown");
@@ -45,6 +69,7 @@ describe("pending level against the cap", () => {
 let db: FakeDb;
 const notify = vi.fn(async () => {});
 const unipile = { listSentInvitations: vi.fn() };
+vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/audit", () => ({ notifyWorkspace: (...a: unknown[]) => notify(...(a as [])) }));
 vi.mock("@/lib/unipile", async (orig) => ({ ...(await orig<typeof import("@/lib/unipile")>()), getUnipile: () => unipile }));
@@ -86,5 +111,60 @@ describe("refreshing an account's pending invitations", () => {
     expect(pendingInvitesDue({ pending_invites_checked_at: new Date(now - 5 * 3600_000).toISOString() }, now, 0)).toBe(false);
     expect(pendingInvitesDue({ pending_invites_checked_at: new Date(now - 7 * 3600_000).toISOString() }, now, 0.9)).toBe(false);
     expect(pendingInvitesDue({ pending_invites_checked_at: new Date(now - 9 * 3600_000).toISOString() }, now, 1)).toBe(true);
+  });
+});
+
+const { queueStaleWithdrawals, accountWithdrawKey } = await import("@/lib/sync/stale-withdrawals");
+
+describe("auto-withdrawing old invitations", () => {
+  const invites = [
+    { object: "RelationRequest", type: "sent", id: "new", created_at: daysAgo(2), user: { id: "p_new" } },
+    { object: "RelationRequest", type: "sent", id: "old1", created_at: daysAgo(100), user: { id: "p1" } },
+    { object: "RelationRequest", type: "sent", id: "old2", created_at: daysAgo(40), user: { id: "p2" } },
+    { object: "RelationRequest", type: "sent", id: "old3", created_at: daysAgo(25), user: { id: "p3" } },
+  ] as never[];
+  const on = (extra: Record<string, unknown> = {}) => {
+    db.tables.account_settings[0] = { ...db.tables.account_settings[0], auto_withdraw_after_days: 21, daily_withdraw_limit: 2, ...extra };
+  };
+
+  it("does nothing while off", async () => {
+    expect(await queueStaleWithdrawals(account as never, invites, NOW)).toBe(0);
+    expect(db.tables.sending_jobs ?? []).toHaveLength(0);
+  });
+
+  it("queues the oldest past the age, up to the daily limit, spread over the next hours", async () => {
+    on();
+    expect(await queueStaleWithdrawals(account as never, invites, NOW, () => 0.5)).toBe(2);
+    const jobs = db.tables.sending_jobs;
+    expect(jobs.map((j) => j.invitation_id)).toEqual(["old1", "old2"]);
+    expect(jobs[0]).toMatchObject({ action: "withdraw_invite", account_id: "acc", workspace_id: "ws", target_provider_id: "p1", idempotency_key: accountWithdrawKey("acc", "old1") });
+    expect(Date.parse(jobs[0].scheduled_at as string)).toBeGreaterThan(NOW.getTime());
+    expect(Date.parse(jobs[1].scheduled_at as string)).toBeGreaterThan(Date.parse(jobs[0].scheduled_at as string));
+  });
+
+  it("counts withdrawals queued or done in the last day against the limit", async () => {
+    on({ daily_withdraw_limit: 3 });
+    db.tables.sending_jobs = [
+      { id: "j1", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "scheduled", idempotency_key: accountWithdrawKey("acc", "old1") },
+      { id: "j2", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "succeeded", completed_at: daysAgo(0.5), idempotency_key: "x" },
+      { id: "j3", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "succeeded", completed_at: daysAgo(3), idempotency_key: "y" },
+    ];
+    expect(await queueStaleWithdrawals(account as never, invites, NOW)).toBe(1);
+    expect(db.tables.sending_jobs.filter((j) => j.invitation_id).map((j) => j.invitation_id)).toEqual(["old2"]);
+  });
+
+  it("puts a cancelled withdrawal back in the queue", async () => {
+    on({ daily_withdraw_limit: 1 });
+    db.tables.sending_jobs = [{ id: "j1", account_id: "acc", action: "withdraw_invite", campaign_prospect_id: null, status: "cancelled", last_error: "account_paused", idempotency_key: accountWithdrawKey("acc", "old1") }];
+    expect(await queueStaleWithdrawals(account as never, invites, NOW)).toBe(1);
+    expect(db.tables.sending_jobs).toHaveLength(1);
+    expect(db.tables.sending_jobs[0]).toMatchObject({ status: "scheduled", last_error: null });
+  });
+
+  it("runs after each read of the account's invitations", async () => {
+    on();
+    unipile.listSentInvitations.mockResolvedValueOnce({ data: invites });
+    await refreshPendingInvites(account as never);
+    expect(db.tables.sending_jobs.map((j) => j.invitation_id)).toEqual(["old1", "old2"]);
   });
 });
