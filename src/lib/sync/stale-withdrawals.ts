@@ -16,7 +16,7 @@ export const accountWithdrawKey = (accountId: string, invitationId: string) => `
  * Queues withdrawals for the account's oldest pending invitations, whoever sent
  * them, when the account has auto-withdraw on (account_settings
  * .auto_withdraw_after_days). About daily_withdraw_limit in any 24 hours
- * (varied by up to 20% a day), counting ones still queued. Each is a 'withdraw_invite' job carrying the
+ * (80: anywhere from 65 to 95 a day), counting ones still queued. Each is a 'withdraw_invite' job carrying the
  * LinkedIn invitation id, so it goes through the safety gate like any action.
  *
  * `invites` is the full list just read from LinkedIn (refreshPendingInvites).

@@ -42,10 +42,10 @@ describe("picking invitations to withdraw", () => {
     expect(picked.map((i) => i.id)).toEqual(["b", "f", "a"]);
   });
 
-  it("varies each day's limit by up to 20%, the same all day", () => {
-    const days = Array.from({ length: 60 }, (_, d) => dailyWithdrawTarget(100, "acc", new Date(NOW.getTime() + d * 86400_000)));
-    expect(Math.min(...days)).toBeGreaterThanOrEqual(80);
-    expect(Math.max(...days)).toBeLessThanOrEqual(120);
+  it("varies each day's limit (80: 65 to 95), the same all day", () => {
+    const days = Array.from({ length: 60 }, (_, d) => dailyWithdrawTarget(80, "acc", new Date(NOW.getTime() + d * 86400_000)));
+    expect(Math.min(...days)).toBeGreaterThanOrEqual(65);
+    expect(Math.max(...days)).toBeLessThanOrEqual(95);
     expect(new Set(days).size).toBeGreaterThan(10);
     expect(dailyWithdrawTarget(100, "acc", new Date("2026-12-10T08:00:00Z"))).toBe(dailyWithdrawTarget(100, "acc", new Date("2026-12-10T20:00:00Z")));
     expect(dailyWithdrawTarget(2, "acc", NOW)).toBe(2);

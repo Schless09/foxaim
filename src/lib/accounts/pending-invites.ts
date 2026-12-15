@@ -37,13 +37,13 @@ export function summarizePendingInvites(invites: { type?: string; created_at?: s
 /** Auto-withdraw: the shortest age it can be set to, and the default when turned on. */
 export const MIN_AUTO_WITHDRAW_DAYS = 14;
 export const DEFAULT_AUTO_WITHDRAW_DAYS = 21;
-export const DEFAULT_DAILY_WITHDRAW_LIMIT = 100;
-/** Each day's withdrawal count varies by up to this share of the limit (100 a day: 80 to 120). */
-export const WITHDRAW_JITTER_RATIO = 0.2;
+export const DEFAULT_DAILY_WITHDRAW_LIMIT = 80;
+/** Each day's withdrawal count varies by up to this share of the limit (80 a day: 65 to 95). */
+export const WITHDRAW_JITTER_RATIO = 0.1875;
 
 /**
  * Today's withdrawal limit for an account: the setting, moved up or down by up
- * to 20% so the daily count isn't a fixed number. The same all day (every
+ * to about 19% (80: plus or minus 15) so the daily count isn't a fixed number. The same all day (every
  * read that day agrees), different from one day to the next.
  */
 export function dailyWithdrawTarget(limit: number, accountId: string, now = new Date()) {
