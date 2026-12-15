@@ -38,7 +38,7 @@ export const INTENT_HELP: Record<ReplyIntent, string> = {
   interested: "Wants to talk, asks for a call or a demo, or says yes.",
   question: "Asks for details (pricing, how it works) without committing.",
   not_now: "Timing is wrong: busy, next quarter, reach out later.",
-  referral: "Points you to someone else who's a better fit.",
+  referral: "Points you to someone else, or offers to share people who might fit.",
   not_interested: "A clear no.",
   out_of_office: "An automatic away or vacation reply.",
   unsubscribe: "Asks you to stop contacting them. Always stops every campaign and marks them do not contact.",

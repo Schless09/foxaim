@@ -81,3 +81,13 @@ describe("reengage and qualify", () => {
     expect(writesMessage("qualify", { handoffTo: "Client", ownerTo: null })).toBe(true);
   });
 });
+
+describe("a no with an offer of referrals", () => {
+  it("is classified as a referral, and the prompts take the offer up", async () => {
+    const { mockClassify } = await import("@/lib/ai/mock-classifier");
+    expect(mockClassify("Hi Aman, I'm quite happy where I am right now, but I do know a handful of very talented engineers who might be interested", "2026-12-14").intent).toBe("referral");
+    const { DRAFT_SYSTEM_PROMPT } = await import("@/lib/ai/drafter");
+    expect(DRAFT_SYSTEM_PROMPT).toContain("Never ask whether they know anyone when they just said they do");
+    expect(RECRUITER_BRAIN_REPLY_PROMPT).toContain("Not months.");
+  });
+});
