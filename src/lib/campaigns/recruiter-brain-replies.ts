@@ -10,6 +10,10 @@ import "server-only";
  *      a person in the Unibox and on the Drafts page, or no reply;
  *   2. a future action: what to do later if the conversation goes quiet, and when.
  *
+ * Connections who accepted but never wrote back get the same two decisions
+ * once the campaign's steps are done and our last message is a week old
+ * (runQuietConnections): a nudge now or nothing, and when to try again.
+ *
  * Both are stored as one reply_plans row. The daily signals job fires due
  * future actions: RecruiterBrain looks at the conversation again and writes the
  * follow-up draft (or plans another date). A new reply from them cancels the
@@ -19,7 +23,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { recordActivity } from "@/lib/audit";
-import { askRecruiterBrainOnReply, REPLY_PLAY_LABEL, type NextPlay, type ReplyBrainDecision, type ReplyBrainInput, type ReplyPlay } from "@/lib/ai/recruiter-brain";
+import { askRecruiterBrainOnReply, REPLY_PLAY_LABEL, type QuietTrigger, type NextPlay, type ReplyBrainDecision, type ReplyBrainInput, type ReplyPlay } from "@/lib/ai/recruiter-brain";
 import { buildProspectContext, renderProspectContext, type ProspectContext } from "@/lib/intel/context";
 import { saveDraft } from "@/lib/inbox/templates";
 import { insightsFor, knowledgeOf, loadHistory, notifyDraftsWaiting, REPLY_DRAFT_GUIDANCE, replyContextMissing, senderOf, supersede, withElsewhere } from "./drafts";
@@ -36,11 +40,23 @@ export const FOLLOW_UPS_PER_RUN = 100;
 export const FOLLOW_UP_GUIDANCE =
   "Follow up in this conversation. They haven't written since the last messages below: build on what was said, keep it short and natural, and don't repeat earlier messages.";
 
+/** A quiet connection: our last message is at least this old... */
+export const QUIET_AFTER_DAYS = 7;
+/** ...and at most this old, so the first runs don't dig up long-cold conversations. */
+export const QUIET_WITHIN_DAYS = 45;
+/** Quiet connections looked at per run (each is a model call). */
+export const QUIET_PER_RUN = 50;
+/** Enrollment states where the campaign still has steps to run: RecruiterBrain waits for them. */
+const RUNNING = ["pending", "in_progress", "waiting_connection", "unassigned"];
+
+export const QUIET_GUIDANCE =
+  "They accepted the invitation but never wrote back. If you write, it's one short nudge that brings something new and is easy to answer. Never repeat or bump earlier messages.";
+
 export type ReplyPlanOutcome = "drafted" | "planned" | "nothing" | "skipped" | "off" | "failed";
 
 export type ReplyPlanRow = {
   id: string; workspace_id: string; conversation_id: string; prospect_id: string; account_id: string | null; campaign_id: string | null;
-  reply_classification_id: string | null; trigger: "reply" | "follow_up"; now_play: ReplyPlay; reason: string | null; draft_id: string | null;
+  reply_classification_id: string | null; trigger: "reply" | "follow_up" | "quiet"; now_play: ReplyPlay; reason: string | null; draft_id: string | null;
   next_play: NextPlay | null; next_at: string | null; next_reason: string | null; status: "scheduled" | "done" | "fired" | "cancelled" | "replaced"; created_at: string;
   woken_by?: string | null;
 };
@@ -85,7 +101,9 @@ export async function rerunReplyBrain(args: { planId: string; play: Exclude<Repl
   if (!gone?.length) throw new Error("This draft was already handled");
   const r = await decideOnConversation({
     workspaceId: p.workspace_id, conversationId: p.conversation_id, prospectId: p.prospect_id,
-    trigger: p.trigger === "follow_up" ? { kind: "follow_up", play: (p.now_play === "none" ? "check_in" : p.now_play) as NextPlay, reason: p.reason, plannedOn: p.created_at.slice(0, 10) } : { kind: "reply" },
+    trigger: p.trigger === "follow_up"
+      ? { kind: "follow_up", play: (p.now_play === "none" ? "check_in" : p.now_play) as NextPlay, reason: p.reason, plannedOn: p.created_at.slice(0, 10) }
+      : p.trigger === "quiet" ? ((await quietTrigger(p.conversation_id)) ?? { kind: "quiet", sentCount: 1, lastSentOn: p.created_at.slice(0, 10), connectedOn: null }) : { kind: "reply" },
     classificationId: p.reply_classification_id, reply: rc ? { intent: rc.intent as string, summary: (rc.summary as string | null) ?? null } : null,
     followUpOn: (rc?.follow_up_on as string | null) ?? null, forcedPlay: args.play, extra: args.extra ?? null, replacing: p.id,
   });
@@ -142,6 +160,95 @@ export async function runDueReplyFollowUps(opts: { now?: Date; deadline?: number
   return out;
 }
 
+/** How a never-answered conversation stands: our messages, the last one, when they connected. Null if they ever wrote. */
+async function quietTrigger(conversationId: string): Promise<QuietTrigger | null> {
+  const admin = createAdminClient();
+  const [{ data: msgs }, { data: conv }] = await Promise.all([
+    admin.from("messages").select("direction, sent_at, status").eq("conversation_id", conversationId),
+    admin.from("conversations").select("new_connection_at").eq("id", conversationId).maybeSingle(),
+  ]);
+  const rows = (msgs ?? []) as { direction: string; sent_at: string; status: string | null }[];
+  if (rows.some((m) => m.direction === "inbound")) return null;
+  const sent = rows.filter((m) => m.direction === "outbound" && m.status !== "failed").map((m) => m.sent_at).sort();
+  if (!sent.length) return null;
+  const connected = (conv?.new_connection_at as string | null | undefined) ?? null;
+  return { kind: "quiet", sentCount: sent.length, lastSentOn: sent[sent.length - 1].slice(0, 10), connectedOn: connected ? connected.slice(0, 10) : null };
+}
+
+/**
+ * Quiet connections (daily signals job): LinkedIn conversations where they
+ * accepted, we wrote, they never answered, the campaign's steps are done and
+ * our last message is QUIET_AFTER_DAYS to QUIET_WITHIN_DAYS old. RecruiterBrain
+ * decides a nudge now (a draft for review) or nothing, and when to try again.
+ * Each silence is looked at once: a plan made after our last message, a
+ * scheduled plan or a pending draft means it's already handled. Unanswered
+ * messages count toward the outreach rest, which skips resting people.
+ */
+export async function runQuietConnections(opts: { now?: Date; deadline?: number } = {}): Promise<{ candidates: number; drafted: number; planned: number; nothing: number; failed: number; rested: number }> {
+  const admin = createAdminClient();
+  const now = opts.now ?? new Date();
+  const deadline = opts.deadline ?? Date.now() + 120_000;
+  const out = { candidates: 0, drafted: 0, planned: 0, nothing: 0, failed: 0, rested: 0 };
+  const { data, error } = await admin
+    .from("conversations")
+    .select("id, workspace_id, prospect_id, account_id, status, last_message_at, last_message_direction")
+    .eq("channel", "linkedin")
+    .eq("last_message_direction", "outbound")
+    .neq("status", "archived")
+    .not("prospect_id", "is", null)
+    .not("account_id", "is", null)
+    .lte("last_message_at", new Date(now.getTime() - QUIET_AFTER_DAYS * 86400_000).toISOString())
+    .gte("last_message_at", new Date(now.getTime() - QUIET_WITHIN_DAYS * 86400_000).toISOString())
+    .order("last_message_at", { ascending: false })
+    .limit(500);
+  if (error) throw new Error(`quiet connections failed: ${error.message}`);
+  type Row = { id: string; workspace_id: string; prospect_id: string; last_message_at: string };
+  let convs = (data ?? []) as Row[];
+  if (!convs.length) return out;
+  const ids = convs.map((c) => c.id);
+  const [{ data: inbound }, { data: plans }, { data: drafts }, { data: running }] = await Promise.all([
+    admin.from("messages").select("conversation_id").in("conversation_id", ids).eq("direction", "inbound"),
+    admin.from("reply_plans").select("conversation_id, status, created_at").in("conversation_id", ids),
+    admin.from("ai_drafts").select("conversation_id").in("conversation_id", ids).eq("status", "pending"),
+    admin.from("campaign_prospects").select("prospect_id").in("prospect_id", convs.map((c) => c.prospect_id)).in("status", RUNNING),
+  ]);
+  const wrote = new Set((inbound ?? []).map((m) => m.conversation_id as string));
+  const pending = new Set((drafts ?? []).map((d) => d.conversation_id as string));
+  const busy = new Set((running ?? []).map((r) => r.prospect_id as string));
+  const handled = (c: Row) => (plans ?? []).some((p) => p.conversation_id === c.id && (p.status === "scheduled" || (p.created_at as string) > c.last_message_at));
+  convs = convs.filter((c) => !wrote.has(c.id) && !pending.has(c.id) && !busy.has(c.prospect_id) && !handled(c)).slice(0, QUIET_PER_RUN);
+  out.candidates = convs.length;
+
+  for (const c of convs) {
+    if (Date.now() > deadline) break;
+    // Rules before RecruiterBrain: someone resting from unanswered outreach isn't nudged.
+    if ((await outreachRest(c.prospect_id, now)).resting) {
+      out.rested++;
+      continue;
+    }
+    const trigger = await quietTrigger(c.id);
+    if (!trigger) continue;
+    let r: { outcome: ReplyPlanOutcome };
+    try {
+      r = await decideOnConversation({ workspaceId: c.workspace_id, conversationId: c.id, prospectId: c.prospect_id, trigger, classificationId: null, reply: null, followUpOn: null, surface: true });
+    } catch (e) {
+      logger.warn("recruiter_brain.quiet_failed", { conversation: c.id, error: (e as Error).message });
+      r = { outcome: "failed" };
+    }
+    // Failures are picked up again next run (nothing was stored); with RecruiterBrain off, stop.
+    if (r.outcome === "off" || r.outcome === "failed") {
+      out.failed++;
+      if (r.outcome === "off") break;
+      continue;
+    }
+    if (r.outcome === "drafted") out.drafted++;
+    else if (r.outcome === "planned") out.planned++;
+    else if (r.outcome !== "skipped") out.nothing++;
+  }
+  if (out.candidates) logger.info("recruiter_brain.quiet_connections", out);
+  return out;
+}
+
 /**
  * The core: decide on one conversation and apply the decision. With
  * `surface`, a follow-up draft also lands in the conversation's composer and
@@ -173,7 +280,8 @@ async function decideOnConversation(args: {
   } catch (e) {
     logger.warn("recruiter_brain.context_failed", { conversation: conv.id, error: (e as Error).message });
   }
-  const followUp = args.trigger.kind === "follow_up";
+  const followUp = args.trigger.kind !== "reply";
+  const quiet = args.trigger.kind === "quiet";
   const live = await liveConversationElsewhere(p.id, args.workspaceId, now);
   const elsewhere = live ? liveNote(live) : null;
   const decision: ReplyBrainDecision | null = await askRecruiterBrainOnReply({
@@ -181,7 +289,7 @@ async function decideOnConversation(args: {
     memory: await memoryFor(p.id, args.workspaceId, now),
     kind: followUp ? "message" : "reply",
     channel: "linkedin",
-    instructions: followUp ? FOLLOW_UP_GUIDANCE : REPLY_DRAFT_GUIDANCE,
+    instructions: quiet ? QUIET_GUIDANCE : followUp ? FOLLOW_UP_GUIDANCE : REPLY_DRAFT_GUIDANCE,
     extra: args.extra ?? null,
     sender: await senderOf(accountId, null),
     prospect: { name: name(p), company: p.company, title: p.job_title, headline: p.headline },
@@ -244,7 +352,7 @@ async function decideOnConversation(args: {
     workspace_id: args.workspaceId,
     conversation_id: conv.id,
     kind: "recruiter_brain",
-    detail: { trigger: args.trigger.kind, woken_by: args.trigger.kind === "follow_up" ? args.trigger.wokenBy ?? null : null, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model, assessment: assessmentToRow(decision.assessment ?? null) },
+    detail: { trigger: args.trigger.kind, sent_count: args.trigger.kind === "quiet" ? args.trigger.sentCount : null, woken_by: args.trigger.kind === "follow_up" ? args.trigger.wokenBy ?? null : null, play: decision.play, reason: decision.reason, next_play: decision.next?.play ?? null, next_at: nextAt, next_reason: decision.next?.reason ?? null, forced: !!args.forcedPlay, model: decision.model, assessment: assessmentToRow(decision.assessment ?? null) },
     occurred_at: args.eventAt ?? now.toISOString(),
   });
   const who = name(p) ?? "A prospect";

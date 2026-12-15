@@ -142,6 +142,7 @@ A wait ends on its date, or earlier on an event (`src/lib/intel/wake.ts`, `src/l
 | Hand-off step with **RecruiterBrain checks first** | The step comes due | Same plays; `pitch` means hand off to the destination campaign | `outreach_decisions` |
 | **A LinkedIn reply** | Reply intake, after the reply is labelled | Two actions: respond now, and a future action with a date | `reply_plans` |
 | **A planned follow-up comes due** | Daily signals cron | Same two actions, with the planned follow-up in mind | `reply_plans` |
+| **A quiet connection** | Daily signals cron | Same two actions for someone who accepted and never wrote back | `reply_plans` (`trigger = 'quiet'`) |
 
 ## On replies: two actions
 
@@ -169,6 +170,21 @@ Rules:
 - **People stay in charge:** change the play on a draft (it is rewritten, and the future action is planned again),
   rewrite with guidance, discard (the future action stays), or change the date or clear it in the Unibox contact panel
   ("RecruiterBrain · next action").
+
+## Quiet connections
+
+Someone who accepted the invitation and never wrote back gets the same two decisions
+(`runQuietConnections` in `lib/campaigns/recruiter-brain-replies.ts`, from the daily signals cron):
+
+- **Who:** LinkedIn conversations whose last message is ours, 7 to 45 days old, with no message of theirs ever, no
+  enrollment of the prospect still running its steps, no scheduled plan, no pending draft, and no plan made since our last
+  message (each silence is looked at once). Do-not-contact and resting people are skipped. At most 50 a run.
+- **Decides:** a nudge now (`check_in`, `qualify`, `pitch` or `referral_ask`, never `reengage`: they haven't spoken
+  yet) or `none`, and when to try again. A nudge must bring something new; `none` when they've had 2 or more messages
+  already, timing is later or fit is weak.
+- **Lands** like a planned follow-up: the draft in the composer, the conversation in Needs reply, a timeline line
+  ("Connected but quiet after N messages"). Sending a nudge starts a new silence; unanswered messages count toward the
+  outreach rest, which ends the nudging.
 
 ## Code map
 

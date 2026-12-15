@@ -12,7 +12,7 @@ import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/d
 import { roundRobinAssign } from "@/lib/campaigns/assignment";
 import { findRecentContacts } from "@/lib/campaigns/recent-contact";
 import { rebalanceLeads } from "@/lib/campaigns/rebalance";
-import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS } from "@/lib/campaigns/triggers";
+import { stepsForTrack, trackOf, triggersOf, waitsForConnection, anyBranch, TRIGGER_GRACE_DAYS, NO_EMAIL_ACCOUNT } from "@/lib/campaigns/triggers";
 import { nextStepIndex } from "@/lib/campaigns/step-senders";
 import { applyInviteTimeouts, queueInviteWithdrawals } from "@/lib/campaigns/transitions";
 import { draftForStep, MAX_DRAFTS_PER_TICK, notifyDraftsWaiting } from "@/lib/campaigns/drafts";
@@ -36,7 +36,7 @@ const MAX_NEW_JOBS_PER_ACCOUNT_PER_TICK = 3;
 export const MAX_INSTANTLY_PUSHES_PER_TICK = 10;
 /** Steps that never touch LinkedIn: they run for any sender, at any hour. */
 const OFFLINE_ACTIONS: readonly string[] = ["handoff", "instantly"];
-export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
+export { NO_EMAIL_ACCOUNT };
 
 export async function scheduleCampaigns(now = new Date()) {
   const admin = createAdminClient();

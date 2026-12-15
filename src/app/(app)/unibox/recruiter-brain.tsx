@@ -28,7 +28,11 @@ export function BrainEvent({ detail }: { detail: Record<string, unknown> }) {
   if (!now) return null;
   const next = label(detail.next_play);
   const nextAt = typeof detail.next_at === "string" ? detail.next_at : null;
-  const lead = detail.trigger === "follow_up" ? (typeof detail.woken_by === "string" && WOKEN[detail.woken_by] ? `Follow-up brought forward: ${WOKEN[detail.woken_by]}.` : "Planned follow-up came due.") : null;
+  const sent = typeof detail.sent_count === "number" ? detail.sent_count : null;
+  const lead =
+    detail.trigger === "follow_up" ? (typeof detail.woken_by === "string" && WOKEN[detail.woken_by] ? `Follow-up brought forward: ${WOKEN[detail.woken_by]}.` : "Planned follow-up came due.")
+    : detail.trigger === "quiet" ? `Connected but quiet${sent ? ` after ${sent} message${sent === 1 ? "" : "s"}` : ""}.`
+    : null;
   return (
     <div className="mx-auto my-2 flex max-w-md items-start gap-2 px-2 text-xs text-muted-foreground">
       <Brain className="mt-0.5 size-3.5 shrink-0 text-brand" />

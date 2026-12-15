@@ -10,6 +10,7 @@
  * A reply while reply follow-ups run always ends the sequence, so automation
  * never talks over a live conversation.
  */
+import { WAITING_FOR_EMAIL } from "@/lib/instantly/step";
 import type { StepAction } from "@/lib/db/types";
 
 // Intent tracks are listed literally (not imported from ./intents) to avoid an import cycle.
@@ -79,6 +80,13 @@ export const TRACK_LABEL: Record<StepTrack, string> = {
 export const CHANNEL_TRACK: Record<ReplyChannel, TriggerTrack> = { linkedin: "linkedin_reply", email: "email_reply" };
 const REPLY_TRACKS: readonly StepTrack[] = ["linkedin_reply", "email_reply", "intent_interested", "intent_question", "intent_not_now", "intent_referral", "intent_not_interested"];
 const OPEN = ["pending", "in_progress", "waiting_connection"];
+/** Paused because an email step can't send (set by the scheduler, executor and Instantly push). */
+export const NO_EMAIL_ACCOUNT = "No email account selected for this campaign";
+/**
+ * Pauses that only hold up the "not accepted" email path. Accepting the
+ * invitation makes that path moot, so these don't block the accept steps.
+ */
+const EMAIL_HOLDS: readonly string[] = [WAITING_FOR_EMAIL, NO_EMAIL_ACCOUNT];
 /** Campaigns with trigger steps stay open this long after the last prospect finishes, so late events still fire. */
 export const TRIGGER_GRACE_DAYS = 14;
 
@@ -135,9 +143,11 @@ export function decideReply(args: { rule: ReplyRule; track: StepTrack; status: s
  * waiting for the connection continues the main sequence). A late acceptance
  * after the "not accepted" path still starts the accepted steps.
  */
-export function decideAccept(args: { rule: CampaignTriggers["on_accept"]; track: StepTrack; status: string; acceptedSteps: number; replied?: boolean }): "branch" | "resume" | "none" {
+export function decideAccept(args: { rule: CampaignTriggers["on_accept"]; track: StepTrack; status: string; acceptedSteps: number; replied?: boolean; lastError?: string | null }): "branch" | "resume" | "none" {
+  // A "not accepted" email step paused for want of an address or mailbox doesn't hold back a late acceptance.
+  const heldForEmail = args.track === "not_accepted" && args.status === "paused" && EMAIL_HOLDS.includes(args.lastError ?? "");
   // Someone who already answered (e.g. the Instantly email) isn't started on the accept steps.
-  const eligible = !args.replied && (args.track === "main" || args.track === "not_accepted") && (OPEN.includes(args.status) || args.status === "completed");
+  const eligible = !args.replied && (args.track === "main" || args.track === "not_accepted") && (OPEN.includes(args.status) || args.status === "completed" || heldForEmail);
   if (args.rule === "branch" && args.acceptedSteps > 0 && eligible) return "branch";
   return args.status === "waiting_connection" ? "resume" : "none";
 }

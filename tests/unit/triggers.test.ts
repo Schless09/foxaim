@@ -14,6 +14,12 @@ describe("trigger decisions", () => {
     expect(decideAccept({ rule: "branch", track: "main", status: "in_progress", acceptedSteps: 1 })).toBe("branch");
     // a late acceptance after the "not accepted" path still starts the accept steps
     expect(decideAccept({ rule: "branch", track: "not_accepted", status: "completed", acceptedSteps: 1 })).toBe("branch");
+    // ...and when the "not accepted" email step was paused for want of an address or mailbox
+    expect(decideAccept({ rule: "branch", track: "not_accepted", status: "paused", acceptedSteps: 1, lastError: "Waiting for an email address" })).toBe("branch");
+    expect(decideAccept({ rule: "branch", track: "not_accepted", status: "paused", acceptedSteps: 1, lastError: "No email account selected for this campaign" })).toBe("branch");
+    // but not other pauses, or an email hold on the main path
+    expect(decideAccept({ rule: "branch", track: "not_accepted", status: "paused", acceptedSteps: 1, lastError: "Sender removed from campaign" })).toBe("none");
+    expect(decideAccept({ rule: "branch", track: "main", status: "paused", acceptedSteps: 1, lastError: "Waiting for an email address" })).toBe("none");
     // never after a reply or once stopped
     expect(decideAccept({ rule: "branch", track: "linkedin_reply", status: "in_progress", acceptedSteps: 1 })).toBe("none");
     expect(decideAccept({ rule: "branch", track: "main", status: "replied", acceptedSteps: 1 })).toBe("none");
