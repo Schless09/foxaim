@@ -9,6 +9,7 @@ import { mpcEnabled } from "@/lib/mpc/gate";
 import { EmptyState, PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Badge } from "@/components/ui/badge";
 import { InterviewQueue, PassedList, SyncButton, type InterviewView } from "./interview-queue";
+import { ResumeChannels, ResumeInbox } from "./resume-inbox";
 
 export const metadata: Metadata = { title: "MPC'able Candidates" };
 // "Yes, MPC'able" builds the profile in the same request (two Gemini calls).
@@ -21,7 +22,7 @@ export default async function CandidatesPage() {
   if (!(await mpcEnabled(workspace.id))) notFound();
   const canDecide = hasRole(workspace.role, "member");
   const cols = "id, title, occurred_at, duration_seconds, recorded_by_name, interviewee_name, interviewee_email, share_url, summary_text, decision, decided_at";
-  const [{ data: pending }, { data: passed }, { data: candidates }] = await Promise.all([
+  const [{ data: pending }, { data: passed }, { data: candidates }, { data: inbox }, { data: settings }] = await Promise.all([
     supabase.from("mpc_interviews").select(cols).eq("workspace_id", workspace.id).eq("decision", "pending").order("occurred_at", { ascending: false }).limit(200),
     supabase.from("mpc_interviews").select(cols).eq("workspace_id", workspace.id).eq("decision", "not_mpc").order("decided_at", { ascending: false }).limit(50),
     supabase
@@ -31,6 +32,14 @@ export default async function CandidatesPage() {
       .neq("status", "archived")
       .order("updated_at", { ascending: false })
       .limit(300),
+    supabase
+      .from("mpc_resume_inbox")
+      .select("id, filename, posted_at, message_text, slack_permalink, resume_text")
+      .eq("workspace_id", workspace.id)
+      .eq("status", "unmatched")
+      .order("posted_at", { ascending: false })
+      .limit(100),
+    supabase.from("workspace_settings").select("mpc_resume_channels, mpc_slack_error").eq("workspace_id", workspace.id).single(),
   ]);
   const view = (r: Record<string, unknown>): InterviewView => ({
     id: r.id as string,
@@ -48,7 +57,7 @@ export default async function CandidatesPage() {
     <PageBody className="max-w-5xl space-y-6">
       <PageHeader
         title="MPC'able Candidates"
-        description="Every Fathom call with someone outside the team shows up here. Say whether they're MPC'able: yes builds their candidate profile, no hides the call."
+        description="Every Fathom call with someone outside the team shows up here. Say whether they're MPC'able: yes builds their candidate profile, no hides the call. Resumes come from Slack or a PDF upload on the candidate."
         actions={canDecide ? <SyncButton /> : null}
       />
 
@@ -56,7 +65,7 @@ export default async function CandidatesPage() {
         {pending?.length ? (
           <InterviewQueue items={pending.map(view)} canDecide={canDecide} />
         ) : (
-          <EmptyState className="m-5" icon={UserRoundSearch} title="Nothing to review" description="New Fathom calls are pulled in every hour, or press Sync from Fathom." />
+          <EmptyState className="m-5" icon={UserRoundSearch} title="Nothing to review" description="New Fathom calls are pulled in every hour, or press Sync." />
         )}
       </Section>
 
@@ -87,6 +96,31 @@ export default async function CandidatesPage() {
         ) : (
           <EmptyState className="m-5" title="No candidates yet" description="Say yes to an interview above to make someone a candidate." />
         )}
+      </Section>
+
+      {inbox?.length ? (
+        <Section title={`Resumes from Slack (${inbox.length})`} description="Files we couldn't match to exactly one candidate.">
+          <ResumeInbox
+            canEdit={canDecide}
+            candidates={(candidates ?? []).map((c) => ({ id: c.id as string, name: c.full_name as string }))}
+            items={inbox.map((r) => ({
+              id: r.id as string,
+              filename: r.filename as string,
+              postedAt: r.posted_at as string,
+              messageText: r.message_text as string | null,
+              permalink: r.slack_permalink as string | null,
+              preview: String(r.resume_text ?? "").slice(0, 160).replace(/\s+/g, " "),
+            }))}
+          />
+        </Section>
+      ) : null}
+
+      <Section title="Resume channels" description="Slack channels where resumes get posted.">
+        <ResumeChannels
+          canEdit={canDecide}
+          initial={((settings?.mpc_resume_channels as string[] | null) ?? []).join(", ")}
+          error={(settings?.mpc_slack_error as string | null) ?? null}
+        />
       </Section>
 
       {passed?.length ? (

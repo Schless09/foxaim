@@ -49,4 +49,15 @@ describe.skipIf(!dbEnabled)("MpcBrain tables", () => {
     await expect(asUser(pool, owner, (c) => c.query("update mpc_interviews set decision = 'not_mpc'"))).rejects.toThrow(/permission denied/);
     await expect(asUser(pool, owner, (c) => c.query("insert into mpc_candidates (workspace_id, full_name) values ($1, 'x')", [ws]))).rejects.toThrow(/permission denied/);
   });
+
+  it("keeps each Slack file once per workspace, readable by members only, and accepts slack as a source", async () => {
+    const ins = "insert into mpc_resume_inbox (workspace_id, slack_file_id, slack_channel, slack_ts, filename, resume_text, posted_at) values ($1, 'F1', 'C1', '1.0', 'cv.pdf', 'text', now())";
+    await pool.query(ins, [ws]);
+    await expect(pool.query(ins, [ws])).rejects.toThrow(/unique/);
+    expect((await asUser(pool, owner, (c) => c.query("select status from mpc_resume_inbox"))).rows).toEqual([{ status: "unmatched" }]);
+    await expect(asUser(pool, owner, (c) => c.query("update mpc_resume_inbox set status = 'dismissed'"))).rejects.toThrow(/permission denied/);
+    const cand = (await pool.query("insert into mpc_candidates (workspace_id, full_name, source) values ($1, 'Slack Person', 'slack') returning id", [ws])).rows[0].id;
+    await pool.query("insert into mpc_context_items (workspace_id, candidate_id, kind, source, external_id, content_text) values ($1, $2, 'resume', 'slack', 'F1', 'text')", [ws, cand]);
+    expect((await pool.query("select mpc_resume_channels from workspace_settings where workspace_id = $1", [ws])).rows[0].mpc_resume_channels).toEqual([]);
+  });
 });

@@ -48,7 +48,7 @@ export class FathomClient {
   ) {}
 
   static fromEnv(): FathomClient | null {
-    const key = env().FATHOM_API_KEY;
+    const key = env().RECRUITCHA_FATHOM_API_KEY || env().FATHOM_API_KEY;
     return key ? new FathomClient(key) : null;
   }
 

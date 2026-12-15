@@ -8,6 +8,7 @@ import { enforceRateLimit } from "@/lib/rate-limit";
 import { mpcEnabled } from "@/lib/mpc/gate";
 import { makeCandidateFromInterview, rebuildCandidateProfile, syncFathomInterviews } from "@/lib/mpc/interviews";
 import { MPC_CANDIDATE_STATUSES } from "@/lib/mpc/types";
+import { attachInboxResume, resolveSlackChannels, syncSlackResumes } from "@/lib/mpc/resumes";
 
 async function mpcWorkspace() {
   const ctx = await requireWorkspace("member");
@@ -20,14 +21,46 @@ const refresh = (candidateId?: string) => {
   if (candidateId) revalidatePath(`/candidates/${candidateId}`);
 };
 
-/** Pulls new calls from Fathom now (the hourly cron does the same). */
+/** Pulls new calls from Fathom and new resumes from Slack now (the hourly cron does the same). */
 export const syncMpcInterviews = action(z.object({}), async () => {
   const { workspace, user } = await mpcWorkspace();
   await enforceRateLimit(`mpc-sync:${user.id}`, 5, 60);
   const r = await syncFathomInterviews(workspace.id);
-  if (r.error) throw new UserFacingError(`Fathom: ${r.error}`);
+  const resumes = await syncSlackResumes(workspace.id).catch((e) => ({ files: 0, attached: 0, waiting: 0, candidates: [] as string[], error: (e as Error).message }));
+  for (const id of resumes.candidates) await rebuildCandidateProfile({ workspaceId: workspace.id, candidateId: id });
   refresh();
-  return r;
+  if (r.error) throw new UserFacingError(`Fathom: ${r.error}`);
+  return { saved: r.saved, resumes: resumes.files, attached: resumes.attached, slackError: resumes.error ?? null };
+});
+
+/** Which Slack channels resumes are read from (names or IDs). */
+export const setMpcResumeChannels = action(z.object({ channels: z.string().max(1000) }), async ({ channels }) => {
+  const { workspace } = await mpcWorkspace();
+  const names = channels.split(/[\s,]+/).filter(Boolean).slice(0, 20);
+  const r = names.length ? await resolveSlackChannels(names) : { ids: [], missing: [] as string[] };
+  if ("error" in r && r.error) throw new UserFacingError(`Slack: ${r.error}${r.error === "missing_scope" ? " (the Slack app needs channels:read and groups:read)" : ""}`);
+  if (r.missing.length) throw new UserFacingError(`Couldn't find ${r.missing.map((m) => `#${m}`).join(", ")}. Invite the FoxAim app to private channels first.`);
+  await createAdminClient().from("workspace_settings").update({ mpc_resume_channels: r.ids, mpc_slack_error: null }).eq("workspace_id", workspace.id);
+  refresh();
+  return { channels: r.ids.length };
+});
+
+/** Attaches a Slack resume from the inbox to a candidate and rebuilds their profile. */
+export const attachMpcInboxResume = action(z.object({ inboxId: z.string().uuid(), candidateId: z.string().uuid() }), async ({ inboxId, candidateId: id }) => {
+  const { workspace, user } = await mpcWorkspace();
+  await enforceRateLimit(`mpc-build:${user.id}`, 20, 60);
+  await loadCandidate(id, workspace.id);
+  await attachInboxResume({ workspaceId: workspace.id, inboxId, candidateId: id });
+  const built = await rebuildCandidateProfile({ workspaceId: workspace.id, candidateId: id });
+  refresh(id);
+  return { rebuilt: built.ok };
+});
+
+export const dismissMpcInboxResume = action(z.object({ inboxId: z.string().uuid() }), async ({ inboxId }) => {
+  const { workspace } = await mpcWorkspace();
+  await createAdminClient().from("mpc_resume_inbox").update({ status: "dismissed" }).eq("workspace_id", workspace.id).eq("id", inboxId).eq("status", "unmatched");
+  refresh();
+  return { dismissed: true };
 });
 
 /** The recruiter's answer to "Is this person MPC'able?". Yes builds the candidate and profile. */

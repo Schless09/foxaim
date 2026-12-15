@@ -23,6 +23,21 @@ Only workspaces with `workspace_settings.mpc_enabled` see it. Today that is Recr
      `mpc_context_items` row, links the interview, and builds the profile.
    - **No**: remembered, so the call never asks again. Undo puts it back in the queue.
 
+## Resumes
+
+- **Upload** on the candidate page: PDF (`unpdf`), Word `.docx` (`mammoth`) or text. The text
+  is saved and the profile rebuilds straight away (`/api/mpc/resume`). Pasting text also works.
+- **Slack**: list the channels on the candidates page (`workspace_settings.mpc_resume_channels`).
+  Every hour, and on Sync, `syncSlackResumes` reads new PDF and Word files posted there.
+  - Files are matched by `matchResume`, which is strict on purpose: an email in the resume or
+    message that is a candidate's email, else a candidate's full name (two words or more) in the
+    file name, the message or the top of the resume. Exactly one match is attached and the
+    profile rebuilt. Anything else waits in **Resumes from Slack** with a "Whose resume?" picker.
+  - A resume posted before the call was marked MPC'able is claimed when the candidate is made.
+  - Each file is read once (`mpc_resume_inbox`, unique by Slack file ID).
+  - The Slack app needs `channels:history`, `groups:history`, `channels:read`, `groups:read` and
+    `files:read`, and has to be invited to private channels.
+
 ## Profile
 
 `src/lib/mpc/profile-build.ts` runs Gemini in two parallel parts, background and wants, using
@@ -40,6 +55,7 @@ becomes a "to confirm" item on the candidate page. The guard never writes a fact
 ## Roadmap
 
 1. [x] Foundation: Fathom intake, candidates, Gemini profile, dealbreaker guard.
+   - Resumes: PDF and Word upload, and Slack resume channels.
    - Still to do: the Atlas resume, calls and notes import, and copying the 15 SaaS candidates.
 2. [ ] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily cron.
 3. [ ] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
@@ -52,6 +68,7 @@ becomes a "to confirm" item on the candidate page. The guard never writes a fact
 ## Env
 
 - `GEMINI_API_KEY` (set).
-- `FATHOM_API_KEY` (needed for intake).
+- `RECRUITCHA_FATHOM_API_KEY` (or `FATHOM_API_KEY`) for intake.
+- `SLACK_BOT_TOKEN` (set) for resume channels.
 - `CRUSTDATA_API_KEY` (needed from step 4).
 - `HARVEST_API_KEY` (set).

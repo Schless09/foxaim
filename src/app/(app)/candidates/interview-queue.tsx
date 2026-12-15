@@ -31,12 +31,14 @@ export function SyncButton() {
         start(async () => {
           const r = await syncMpcInterviews({});
           if (!r.ok) return void toast.error(r.error ?? "Sync failed");
-          toast.success(r.data.saved ? `${r.data.saved} call${r.data.saved === 1 ? "" : "s"} synced` : "No new calls");
+          const parts = [r.data.saved ? `${r.data.saved} call${r.data.saved === 1 ? "" : "s"}` : null, r.data.resumes ? `${r.data.resumes} resume${r.data.resumes === 1 ? "" : "s"} (${r.data.attached} matched)` : null].filter(Boolean);
+          toast.success(parts.length ? `Synced ${parts.join(", ")}` : "Nothing new");
+          if (r.data.slackError) toast.error(`Slack: ${r.data.slackError}`);
           router.refresh();
         })
       }
     >
-      {pending ? <Loader2 className="animate-spin" /> : <RefreshCw />} Sync from Fathom
+      {pending ? <Loader2 className="animate-spin" /> : <RefreshCw />} Sync
     </Button>
   );
 }

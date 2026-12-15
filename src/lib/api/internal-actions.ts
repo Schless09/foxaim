@@ -163,4 +163,7 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   rebuildMpcProfile: { reason: "Rebuilds an MPC candidate's profile with Gemini.", later: true },
   saveMpcResume: { reason: "Stores an MPC candidate's resume text.", later: true },
   setMpcCandidateStatus: { reason: "Marks an MPC candidate off market, placed, withdrawn or archived.", later: true },
+  setMpcResumeChannels: { reason: "Workspace setup: which Slack channels MpcBrain reads resumes from." },
+  attachMpcInboxResume: { reason: "Files a Slack resume under an MPC candidate and rebuilds the profile.", later: true },
+  dismissMpcInboxResume: { reason: "Hides a Slack file that isn't a candidate's resume.", later: true },
 };

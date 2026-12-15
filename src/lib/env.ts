@@ -50,6 +50,8 @@ const schema = z.object({
   HARVEST_API_KEY: z.string().optional(),
   /** Fathom API key (api.fathom.ai): MpcBrain pulls interview calls and transcripts. Optional. */
   FATHOM_API_KEY: z.string().optional(),
+  /** Same as FATHOM_API_KEY (the name it has on Vercel); either works. */
+  RECRUITCHA_FATHOM_API_KEY: z.string().optional(),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
   /**

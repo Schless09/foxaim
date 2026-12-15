@@ -175,8 +175,8 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
         </Section>
       )}
 
-      <Section title="Resume" description="Paste the resume text. Rebuild the profile after saving.">
-        <ResumeEditor candidateId={id} initial={(c.resume_text as string | null) ?? ""} canEdit={canEdit} />
+      <Section title="Resume" description="Upload a PDF or Word file (the profile rebuilds), or paste the text. Resumes posted in the resume channels are attached automatically.">
+        <ResumeEditor candidateId={id} initial={(c.resume_text as string | null) ?? ""} canEdit={canEdit} filename={(c.resume_filename as string | null) ?? null} />
       </Section>
 
       <Section title="Calls and notes">

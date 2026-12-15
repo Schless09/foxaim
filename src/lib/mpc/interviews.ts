@@ -9,6 +9,7 @@ import { logger } from "@/lib/logger";
 import { FathomClient, FathomError, pickInterviewee, transcriptToText, type FathomMeeting } from "@/lib/fathom/client";
 import { buildMpcCandidateProfile, MpcProfileError } from "@/lib/mpc/profile-build";
 import { mergeBuiltMpcCandidateProfile } from "@/lib/mpc/candidateProfile";
+import { claimInboxResumeFor, syncSlackResumes } from "@/lib/mpc/resumes";
 
 /** First sync looks this far back. */
 export const MPC_FATHOM_LOOKBACK_DAYS = 90;
@@ -45,7 +46,7 @@ export async function syncFathomInterviews(
   opts: { client?: FathomClient | null; admin?: Admin; deadline?: number; now?: Date } = {},
 ): Promise<{ fetched: number; saved: number; error?: string }> {
   const client = opts.client === undefined ? FathomClient.fromEnv() : opts.client;
-  if (!client) return { fetched: 0, saved: 0, error: "FATHOM_API_KEY is not set" };
+  if (!client) return { fetched: 0, saved: 0, error: "RECRUITCHA_FATHOM_API_KEY is not set" };
   const admin = opts.admin ?? createAdminClient();
   const now = opts.now ?? new Date();
   const { data: settings } = await admin.from("workspace_settings").select("mpc_fathom_synced_at").eq("workspace_id", workspaceId).single();
@@ -84,14 +85,21 @@ export async function syncFathomInterviews(
   return { fetched, saved };
 }
 
-/** Hourly cron: every workspace with MPC on. */
-export async function runMpcFathomSync(opts: { deadline?: number } = {}) {
+/** Hourly cron, every workspace with MPC on: new Fathom calls, then new Slack resumes (rebuilding the profiles they land on). */
+export async function runMpcSync(opts: { deadline?: number } = {}) {
   const admin = createAdminClient();
   const { data } = await admin.from("workspace_settings").select("workspace_id").eq("mpc_enabled", true);
   const out: Record<string, unknown> = {};
   for (const w of data ?? []) {
+    const ws = w.workspace_id as string;
     if (opts.deadline && Date.now() > opts.deadline) break;
-    out[w.workspace_id as string] = await syncFathomInterviews(w.workspace_id as string, { admin, deadline: opts.deadline });
+    const interviews = await syncFathomInterviews(ws, { admin, deadline: opts.deadline });
+    const resumes = await syncSlackResumes(ws, { admin, deadline: opts.deadline }).catch((e) => ({ error: (e as Error).message, candidates: [] as string[] }));
+    for (const id of resumes.candidates) {
+      if (opts.deadline && Date.now() > opts.deadline) break;
+      await rebuildCandidateProfile({ workspaceId: ws, candidateId: id, admin });
+    }
+    out[ws] = { interviews, resumes };
   }
   return out;
 }
@@ -157,6 +165,10 @@ export async function makeCandidateFromInterview(args: { workspaceId: string; in
     .update({ decision: "mpc", decided_by: args.userId, decided_at: new Date().toISOString(), candidate_id: candidateId })
     .eq("id", args.interviewId);
 
+  // A resume someone dropped in Slack before the call was marked MPC'able.
+  await claimInboxResumeFor({ workspaceId: args.workspaceId, candidateId, admin }).catch((e) =>
+    logger.warn("mpc.claim_resume_failed", { candidateId, error: (e as Error).message }),
+  );
   await rebuildCandidateProfile({ workspaceId: args.workspaceId, candidateId, admin });
   return { candidateId };
 }
