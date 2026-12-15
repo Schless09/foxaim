@@ -9,6 +9,7 @@ import { mpcEnabled } from "@/lib/mpc/gate";
 import { atlasSummary, makeCandidateFromInterview, rebuildCandidateProfile, syncFathomInterviews } from "@/lib/mpc/interviews";
 import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
 import { MPC_CANDIDATE_STATUSES } from "@/lib/mpc/types";
+import { runSearch, syncCandidateSearches } from "@/lib/mpc/searches";
 import { attachInboxResume, resolveSlackChannels, syncSlackResumes } from "@/lib/mpc/resumes";
 
 async function mpcWorkspace() {
@@ -126,6 +127,8 @@ export const setMpcCandidateStatus = action(
     const { workspace } = await mpcWorkspace();
     await loadCandidate(id, workspace.id);
     await createAdminClient().from("mpc_candidates").update({ status }).eq("id", id);
+    // Placed or off market: their searches pause once no looking candidate needs them.
+    await syncCandidateSearches({ workspaceId: workspace.id, candidateId: id, runNew: false });
     refresh(id);
     return { status };
   },
@@ -149,3 +152,19 @@ export const importMpcFromAtlas = action(
     return { summary, rebuilt: built.ok, error: built.ok ? null : built.error };
   },
 );
+
+/** Re-points the candidate at their shared searches and reads Wilbur's job boards for them now. */
+export const runMpcMatching = action(z.object({ candidateId: z.string().uuid() }), async ({ candidateId: id }) => {
+  const { workspace, user } = await mpcWorkspace();
+  await enforceRateLimit(`mpc-match:${user.id}`, 6, 60);
+  await loadCandidate(id, workspace.id);
+  const admin = createAdminClient();
+  const { searches, note } = await syncCandidateSearches({ workspaceId: workspace.id, candidateId: id, admin, runNew: false });
+  if (!searches.length) throw new UserFacingError(note || "No searches for this candidate yet: confirm the roles and location they want.");
+  const results = [];
+  for (const search of searches) results.push(await runSearch(admin, search));
+  refresh(id);
+  const failed = results.filter((r) => !r.ok);
+  if (failed.length === results.length) throw new UserFacingError(`Couldn't read jobs: ${failed[0].error}`);
+  return { searches: results.length, jobs: results.reduce((n, r) => n + r.found, 0), failed: failed.length };
+});

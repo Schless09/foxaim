@@ -167,4 +167,5 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   attachMpcInboxResume: { reason: "Files a Slack resume under an MPC candidate and rebuilds the profile.", later: true },
   dismissMpcInboxResume: { reason: "Hides a Slack file that isn't a candidate's resume.", later: true },
   importMpcFromAtlas: { reason: "Pulls an MPC candidate's Atlas resume, calls and notes, then rebuilds the profile.", later: true },
+  runMpcMatching: { reason: "Reads Wilbur job boards for one MPC candidate's shared searches now (the daily sweep does the same).", later: true },
 };

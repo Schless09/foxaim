@@ -170,13 +170,13 @@ export function createFakeDb(seed: Record<string, Row[]> = {}): FakeDb {
         filters.push((r) => likeMatch(String(r[c] ?? ""), v));
         return b;
       },
-      /** Supports "col.ilike.pattern,col2.eq.value,col3.gte.value" lists. */
+      /** Supports "col.ilike.pattern,col2.eq.value,col3.gte.value,col4.lt.value,col5.is.null" lists. */
       or(expr: string) {
         const parts = expr.split(",").map((p) => {
           const [col, op, ...rest] = p.split(".");
           return { col, op, val: rest.join(".") };
         });
-        filters.push((r) => parts.some(({ col, op, val }) => (op === "ilike" ? likeMatch(String(r[col] ?? ""), val) : op === "eq" ? String(r[col]) === val : op === "gte" ? r[col] != null && String(r[col]) >= val : false)));
+        filters.push((r) => parts.some(({ col, op, val }) => (op === "ilike" ? likeMatch(String(r[col] ?? ""), val) : op === "eq" ? String(r[col]) === val : op === "gte" ? r[col] != null && String(r[col]) >= val : op === "lt" ? r[col] != null && String(r[col]) < val : op === "is" && val === "null" ? r[col] == null : false)));
         return b;
       },
       single() {

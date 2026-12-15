@@ -60,4 +60,29 @@ describe.skipIf(!dbEnabled)("MpcBrain tables", () => {
     await pool.query("insert into mpc_context_items (workspace_id, candidate_id, kind, source, external_id, content_text) values ($1, $2, 'resume', 'slack', 'F1', 'text')", [ws, cand]);
     expect((await pool.query("select mpc_resume_channels from workspace_settings where workspace_id = $1", [ws])).rows[0].mpc_resume_channels).toEqual([]);
   });
+
+  it("shares one search per key, keeps jobs once per search, and hides company stages from members", async () => {
+    const cand = (await pool.query("insert into mpc_candidates (workspace_id, full_name) values ($1, 'Searcher') returning id", [ws])).rows[0].id;
+    const ins = "insert into mpc_shared_searches (workspace_id, search_key, role_kind, role_family, role_track, market_kind, metro_id) values ($1, 'k1', 'family', 'software_engineering', 'ic', 'metro', 'sf_oakland') returning id";
+    const search = (await pool.query(ins, [ws])).rows[0].id;
+    await expect(pool.query(ins, [ws])).rejects.toThrow(/unique/);
+    await pool.query(ins, [otherWs]);
+    await pool.query("insert into mpc_candidate_searches (workspace_id, candidate_id, search_id) values ($1, $2, $3)", [ws, cand, search]);
+    // Another workspace can't link to this search.
+    const otherCand = (await pool.query("insert into mpc_candidates (workspace_id, full_name) values ($1, 'Other') returning id", [otherWs])).rows[0].id;
+    await expect(pool.query("insert into mpc_candidate_searches (workspace_id, candidate_id, search_id) values ($1, $2, $3)", [otherWs, otherCand, search])).rejects.toThrow(/foreign key/);
+    const job = "insert into mpc_search_jobs (workspace_id, search_id, warehouse_job_id, title) values ($1, $2, 'handy:1', 'Backend Engineer')";
+    await pool.query(job, [ws, search]);
+    await expect(pool.query(job, [ws, search])).rejects.toThrow(/unique/);
+    expect((await pool.query("select job_terms from mpc_search_jobs")).rows[0].job_terms).toEqual({});
+    await pool.query("insert into mpc_company_stages (company_key, stage, state) values ('acme.com', 'series_a', 'known')");
+    expect((await asUser(pool, owner, (c) => c.query("select search_key from mpc_shared_searches"))).rows).toEqual([{ search_key: "k1" }]);
+    expect((await asUser(pool, owner, (c) => c.query("select title from mpc_search_jobs"))).rows).toEqual([{ title: "Backend Engineer" }]);
+    await expect(asUser(pool, owner, (c) => c.query("select * from mpc_company_stages"))).rejects.toThrow(/permission denied/);
+    await expect(asUser(pool, owner, (c) => c.query("update mpc_shared_searches set status = 'paused'"))).rejects.toThrow(/permission denied/);
+    // Deleting the candidate drops their links; the search and its jobs stay.
+    await pool.query("delete from mpc_candidates where id = $1", [cand]);
+    expect((await pool.query("select count(*)::int as n from mpc_candidate_searches")).rows[0].n).toBe(0);
+    expect((await pool.query("select count(*)::int as n from mpc_search_jobs")).rows[0].n).toBe(1);
+  });
 });
