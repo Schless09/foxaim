@@ -320,6 +320,14 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
   };
   // Starts from the shared draft (a quick reply or soft reject picked in Slack).
   const [text, setText] = useState(c.draft_body ?? "");
+  // Follow the shared draft as it changes (a send or a new play clears or replaces it), unless
+  // someone has typed over it: otherwise a stale draft lingers after it was sent another way.
+  const seed = c.draft_body ?? "";
+  const [seen, setSeen] = useState(seed);
+  if (seed !== seen) {
+    setSeen(seed);
+    setText((t) => (t === seen ? seed : t));
+  }
   const [nonce, setNonce] = useState(() => crypto.randomUUID());
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState<DraftView | null>(null);
@@ -537,7 +545,11 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
             <p className="text-center text-xs text-muted-foreground">{account?.display_name ?? "This account"} isn&apos;t connected. <Link href="/accounts" className="underline">Reconnect it</Link> to reply.</p>
           ) : draft ? (
             // A pending AI draft is the composer; discarding it brings the blank one back.
-            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => { void loadDraft(); void load(); router.refresh(); }} />
+            <DraftCard key={`${draft.id}:${draft.ai_body}`} draft={draft} compact onDone={() => {
+              // The AI draft replaced the shared one: don't let the old text reappear behind it.
+              setText((t) => (t === seen ? "" : t));
+              void loadDraft(); void load(); router.refresh();
+            }} />
           ) : (
             <div className="rounded-xl border bg-background focus-within:ring-2 focus-within:ring-ring/30">
               <ReplyTools conversationId={c.id} options={options} showAi={false} onCompose={(d) => setText(d.body)} />
