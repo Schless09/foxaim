@@ -156,4 +156,11 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   routeInstantlyMailboxes: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },
   removeInstantlyRoute: { reason: "Platform operator setup: Instantly keys are shared by the deployment." },
   updateAiKnowledge: { reason: "Changes what every AI-written message may say; needs a write scope and a review flow first.", later: true },
+
+  // MpcBrain (MPC'able Candidates): Recruitcha-only for now; exposed once the candidate model settles.
+  syncMpcInterviews: { reason: "MpcBrain intake: pulls Fathom calls for the recruiter to review.", later: true },
+  decideMpcInterview: { reason: "The recruiter's MPC'able yes/no on a call; builds a candidate.", later: true },
+  rebuildMpcProfile: { reason: "Rebuilds an MPC candidate's profile with Gemini.", later: true },
+  saveMpcResume: { reason: "Stores an MPC candidate's resume text.", later: true },
+  setMpcCandidateStatus: { reason: "Marks an MPC candidate off market, placed, withdrawn or archived.", later: true },
 };
