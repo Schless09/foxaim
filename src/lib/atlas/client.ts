@@ -62,6 +62,25 @@ export class AtlasClient {
     throw new AtlasError(`Atlas ${method} ${path.split("?")[0]} failed (${res.status})${detail ? `: ${detail}` : ""}`, res.status, res.status === 429 || res.status >= 500);
   }
 
+  /** A read of Atlas's own API (`data` of the envelope). Path is under /api/v1. */
+  async get<T>(path: string, query: Record<string, string | number> = {}): Promise<T> {
+    const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString();
+    const { json } = await this.call<{ data?: T }>("GET", `${path}${q ? `?${q}` : ""}`);
+    return json.data as T;
+  }
+
+  /** Raw bytes from a signed download link (an Atlas file's /download url). */
+  async download(url: string): Promise<Uint8Array> {
+    let res: Response;
+    try {
+      res = await this.fetcher(url, { signal: AbortSignal.timeout(30_000) });
+    } catch (e) {
+      throw new AtlasError(`Atlas file download failed: ${(e as Error).message}`, null, true);
+    }
+    if (!res.ok) throw new AtlasError(`Atlas file download failed (${res.status})`, res.status, res.status >= 500);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
   /** Cheap authenticated read to validate the key. */
   async ping() {
     await this.call("GET", "/people?page=1&pageSize=1");

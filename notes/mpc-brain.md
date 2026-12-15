@@ -38,6 +38,26 @@ Only workspaces with `workspace_settings.mpc_enabled` see it. Today that is Recr
   - The Slack app needs `channels:history`, `groups:history`, `channels:read`, `groups:read` and
     `files:read`, and has to be invited to private channels.
 
+## Atlas
+
+`src/lib/mpc/atlas-import.ts` imports a candidate's Atlas record with the workspace's Atlas
+connection. It runs on every "Yes, MPC'able" and from **Import from Atlas** on the candidate page.
+
+- **Finding them**: the saved `atlas_person_id`, else their email(s) or LinkedIn URL (Atlas has no
+  name search), else an email or LinkedIn URL the recruiter types. Two candidates can't share one
+  Atlas person.
+- **Calls**: up to 10 calls with the candidate (client and internal calls are skipped). Each call
+  is filed with its AI summary and manual note before the transcript. An Atlas call within
+  20 minutes of a Fathom call is the same call, so Fathom's copy is kept.
+- **Notes**: Atlas notes are filed as one item.
+- **Resume**: their newest Atlas resume file. A resume the recruiter uploaded is kept. With no
+  file, their Atlas work history stands in.
+- A piece that fails (one transcript, the resume download) is reported, not fatal.
+- The key needs People, Files and Meetings access; Notes is optional.
+
+The profile build reads notes and summaries first, then transcripts newest first, because it
+only reads the first 20,000 characters.
+
 ## Profile
 
 `src/lib/mpc/profile-build.ts` runs Gemini in two parallel parts, background and wants, using
@@ -56,7 +76,7 @@ becomes a "to confirm" item on the candidate page. The guard never writes a fact
 
 1. [x] Foundation: Fathom intake, candidates, Gemini profile, dealbreaker guard.
    - Resumes: PDF and Word upload, and Slack resume channels.
-   - Still to do: the Atlas resume, calls and notes import, and copying the 15 SaaS candidates.
+   - Atlas import: resume, calls and notes.
 2. [ ] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily cron.
 3. [ ] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
 4. [ ] Hiring managers: Wilbur cache, then saved cache, then Crustdata, then Harvest. About 3 per company and desk, linked to `people`.

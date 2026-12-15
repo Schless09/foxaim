@@ -10,6 +10,8 @@ import { FathomClient, FathomError, pickInterviewee, transcriptToText, type Fath
 import { buildMpcCandidateProfile, MpcProfileError } from "@/lib/mpc/profile-build";
 import { mergeBuiltMpcCandidateProfile } from "@/lib/mpc/candidateProfile";
 import { claimInboxResumeFor, syncSlackResumes } from "@/lib/mpc/resumes";
+import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
+import { atlasClientFor } from "@/lib/atlas/sync";
 
 /** First sync looks this far back. */
 export const MPC_FATHOM_LOOKBACK_DAYS = 90;
@@ -169,8 +171,20 @@ export async function makeCandidateFromInterview(args: { workspaceId: string; in
   await claimInboxResumeFor({ workspaceId: args.workspaceId, candidateId, admin }).catch((e) =>
     logger.warn("mpc.claim_resume_failed", { candidateId, error: (e as Error).message }),
   );
+  // Their Atlas record (resume, other calls, notes), when the workspace has Atlas connected.
+  let atlas: string | null = null;
+  const conn = await atlasClientFor(args.workspaceId).catch(() => null);
+  if (conn) {
+    try {
+      const r = await importAtlasForCandidate({ workspaceId: args.workspaceId, candidateId, admin, client: conn.client });
+      atlas = atlasSummary(r);
+    } catch (e) {
+      atlas = `Atlas: ${(e as Error).message}`;
+      logger.info("mpc.atlas_import_skipped", { candidateId, error: (e as Error).message });
+    }
+  }
   await rebuildCandidateProfile({ workspaceId: args.workspaceId, candidateId, admin });
-  return { candidateId };
+  return { candidateId, atlas };
 }
 
 /** Rebuilds a candidate's profile from their resume and every transcript on file (newest first). */
@@ -184,7 +198,11 @@ export async function rebuildCandidateProfile(args: { workspaceId: string; candi
     .eq("candidate_id", args.candidateId)
     .in("kind", ["transcript", "call_note", "recruiter_note", "atlas_note", "resume"])
     .order("occurred_at", { ascending: false, nullsFirst: false });
-  const calls = (items ?? []).filter((i) => i.kind !== "resume");
+  // Notes and summaries first, then transcripts newest first: the build reads the first 20,000
+  // characters, and one long call shouldn't push everything else out.
+  const calls = (items ?? [])
+    .filter((i) => i.kind !== "resume")
+    .sort((a, b) => Number(a.kind === "transcript") - Number(b.kind === "transcript") || String(b.occurred_at ?? "").localeCompare(String(a.occurred_at ?? "")));
   const transcriptText = calls.map((i) => `=== ${i.title || i.kind}${i.occurred_at ? ` (${String(i.occurred_at).slice(0, 10)})` : ""} ===\n${i.content_text}`).join("\n\n");
   const resumeText = (cand.resume_text as string | null) || (items ?? []).find((i) => i.kind === "resume")?.content_text || "";
   try {
@@ -209,4 +227,15 @@ export async function rebuildCandidateProfile(args: { workspaceId: string; candi
     await admin.from("mpc_candidates").update({ profile_error: message.slice(0, 500) }).eq("id", args.candidateId);
     return { ok: false as const, error: message };
   }
+}
+
+/** One line for the recruiter on what came from Atlas. */
+export function atlasSummary(r: { resume: string; calls: number; notes: number; failures: string[] }): string {
+  const parts = [
+    r.resume === "file" ? "resume" : r.resume === "atlas_profile" ? "work history (no resume file)" : null,
+    r.calls ? `${r.calls} call${r.calls === 1 ? "" : "s"}` : null,
+    r.notes ? `${r.notes} note${r.notes === 1 ? "" : "s"}` : null,
+  ].filter(Boolean);
+  const got = parts.length ? `Atlas: added ${parts.join(", ")}` : "Atlas: nothing new";
+  return r.failures.length ? `${got}. Couldn't read: ${r.failures[0]}` : got;
 }

@@ -61,7 +61,10 @@ export function InterviewQueue({ items, canDecide }: { items: InterviewView[]; c
     if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
     setHidden((h) => new Set(h).add(id));
     if (decision === "mpc" && r.data.candidateId) {
-      toast.success("Candidate created", { action: { label: "Open", onClick: () => router.push(`/candidates/${r.data.candidateId}`) } });
+      toast.success("Candidate created", {
+        description: r.data.atlas ?? undefined,
+        action: { label: "Open", onClick: () => router.push(`/candidates/${r.data.candidateId}`) },
+      });
     }
     router.refresh();
   };
