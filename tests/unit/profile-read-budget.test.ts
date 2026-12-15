@@ -100,6 +100,23 @@ describe("hourly sync keeps LinkedIn reads inside sending hours", () => {
     expect(checkPending).not.toHaveBeenCalled();
   });
 
+  it("goes least recently read first and stops at its time budget", async () => {
+    vi.setSystemTime(new Date("2026-12-07T18:00:00Z")); // Monday 10:00 Pacific
+    db.tables.linkedin_accounts[0].pending_invites_checked_at = "2026-12-07T10:00:00Z";
+    db.tables.linkedin_accounts.push({ ...db.tables.linkedin_accounts[0], id: "acc2", unipile_account_id: "u2", pending_invites_checked_at: "2026-12-06T10:00:00Z" });
+    db.tables.account_settings.push({ ...db.tables.account_settings[0], account_id: "acc2" });
+    const { runPeriodicSync } = await import("@/lib/sync/periodic");
+    // The budget runs out after the first account.
+    reconcileRelations.mockImplementation(async () => {
+      vi.setSystemTime(new Date("2026-12-07T18:05:00Z"));
+      return { newCount: 0 };
+    });
+    const s = await runPeriodicSync({ deadline: new Date("2026-12-07T18:03:00Z").getTime() });
+    expect(reconcileRelations).toHaveBeenCalledTimes(1);
+    expect(reconcileRelations.mock.calls[0][0]).toMatchObject({ id: "acc2" });
+    expect(s).toMatchObject({ accounts: 1, deferred: 1 });
+  });
+
   it("skips on days off", async () => {
     await runAt("2026-12-05T18:00:00Z"); // Saturday 10:00 Pacific
     expect(reconcileRelations).not.toHaveBeenCalled();

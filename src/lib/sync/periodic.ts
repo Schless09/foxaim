@@ -16,11 +16,25 @@ import { reconcileInstantly } from "@/lib/instantly/inbox";
  * only inside the account's sending hours, and the profile reads they make
  * count toward its daily action limit.
  */
-export async function runPeriodicSync() {
+/** Time the LinkedIn accounts get in one run; the rest of the run (mailboxes, cleanup, MpcBrain) needs the remainder of the cron's 300s. */
+export const ACCOUNT_SYNC_BUDGET_MS = 180_000;
+
+export async function runPeriodicSync({ deadline = Date.now() + ACCOUNT_SYNC_BUDGET_MS }: { deadline?: number } = {}) {
   const admin = createAdminClient();
-  const { data: accounts } = await admin.from("linkedin_accounts").select("*").is("deleted_at", null).neq("status", "removed");
-  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0, profileReads: 0, pendingInviteReads: 0 };
+  // Each account takes tens of seconds (several LinkedIn reads), so one run may not reach them all.
+  // Least recently read first: an account cut off this hour goes first next hour.
+  const { data: accounts } = await admin
+    .from("linkedin_accounts")
+    .select("*")
+    .is("deleted_at", null)
+    .neq("status", "removed")
+    .order("pending_invites_checked_at", { ascending: true, nullsFirst: true });
+  const summary = { accounts: 0, mailboxes: 0, newConnections: 0, profileChecks: 0, profileReads: 0, pendingInviteReads: 0, deferred: 0 };
   for (const a of (accounts ?? []) as LinkedInAccount[]) {
+    if (Date.now() >= deadline) {
+      summary.deferred++;
+      continue;
+    }
     summary.accounts++;
     await refreshAccountStatus(a);
     const { data: fresh } = await admin.from("linkedin_accounts").select("*").eq("id", a.id).single();
@@ -67,6 +81,7 @@ export async function runPeriodicSync() {
     return null;
   });
   await cleanup();
+  if (summary.deferred) logger.warn("sync.accounts_deferred", { deferred: summary.deferred, reason: "time budget reached; they go first next run" });
   logger.info("sync.periodic", { ...summary, instantly });
   return summary;
 }
