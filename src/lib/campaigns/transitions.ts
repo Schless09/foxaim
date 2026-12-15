@@ -17,8 +17,8 @@ import type { ReplyClassification } from "@/lib/ai/reply-classifier";
 import { supersede } from "./drafts";
 import { requestInstantlyRemoval } from "@/lib/instantly/cross-stop";
 
-type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string; assigned_account_id: string | null };
-const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at, assigned_account_id";
+type CpRow = { id: string; campaign_id: string; prospect_id: string; status: string; track: StepTrack; current_step: number; replied_at: string | null; connection_status: string; assigned_account_id: string | null; last_error: string | null };
+const CP_COLS = "id, campaign_id, prospect_id, status, track, current_step, replied_at, connection_status, next_action_at, assigned_account_id, last_error";
 
 async function loadCampaign(id: string) {
   const { data } = await createAdminClient().from("campaigns").select("*").eq("id", id).single();
@@ -141,7 +141,7 @@ export async function applyAccept(cpId: string, at: string): Promise<"branched" 
   // They're on LinkedIn now: stop any Instantly emails an "Add to Instantly" step started.
   await requestInstantlyRemoval(c.workspace_id, cp.prospect_id, "accepted_on_linkedin");
   const accepted = t.on_accept === "branch" ? await trackSteps(c.id, "accepted") : [];
-  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: countStepsFor(accepted, cp.assigned_account_id), replied: Boolean(cp.replied_at) });
+  const decision = decideAccept({ rule: t.on_accept, track: cp.track, status: cp.status, acceptedSteps: countStepsFor(accepted, cp.assigned_account_id), replied: Boolean(cp.replied_at), lastError: cp.last_error });
 
   if (decision === "branch") {
     await enterTrack(cp, "accepted", accepted, at);
