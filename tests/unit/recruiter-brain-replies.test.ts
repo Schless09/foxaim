@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/audit", () => ({ recordActivity: async () => {}, notifyWorkspace: async () => {}, audit: async () => {} }));
 const { buildReplyBrainInput, toReplyBrainDecision, RECRUITER_BRAIN_REPLY_PROMPT, NEXT_MAX_DAYS } = await import("@/lib/ai/recruiter-brain");
 const { DRAFT_MODEL, __setOpenAIClient } = await import("@/lib/ai/drafter");
-const { recruiterBrainOnReply, runDueReplyFollowUps, rerunReplyBrain, updateReplyFollowUp } = await import("@/lib/campaigns/recruiter-brain-replies");
+const { recruiterBrainOnReply, runDueReplyFollowUps, runQuietConnections, rerunReplyBrain, updateReplyFollowUp } = await import("@/lib/campaigns/recruiter-brain-replies");
 
 const base = { kind: "reply" as const, channel: "linkedin" as const, instructions: "Answer.", sender: { name: "Drew Ryan" }, prospect: { name: "Aizhanyl A." }, history: [], today: "2026-12-10" };
 const out = (o: Record<string, unknown> = {}) => ({ reply_play: "check_in", reason: "Happy at Deltastream, wants to stay in touch.", subject: null, body: "Thanks Aizhanyl, totally get it. Glad we're connected, let's keep in touch!", needs_review: false, review_reason: null, next_play: "check_in", next_after_days: 180, next_reason: "Check in near her 2-year mark at Deltastream.", ...o });
@@ -152,5 +152,69 @@ describe("RecruiterBrain on a LinkedIn reply", () => {
     await reply();
     expect(db.tables.reply_plans[0].now_play).toBe("check_in");
     expect((parse.mock.calls[0][0] as { input: string }).input).toContain("<no_offer>");
+  });
+});
+
+describe("RecruiterBrain on quiet connections", () => {
+  const day = 86400_000;
+  const ago = (d: number) => new Date(Date.now() - d * day).toISOString();
+  const prospect = { id: "p1", workspace_id: "w1", first_name: "Naga", last_name: "A.", company: "Tinder", job_title: "Data Engineer", headline: null, provider_id: "ACo1", public_identifier: "naga", linkedin_url: null, email: null, do_not_contact: false };
+  let parse: ReturnType<typeof vi.fn>;
+  let output: Record<string, unknown>;
+
+  beforeEach(() => {
+    envState.OPENAI_API_KEY = "sk-test";
+    db = createFakeDb({
+      conversations: [{ id: "conv1", workspace_id: "w1", channel: "linkedin", account_id: "a1", campaign_id: "c1", prospect_id: "p1", status: "open", last_message_at: ago(8), last_message_direction: "outbound", new_connection_at: ago(10) }],
+      prospects: [prospect],
+      campaigns: [{ id: "c1", workspace_id: "w1", name: "HealthLeap", description: null, ai_brief: "Senior data engineer at HealthLeap." }],
+      campaign_prospects: [{ id: "cp1", workspace_id: "w1", campaign_id: "c1", prospect_id: "p1", status: "completed" }],
+      linkedin_accounts: [{ id: "a1", workspace_id: "w1", display_name: "Andy Schuessler", headline: null }],
+      workspace_settings: [{ workspace_id: "w1", ai_knowledge: "We recruit engineers." }],
+      messages: [{ id: "m1", conversation_id: "conv1", direction: "outbound", body: "Hey Naga, thought you could be a fit.", sent_at: ago(8), status: "sent" }],
+    });
+    output = { reply_play: "qualify", reason: "Accepted, never answered; fit looks strong.", subject: null, body: "Hi Naga, curious what you'd want in a next role?", needs_review: false, review_reason: null, next_play: "check_in", next_after_days: 120, next_reason: "Try again near her 2-year mark." };
+    parse = vi.fn(async () => ({ model: DRAFT_MODEL, status: "completed", output_parsed: output, output: [] }));
+    __setOpenAIClient({ responses: { parse } } as never);
+  });
+
+  it("drafts a nudge for review, surfaces it, and plans the next try", async () => {
+    expect(await runQuietConnections()).toMatchObject({ candidates: 1, drafted: 1 });
+    const req = parse.mock.calls[0][0] as { input: string };
+    expect(req.input).toContain("<quiet_connection>");
+    expect(req.input).toContain("The sender has sent 1 message");
+    expect(db.tables.reply_plans[0]).toMatchObject({ trigger: "quiet", now_play: "qualify", next_play: "check_in", status: "scheduled" });
+    expect(db.tables.ai_drafts[0]).toMatchObject({ status: "pending", play: "qualify" });
+    expect(db.tables.conversations[0]).toMatchObject({ status: "needs_reply" });
+    expect(db.tables.sending_jobs ?? []).toHaveLength(0);
+    expect(db.tables.inbox_events[0]).toMatchObject({ detail: { trigger: "quiet", sent_count: 1 } });
+    // Each silence is looked at once.
+    expect((await runQuietConnections()).candidates).toBe(0);
+  });
+
+  it("a decision of nothing isn't asked again until we write again", async () => {
+    output = { ...output, reply_play: "none", body: null, next_play: "none", next_after_days: null, next_reason: null };
+    expect(await runQuietConnections()).toMatchObject({ candidates: 1, nothing: 1 });
+    expect(db.tables.ai_drafts ?? []).toHaveLength(0);
+    expect((await runQuietConnections()).candidates).toBe(0);
+  });
+
+  it("skips anyone who wrote, whose campaign is still running, too fresh or too old a silence", async () => {
+    db.tables.messages.push({ id: "m2", conversation_id: "conv1", direction: "inbound", body: "Thanks", sent_at: ago(7.5) });
+    expect((await runQuietConnections()).candidates).toBe(0);
+    db.tables.messages.pop();
+    db.tables.campaign_prospects[0].status = "in_progress";
+    expect((await runQuietConnections()).candidates).toBe(0);
+    db.tables.campaign_prospects[0].status = "completed";
+    db.tables.conversations[0].last_message_at = ago(3);
+    expect((await runQuietConnections()).candidates).toBe(0);
+    db.tables.conversations[0].last_message_at = ago(90);
+    expect((await runQuietConnections()).candidates).toBe(0);
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it("never re-engages someone who hasn't spoken yet", () => {
+    const d = toReplyBrainDecision({ ...output, reply_play: "reengage" } as never, { ...base, kind: "message", trigger: { kind: "quiet", sentCount: 1, lastSentOn: "2026-12-14", connectedOn: "2026-12-15" } }, "m")!;
+    expect(d.play).toBe("check_in");
   });
 });

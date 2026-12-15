@@ -255,13 +255,19 @@ function mockAssessment(timing: "now" | "soon" | "later" | "unknown", evidence: 
 export { REPLY_PLAYS, NEXT_PLAYS, REPLY_PLAY_LABEL, type ReplyPlay, type NextPlay };
 
 export const NEXT_MIN_DAYS = 2;
+
+/** A connection that never answered: how many messages they got from us, and when. */
+export type QuietTrigger = { kind: "quiet"; sentCount: number; lastSentOn: string; connectedOn: string | null };
 export const NEXT_MAX_DAYS = 540;
 
 export type ReplyBrainInput = DraftInput & {
   /** What has worked for the team (lib/intel/insights), as text. */
   insights?: string | null;
-  /** A reply, or an earlier plan's future action coming due (its play and reason). */
-  trigger: { kind: "reply" } | { kind: "follow_up"; play: NextPlay; reason: string | null; plannedOn: string; wokenBy?: string | null };
+  /**
+   * A reply, an earlier plan's future action coming due (its play and reason),
+   * or a quiet connection: they accepted, we wrote, they never answered.
+   */
+  trigger: { kind: "reply" } | { kind: "follow_up"; play: NextPlay; reason: string | null; plannedOn: string; wokenBy?: string | null } | QuietTrigger;
   /** A date they gave for getting back in touch (YYYY-MM-DD), from the reply's classification. */
   followUpOn?: string | null;
   /** No campaign context or workspace knowledge to answer from: only warm, no-ask plays. */
@@ -305,7 +311,7 @@ You are RecruiterBrain. The prospect is in a conversation with the sender. Read 
 - check_in: a short, warm answer with no ask. Thank them, acknowledge what they said, keep the door open. Right for "happy where I am, but let's stay in touch" or "not right now".
 - referral_ask: thank them, then lightly ask who they'd recommend for the offer, naming it in one sentence. Best when they aren't moving themselves but know the right people (see Referral rules). Never on a firm no to being contacted. If they already offered to share people, this is taking them up on it: say yes, and ask for the names or LinkedIn profiles (or offer a short blurb and the job link they can forward), not whether anyone comes to mind.
 - qualify: thank them, then ask one or two short questions to learn what matters before pitching (what they'd want next, what would make a move worth it, timing). Best when they sound open but you don't know enough to pitch the right thing.
-- reengage: only for a <planned_follow_up> after the conversation went quiet: pick it back up by referring to what you last talked about, and end with one easy question. Never as the answer to a message they just sent (that's check_in or qualify).
+- reengage: only for a <planned_follow_up> after the conversation went quiet (never on a <quiet_connection>: they haven't spoken with you yet): pick it back up by referring to what you last talked about, and end with one easy question. Never as the answer to a message they just sent (that's check_in or qualify).
 - none: send nothing now: nothing calls for an answer (a thumbs up, a thanks after the sender's last word), or any answer would be pushy.
 
 2. next_play and next_after_days: the future action, if the conversation goes quiet after this.
@@ -338,6 +344,9 @@ const followUpRule = (t: Extract<ReplyBrainInput["trigger"], { kind: "follow_up"
     ? `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} later${t.reason ? `: ${t.reason}` : "."} It was brought forward because ${WAKE_TEXT[t.wokenBy] ?? t.wokenBy} (see the timing signals). Decide again with what you know now: reply_play is a message now only if that event makes one welcome (none to keep waiting), and next_play is the action after that. Mention the event only if it's public (a new job, a work anniversary, company news), never that they wrote to someone else on the team.\n</planned_follow_up>`
     : `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} today${t.reason ? `: ${t.reason}` : "."} The conversation went quiet since. Decide again with what you know now: reply_play is the follow-up message (none to hold off), and next_play is the action after that.\n</planned_follow_up>`;
 
+const quietRule = (t: QuietTrigger) =>
+  `<quiet_connection>\nThey ${t.connectedOn ? `accepted the invitation on ${t.connectedOn}` : "are connected"} and have never written back. The sender has sent ${t.sentCount} message${t.sentCount === 1 ? "" : "s"}, the last on ${t.lastSentOn}, and the campaign's own steps are done. There is no message of theirs to answer. Decide:\n- reply_play: one short nudge now, or none. A nudge must bring something new (a different angle on the offer, a specific reason it fits them, an easy question, or a referral ask), never a repeat or a "just bumping this". check_in, qualify, pitch or referral_ask; never reengage. Choose none when another message now would be pushy: they've had 2 or more already with no answer, the timing signals say later, or fit is weak.\n- next_play: when to try again if they stay quiet. Usually months, near when a move is likelier (a work anniversary, their usual tenure); none when fit is weak or they've ignored several messages.\n</quiet_connection>`;
+
 const WAKE_TEXT: Record<string, string> = {
   job_change: "they changed jobs",
   work_anniversary: "a work anniversary is coming up",
@@ -349,7 +358,7 @@ const WAKE_TEXT: Record<string, string> = {
 export function buildReplyBrainInput(d: ReplyBrainInput): string {
   return [
     buildDraftInput(d),
-    d.trigger.kind === "follow_up" ? followUpRule(d.trigger) : null,
+    d.trigger.kind === "follow_up" ? followUpRule(d.trigger) : d.trigger.kind === "quiet" ? quietRule(d.trigger) : null,
     memoryBlock(d.memory),
     elsewhereBlock(d.elsewhere),
     d.followUpOn ? `They said to get back in touch on or after ${d.followUpOn}.` : null,
@@ -367,7 +376,7 @@ const NO_OFFER_PLAYS: readonly string[] = ["check_in", "reengage", "none"];
 /** Turns the model's output into a ReplyBrainDecision. Null when a message play came back without a message. */
 export function toReplyBrainDecision(o: z.infer<typeof ReplyBrainSchema>, input: Pick<ReplyBrainInput, "kind" | "channel" | "forcedPlay" | "noOffer"> & { trigger?: ReplyBrainInput["trigger"] }, model: string): ReplyBrainDecision | null {
   let play: ReplyPlay = input.forcedPlay ?? o.reply_play;
-  // Re-engaging answers a quiet stretch, never a message they just sent.
+  // Re-engaging picks up a conversation that went quiet: never an answer to a message they just sent, nor a first nudge.
   if (play === "reengage" && input.trigger?.kind !== "follow_up") play = "check_in";
   // Without the offer, a pitch or referral ask would be filler: answer warmly instead.
   if (input.noOffer && !input.forcedPlay && !NO_OFFER_PLAYS.includes(play)) play = "check_in";
@@ -413,11 +422,12 @@ export async function askRecruiterBrainOnReply(input: ReplyBrainInput): Promise<
 function mockReplyDecision(d: ReplyBrainInput): ReplyBrainDecision {
   const intent = d.reply?.intent ?? null;
   const hot = intent === "interested" || intent === "question";
-  const play: ReplyPlay = d.forcedPlay ?? (d.trigger.kind === "follow_up" ? d.trigger.play : hot ? "pitch" : "check_in");
+  const play: ReplyPlay = d.forcedPlay ?? (d.trigger.kind === "follow_up" ? d.trigger.play : d.trigger.kind === "quiet" ? (d.trigger.sentCount >= 2 ? "none" : "qualify") : hot ? "pitch" : "check_in");
   const first = d.prospect.name?.split(" ")[0] ?? "there";
-  const next: ReplyBrainDecision["next"] = d.trigger.kind === "follow_up" ? null : hot ? { play: "check_in", afterDays: 5, reason: "Nudge them if they go quiet." } : { play: "check_in", afterDays: intent === "not_now" ? 90 : 180, reason: "Check in later to keep the relationship warm." };
-  const reason = d.forcedPlay ? "Chosen by a person." : hot ? "They showed interest." : "They aren't looking right now but the door is open.";
+  const next: ReplyBrainDecision["next"] = d.trigger.kind === "follow_up" ? null : d.trigger.kind === "quiet" ? { play: "check_in", afterDays: 120, reason: "Try again in a few months if they stay quiet." } : hot ? { play: "check_in", afterDays: 5, reason: "Nudge them if they go quiet." } : { play: "check_in", afterDays: intent === "not_now" ? 90 : 180, reason: "Check in later to keep the relationship warm." };
+  const reason = d.forcedPlay ? "Chosen by a person." : d.trigger.kind === "quiet" ? "Accepted but never answered." : hot ? "They showed interest." : "They aren't looking right now but the door is open.";
   const body = play === "pitch" ? `Thanks ${first}! Happy to share more. Would a quick call next week work?` : play === "referral_ask" ? `Thanks ${first}, totally understand. Anyone you'd recommend I talk to?` : play === "qualify" ? `Thanks ${first}! Before I share more, what would you want your next role to look like?` : play === "reengage" ? `Hi ${first}, it's been a while. How have things been since we last spoke?` : `Thanks ${first}, totally understand. Glad we're connected, let's keep in touch.`;
   const assessment = mockAssessment(hot ? "now" : intent === "not_now" || intent === "not_interested" ? "later" : "unknown", intent ? `Conversation: their reply reads as ${intent.replace("_", " ")}` : null);
+  if (play === "none") return { play, reason, draft: null, next, model: "mock", assessment };
   return { play, reason, draft: { subject: subjectRule(d) === "none" ? null : "Re: our conversation", body, needsReview: true, reviewReason: "Development mode: placeholder text, not written by AI", model: "mock" }, next, model: "mock", assessment };
 }
