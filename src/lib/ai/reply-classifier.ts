@@ -72,7 +72,7 @@ Pick exactly one intent:
 - interested: in this reply they want to move forward with the offer: accept or ask for a call, meeting, demo or interview, share availability, say yes to the role or offer, or ask to see more of it with clear intent to pursue it.
 - question: asks for information (pricing, how it works, salary, location, remote, contract terms, who you are) without committing either way.
 - not_now: open to it but the timing is wrong (busy, next quarter, after a launch, happy where they are for now, "reach out later").
-- referral: says someone else is the right person and names or introduces them.
+- referral: says someone else is the right person and names or introduces them, or offers to point you to people ("I know a few engineers who might be interested", "happy to share some names"), even while declining for themselves.
 - not_interested: declines, has a solution already, is happy in their current role and not looking, says it isn't relevant, or only wants terms we have already said we can't offer, without asking to stop all contact.
 - out_of_office: an automatic away, vacation, parental-leave or "no longer with the company" auto-reply.
 - unsubscribe: asks to stop contacting them, to be removed, or is hostile about being contacted.
