@@ -6,7 +6,8 @@ import { requireWorkspace } from "@/lib/auth/context";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { mpcEnabled } from "@/lib/mpc/gate";
-import { makeCandidateFromInterview, rebuildCandidateProfile, syncFathomInterviews } from "@/lib/mpc/interviews";
+import { atlasSummary, makeCandidateFromInterview, rebuildCandidateProfile, syncFathomInterviews } from "@/lib/mpc/interviews";
+import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
 import { MPC_CANDIDATE_STATUSES } from "@/lib/mpc/types";
 import { attachInboxResume, resolveSlackChannels, syncSlackResumes } from "@/lib/mpc/resumes";
 
@@ -75,7 +76,7 @@ export const decideMpcInterview = action(
       await enforceRateLimit(`mpc-build:${user.id}`, 20, 60);
       const r = await makeCandidateFromInterview({ workspaceId: workspace.id, interviewId: id, userId: user.id, admin });
       refresh(r.candidateId);
-      return { candidateId: r.candidateId };
+      return { candidateId: r.candidateId, atlas: r.atlas };
     }
     // No, or undo a no. A yes isn't undone here: the candidate is archived from their page instead.
     if (iv.decision === "mpc") throw new UserFacingError("This person is already a candidate. Archive them from their page.");
@@ -84,7 +85,7 @@ export const decideMpcInterview = action(
       .update(decision === "pending" ? { decision, decided_by: null, decided_at: null } : { decision, decided_by: user.id, decided_at: new Date().toISOString() })
       .eq("id", id);
     refresh();
-    return { candidateId: null };
+    return { candidateId: null, atlas: null };
   },
 );
 
@@ -127,5 +128,24 @@ export const setMpcCandidateStatus = action(
     await createAdminClient().from("mpc_candidates").update({ status }).eq("id", id);
     refresh(id);
     return { status };
+  },
+);
+
+/** Pulls the candidate's Atlas record (resume, calls, notes) and rebuilds the profile. */
+export const importMpcFromAtlas = action(
+  z.object({ candidateId: z.string().uuid(), lookup: z.string().trim().max(300).optional() }),
+  async ({ candidateId: id, lookup }) => {
+    const { workspace, user } = await mpcWorkspace();
+    await enforceRateLimit(`mpc-build:${user.id}`, 20, 60);
+    await loadCandidate(id, workspace.id);
+    let summary: string;
+    try {
+      summary = atlasSummary(await importAtlasForCandidate({ workspaceId: workspace.id, candidateId: id, lookup: lookup || null }));
+    } catch (e) {
+      throw new UserFacingError((e as Error).message);
+    }
+    const built = await rebuildCandidateProfile({ workspaceId: workspace.id, candidateId: id });
+    refresh(id);
+    return { summary, rebuilt: built.ok, error: built.ok ? null : built.error };
   },
 );

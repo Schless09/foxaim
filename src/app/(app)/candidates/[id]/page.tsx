@@ -22,7 +22,7 @@ import {
 import type { MpcDealbreakerFlag } from "@/lib/mpc/dealbreakers";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Badge } from "@/components/ui/badge";
-import { CandidateActions, ResumeEditor } from "./candidate-actions";
+import { AtlasImport, CandidateActions, ResumeEditor } from "./candidate-actions";
 
 export const metadata: Metadata = { title: "MPC'able Candidate" };
 export const maxDuration = 120;
@@ -174,6 +174,10 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
           <p className="px-5 py-4 text-sm text-muted-foreground">No profile yet. Add a resume or a call, then rebuild.</p>
         </Section>
       )}
+
+      <Section title="Atlas" description="Resume, calls and notes from their Atlas record.">
+        <AtlasImport candidateId={id} linked={Boolean(c.atlas_person_id)} hasEmail={Boolean(c.primary_email)} canEdit={canEdit} />
+      </Section>
 
       <Section title="Resume" description="Upload a PDF or Word file (the profile rebuilds), or paste the text. Resumes posted in the resume channels are attached automatically.">
         <ResumeEditor candidateId={id} initial={(c.resume_text as string | null) ?? ""} canEdit={canEdit} filename={(c.resume_filename as string | null) ?? null} />

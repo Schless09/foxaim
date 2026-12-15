@@ -166,4 +166,5 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   setMpcResumeChannels: { reason: "Workspace setup: which Slack channels MpcBrain reads resumes from." },
   attachMpcInboxResume: { reason: "Files a Slack resume under an MPC candidate and rebuilds the profile.", later: true },
   dismissMpcInboxResume: { reason: "Hides a Slack file that isn't a candidate's resume.", later: true },
+  importMpcFromAtlas: { reason: "Pulls an MPC candidate's Atlas resume, calls and notes, then rebuilds the profile.", later: true },
 };

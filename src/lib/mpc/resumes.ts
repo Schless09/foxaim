@@ -21,7 +21,7 @@ export async function attachResume(args: {
   candidateId: string;
   text: string;
   filename: string;
-  source: "manual" | "slack";
+  source: "manual" | "slack" | "atlas";
   externalId: string;
   occurredAt?: string;
   admin?: Admin;

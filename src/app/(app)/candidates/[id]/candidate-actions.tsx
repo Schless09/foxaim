@@ -1,13 +1,14 @@
 "use client";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Sparkles, Upload } from "lucide-react";
+import { Download, Loader2, Sparkles, Upload } from "lucide-react";
 import { useRef } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { rebuildMpcProfile, saveMpcResume, setMpcCandidateStatus } from "../actions";
+import { importMpcFromAtlas, rebuildMpcProfile, saveMpcResume, setMpcCandidateStatus } from "../actions";
 
 const STATUSES = [
   ["active", "Active"],
@@ -110,6 +111,44 @@ export function ResumeEditor({ candidateId, initial, canEdit, filename }: { cand
         >
           {pending && <Loader2 className="animate-spin" />} Save resume
         </Button>
+      )}
+    </div>
+  );
+}
+
+export function AtlasImport({ candidateId, linked, hasEmail, canEdit }: { candidateId: string; linked: boolean; hasEmail: boolean; canEdit: boolean }) {
+  const [lookup, setLookup] = useState("");
+  const [pending, start] = useTransition();
+  const router = useRouter();
+  return (
+    <div className="space-y-2 px-5 py-3">
+      <p className="text-sm text-muted-foreground">
+        {linked
+          ? "Linked to their Atlas record. Import again to pick up new calls, notes or a newer resume."
+          : hasEmail
+            ? "Not linked yet. Import finds them in Atlas by email; if that fails, enter the email or LinkedIn URL Atlas has."
+            : "Not linked yet. Enter the email or LinkedIn URL Atlas has for them."}
+      </p>
+      {canEdit && (
+        <div className="flex flex-wrap gap-2">
+          {!linked && <Input value={lookup} onChange={(e) => setLookup(e.target.value)} placeholder="Email or LinkedIn URL in Atlas (optional)" className="max-w-sm" />}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending || (!linked && !hasEmail && !lookup.trim())}
+            onClick={() =>
+              start(async () => {
+                const r = await importMpcFromAtlas({ candidateId, lookup: lookup.trim() || undefined });
+                if (!r.ok) return void toast.error(r.error ?? "Atlas import failed");
+                toast.success(r.data.summary);
+                if (r.data.error) toast.error(`Profile build failed: ${r.data.error}`);
+                router.refresh();
+              })
+            }
+          >
+            {pending ? <Loader2 className="animate-spin" /> : <Download />} {pending ? "Importing…" : "Import from Atlas"}
+          </Button>
+        </div>
       )}
     </div>
   );
