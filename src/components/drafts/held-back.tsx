@@ -17,6 +17,8 @@ export type HeldView = {
   revisitAt: string | null;
   createdAt: string;
   prospectName: string;
+  /** The lead's LinkedIn profile. */
+  prospectUrl?: string | null;
   prospectLine: string | null;
   campaign: { id: string; name: string } | null;
   /** Held on a hand-off step ("RecruiterBrain checks first"): pitching means handing them off. */
@@ -48,7 +50,11 @@ function Row({ h, canReview }: { h: HeldView; canReview: boolean }) {
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1 space-y-0.5">
         <p>
-          <span className="font-medium">{h.prospectName}</span>
+          {h.prospectUrl ? (
+            <a href={h.prospectUrl} target="_blank" rel="noopener noreferrer" className="font-medium underline-offset-2 hover:text-brand hover:underline">{h.prospectName}</a>
+          ) : (
+            <span className="font-medium">{h.prospectName}</span>
+          )}
           {h.prospectLine && <span className="text-xs text-muted-foreground"> · {h.prospectLine}</span>}
         </p>
         <p className="text-xs text-muted-foreground">

@@ -433,7 +433,11 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
           <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={onBack} aria-label="Back"><ArrowLeft /></Button>
           <PersonAvatar name={fullName} src={c.attendee_avatar_url} />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">{fullName}</p>
+            {profileHref(c.attendee_profile_url) ? (
+              <a href={profileHref(c.attendee_profile_url)!} target="_blank" rel="noopener noreferrer" className="block truncate text-sm font-medium underline-offset-2 hover:text-brand hover:underline">{fullName}</a>
+            ) : (
+              <p className="truncate text-sm font-medium">{fullName}</p>
+            )}
             <p className="truncate text-xs text-muted-foreground">via {account?.display_name ?? "LinkedIn account"}{campaignName ? ` · ${campaignName}` : ""}</p>
           </div>
           {canReply && (
@@ -615,7 +619,11 @@ function ContactPanel({ resize, conversation: c, account, accounts, info, canEdi
       <div className="h-full overflow-y-auto">
       <div className="flex flex-col items-center border-b px-5 py-6 text-center">
         <PersonAvatar name={name} src={c.attendee_avatar_url} className="size-16" />
-        <p className="mt-3 font-medium">{name}</p>
+        {profileHref(c.attendee_profile_url ?? p?.linkedin_url_normalized) ? (
+          <a href={profileHref(c.attendee_profile_url ?? p?.linkedin_url_normalized)!} target="_blank" rel="noopener noreferrer" className="mt-3 font-medium underline-offset-2 hover:text-brand hover:underline">{name}</a>
+        ) : (
+          <p className="mt-3 font-medium">{name}</p>
+        )}
         <p className="text-xs text-muted-foreground">{p?.job_title ?? c.attendee_headline ?? ""}{p?.company ? ` · ${p.company}` : ""}</p>
         {(c.attendee_profile_url || p?.linkedin_url_normalized) && (
           <a href={c.attendee_profile_url ?? p!.linkedin_url_normalized} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs text-brand hover:underline">View LinkedIn profile <ExternalLink className="size-3" /></a>
@@ -836,4 +844,15 @@ function ClassifiedEvent({ detail }: { detail: Record<string, unknown> }) {
       </p>
     </div>
   );
+}
+
+/** A LinkedIn profile URL as a safe http(s) link, or null. */
+function profileHref(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const u = /^https?:\/\//i.test(url) ? url : `https://${url.replace(/^\/+/, "")}`;
+  try {
+    return ["http:", "https:"].includes(new URL(u).protocol) ? u : null;
+  } catch {
+    return null;
+  }
 }
