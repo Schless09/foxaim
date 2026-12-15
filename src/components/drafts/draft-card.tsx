@@ -59,8 +59,9 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
   const [guidance, setGuidance] = useState("");
   const [showGuide, setShowGuide] = useState(false);
   const [pending, start] = useTransition();
+  const [sending, setSending] = useState(false);
   const hasSubject = d.channel === "email" || d.action === "inmail";
-  const edited = body !== d.body || (hasSubject && subject !== (d.subject ?? ""));
+  const edited = !sending && body !== d.body || (hasSubject && subject !== (d.subject ?? ""));
 
   const run = (fn: () => Promise<{ ok: boolean; error?: string }>, success: string) =>
     start(async () => {
@@ -70,12 +71,25 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
       onDone?.();
     });
 
-  const send = () => run(async () => {
-    const r = await approveDraft({ draftId: d.id, subject: hasSubject ? subject || null : null, body });
-    if (r.ok && r.data.outcome === "simulated") toast.message("Simulated (test mode): not sent to LinkedIn");
-    if (r.ok && r.data.outcome === "unknown") toast.warning("Delivery couldn't be confirmed. We'll verify before any retry.");
-    return r;
-  }, d.source === "reply" ? "Sent" : "Approved: it goes out with the next sends, within the account's limits");
+  const send = () => {
+    // A reply in a conversation leaves the composer at once; the Send button spins until it settles.
+    const text = body;
+    const clear = compact && d.source === "reply";
+    setSending(true);
+    if (clear) setBody("");
+    run(async () => {
+      const r = await approveDraft({ draftId: d.id, subject: hasSubject ? subject || null : null, body: text })
+        .catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : "Send failed" }));
+      setSending(false);
+      if (!r.ok) {
+        if (clear) setBody(text);
+        return r;
+      }
+      if (r.data.outcome === "simulated") toast.message("Simulated (test mode): not sent to LinkedIn");
+      if (r.data.outcome === "unknown") toast.warning("Delivery couldn't be confirmed. We'll verify before any retry.");
+      return r;
+    }, d.source === "reply" ? "Sent" : "Approved: it goes out with the next sends, within the account's limits");
+  };
   const changePlay = (play: Play) => start(async () => {
     const r = await changeDraftPlay({ draftId: d.id, play });
     if (!r.ok) return void toast.error(r.error ?? "Something went wrong");
@@ -100,6 +114,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
         value={body}
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !pending) { e.preventDefault(); send(); } }}
+        disabled={sending}
         rows={3}
         aria-label="Message"
         className="max-h-40 resize-none border-0 shadow-none focus-visible:ring-0"
@@ -115,7 +130,7 @@ export function DraftCard({ draft: d, compact = false, onDone }: { draft: DraftV
       <div className="flex items-center gap-1.5 px-3 pb-2">
         <Button variant="ghost" size="sm" disabled={pending} onClick={() => setShowGuide((v) => !v)}><RefreshCw /> Rewrite…</Button>
         <Button variant="ghost" size="sm" className="hover:text-destructive" disabled={pending} onClick={() => run(() => discardDraft({ draftId: d.id }), "Discarded")}><Trash2 /> Discard</Button>
-        <Button size="sm" className="ml-auto" disabled={pending || !body.trim()} onClick={send}>{pending ? <Loader2 className="animate-spin" /> : <Check />} Send</Button>
+        <Button size="sm" className="ml-auto" disabled={pending || !body.trim()} onClick={send}>{sending ? <><Loader2 className="animate-spin" /> Sending…</> : <>{pending ? <Loader2 className="animate-spin" /> : <Check />} Send</>}</Button>
       </div>
     </div>
   );

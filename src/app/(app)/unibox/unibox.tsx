@@ -410,13 +410,19 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
 
   const send = async () => {
     if (!text.trim() || sending) return;
+    // Clear the composer at once; the Send button spins until the send settles.
+    const sent = text;
     setSending(true);
-    const r = await sendReply({ conversationId: c.id, text, nonce });
+    setText("");
+    const r = await sendReply({ conversationId: c.id, text: sent, nonce }).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : "Send failed" }));
     setSending(false);
-    if (!r.ok) return void toast.error(r.error);
+    if (!r.ok) {
+      // Put the message back so nothing is lost; the same nonce keeps a retry from double-sending.
+      setText(sent);
+      return void toast.error(r.error);
+    }
     if (r.data.outcome === "unknown") toast.warning(r.data.message);
     else if (r.data.outcome === "simulated") toast.message("Simulated (test mode): not sent to LinkedIn");
-    setText("");
     setNonce(crypto.randomUUID());
     void load();
     router.refresh();
@@ -539,6 +545,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }}
+                disabled={sending}
                 placeholder={`Reply as ${account?.display_name ?? "your account"}…`}
                 rows={3}
                 className="resize-none border-0 shadow-none focus-visible:ring-0"
@@ -555,7 +562,7 @@ function Thread({ conversation: c, account, accounts, canReply, campaigns, onBac
                       void loadDraft();
                     }}>{drafting ? <Loader2 className="animate-spin" /> : <Sparkles />} Draft with AI</Button>
                   )}
-                  <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 className="animate-spin" /> : <Send />} Send</Button>
+                  <Button size="sm" onClick={send} disabled={!text.trim() || sending}>{sending ? <><Loader2 className="animate-spin" /> Sending…</> : <><Send /> Send</>}</Button>
                 </div>
               </div>
             </div>
