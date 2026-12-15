@@ -39,6 +39,8 @@ const schema = z.object({
   FOXAIM_RESEARCH_MODEL: z.string().optional(),
   /** Gemini model(s) for company research, comma-separated, tried in order. */
   FOXAIM_RESEARCH_GEMINI_MODEL: z.string().optional(),
+  /** Gemini model(s) for MpcBrain candidate profiles, comma-separated, tried in order. */
+  FOXAIM_MPC_PROFILE_MODEL: z.string().optional(),
   /** "off" stops sharing company research with Wilbur (jobo_companies funding, recent rounds in funding_events). */
   FOXAIM_WILBUR_SHARE: z.enum(["on", "off"]).optional(),
   /**
@@ -46,6 +48,10 @@ const schema = z.object({
    * Unipile read is on record and the sender's daily limit has no room. Optional.
    */
   HARVEST_API_KEY: z.string().optional(),
+  /** Fathom API key (api.fathom.ai): MpcBrain pulls interview calls and transcripts. Optional. */
+  FATHOM_API_KEY: z.string().optional(),
+  /** Same as FATHOM_API_KEY (the name it has on Vercel); either works. */
+  RECRUITCHA_FATHOM_API_KEY: z.string().optional(),
   /** Used to sign hosted-auth state values. */
   APP_SECRET: z.string().min(32).optional(),
   /**

@@ -4,7 +4,7 @@ import { ResizeHandle, useResizableWidth } from "@/components/resize-handle";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
-  Building2, FileText, Forward, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, Sparkles, UserRoundCheck, Users, FlaskConical,
+  Building2, FileText, Forward, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, Sparkles, UserRoundCheck, UserRoundSearch, Users, FlaskConical,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,7 @@ const NAV = [
   { href: "/unibox", label: "Unibox", icon: Inbox, badge: "inbox" as const },
   { href: "/drafts", label: "Drafts", icon: Sparkles, badge: "drafts" as const },
   { href: "/handoffs", label: "Hand-offs", icon: Forward, badge: "handoffs" as const },
+  { href: "/candidates", label: "MPC'able Candidates", icon: UserRoundSearch, badge: "interviews" as const, mpcOnly: true },
   { href: "/accounts", label: "Accounts", icon: UserRoundCheck },
   { href: "/templates", label: "Templates", icon: FileText },
   { href: "/workspaces", label: "Workspaces", icon: Building2 },
@@ -41,6 +42,9 @@ type Props = {
   unreadInbox: number;
   pendingDrafts: number;
   pendingHandoffs: number;
+  /** MpcBrain on for this workspace; with the count of interviews waiting for a yes/no. */
+  mpcEnabled: boolean;
+  pendingInterviews: number;
   defaultCollapsed: boolean;
 };
 
@@ -109,9 +113,9 @@ function SidebarContent(p: Props & { collapsed: boolean; onToggle?: () => void; 
         <WorkspaceSwitcher current={p.workspace} workspaces={p.workspaces} collapsed={p.collapsed} />
       </div>
       <nav className={cn("flex-1 space-y-0.5 overflow-y-auto px-2 py-2", p.collapsed && "px-1.5")}>
-        {NAV.map((item) => {
+        {NAV.filter((item) => !("mpcOnly" in item) || p.mpcEnabled).map((item) => {
           const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-          const count = item.badge === "inbox" ? p.unreadInbox : item.badge === "drafts" ? p.pendingDrafts : item.badge === "handoffs" ? p.pendingHandoffs : 0;
+          const count = item.badge === "inbox" ? p.unreadInbox : item.badge === "drafts" ? p.pendingDrafts : item.badge === "handoffs" ? p.pendingHandoffs : item.badge === "interviews" ? p.pendingInterviews : 0;
           const badge = count > 0 ? count : null;
           const link = (
             <Link

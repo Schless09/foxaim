@@ -1,0 +1,74 @@
+# MpcBrain (MPC'able Candidates)
+
+MpcBrain takes a candidate to market: it learns what they want from their calls and resume,
+finds companies that fit, finds the hiring managers there, and drafts the pitch. It runs next to
+RecruiterBrain, not inside it. When it reaches out to a hiring manager, that outreach goes through
+a GTM campaign so RecruiterBrain's safeguards (cooldowns, suppression, rules) still apply.
+
+It is ported from the MPC module of RecruitchaGTMSaaS (`portal/lib/mpc`, design notes in
+`portal/docs/mpc-matching-model.md`), which will be retired once everything lives here.
+
+Only workspaces with `workspace_settings.mpc_enabled` see it. Today that is Recruitcha.
+
+## Intake: Fathom interviews
+
+1. Every hour (`/api/cron/sync`) and from the **Sync from Fathom** button, `syncFathomInterviews`
+   pulls Fathom calls with at least one outside invitee, with transcripts. The first sync looks
+   back 90 days, and later syncs overlap the last one by a day. The cursor
+   (`workspace_settings.mpc_fathom_synced_at`) only moves once every page has been read.
+2. Each call becomes a row in `mpc_interviews`. The interviewee is the outside invitee who
+   spoke the most.
+3. The **MPC'able Candidates** page asks of each call: is this person MPC'able?
+   - **Yes**: finds the candidate by email or creates one, files the transcript as an
+     `mpc_context_items` row, links the interview, and builds the profile.
+   - **No**: remembered, so the call never asks again. Undo puts it back in the queue.
+
+## Resumes
+
+- **Upload** on the candidate page: PDF (`unpdf`), Word `.docx` (`mammoth`) or text. The text
+  is saved and the profile rebuilds straight away (`/api/mpc/resume`). Pasting text also works.
+- **Slack**: list the channels on the candidates page (`workspace_settings.mpc_resume_channels`).
+  Every hour, and on Sync, `syncSlackResumes` reads new PDF and Word files posted there.
+  - Files are matched by `matchResume`, which is strict on purpose: an email in the resume or
+    message that is a candidate's email, else a candidate's full name (two words or more) in the
+    file name, the message or the top of the resume. Exactly one match is attached and the
+    profile rebuilt. Anything else waits in **Resumes from Slack** with a "Whose resume?" picker.
+  - A resume posted before the call was marked MPC'able is claimed when the candidate is made.
+  - Each file is read once (`mpc_resume_inbox`, unique by Slack file ID).
+  - The Slack app needs `channels:history`, `groups:history`, `channels:read`, `groups:read` and
+    `files:read`, and has to be invited to private channels.
+
+## Profile
+
+`src/lib/mpc/profile-build.ts` runs Gemini in two parallel parts, background and wants, using
+the MPC prompts. Every fact is known, inferred or unknown, with a quote as evidence.
+
+- Models: Flash, not Flash Lite, because Lite dropped no-gos and salary floors in MPC testing.
+  Override with `FOXAIM_MPC_PROFILE_MODEL`.
+- An answer that is cut off is retried once.
+- A rebuild keeps facts the recruiter confirmed by hand (`mergeBuiltMpcCandidateProfile`).
+
+**Dealbreaker guard** (`src/lib/mpc/dealbreakers.ts`): plain rules read the transcript for
+pay, work model, visa and "won't" lines. Where the profile has nothing for that field, the line
+becomes a "to confirm" item on the candidate page. The guard never writes a fact.
+
+## Roadmap
+
+1. [x] Foundation: Fathom intake, candidates, Gemini profile, dealbreaker guard.
+   - Resumes: PDF and Word upload, and Slack resume channels.
+   - Still to do: the Atlas resume, calls and notes import, and copying the 15 SaaS candidates.
+2. [ ] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily cron.
+3. [ ] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
+4. [ ] Hiring managers: Wilbur cache, then saved cache, then Crustdata, then Harvest. About 3 per company and desk, linked to `people`.
+5. [ ] Act: pitch drafts, submitted, not a fit, freshness. HM outreach via a GTM campaign under RecruiterBrain.
+6. [ ] Fathom to Atlas: write parsed calls and resumes into the candidate's Atlas record.
+7. [ ] People moving, with a smart budget: shared Crustdata watches, new HMs, openings from leavers, recent raises. Includes a spend page that warns at 80%.
+8. [ ] Opportunities board, slate pitch, point the connector tools at foxaim, retire SaaS MPC.
+
+## Env
+
+- `GEMINI_API_KEY` (set).
+- `RECRUITCHA_FATHOM_API_KEY` (or `FATHOM_API_KEY`) for intake.
+- `SLACK_BOT_TOKEN` (set) for resume channels.
+- `CRUSTDATA_API_KEY` (needed from step 4).
+- `HARVEST_API_KEY` (set).

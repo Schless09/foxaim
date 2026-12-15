@@ -1,0 +1,104 @@
+import "server-only";
+/**
+ * Minimal Fathom API client (https://developers.fathom.ai). Read-only: lists recorded calls
+ * with their transcripts. Limits: 60 calls a minute, and 30 a minute for requests that carry
+ * transcripts (sometimes as low as 5), so callers page slowly and stop on 429.
+ */
+import { env } from "@/lib/env";
+
+const BASE = "https://api.fathom.ai/external/v1";
+const TIMEOUT_MS = 30_000;
+
+export class FathomError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number | null,
+    public readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "FathomError";
+  }
+}
+
+export type FathomInvitee = { name: string | null; email: string | null; email_domain: string | null; is_external: boolean };
+export type FathomTranscriptItem = { speaker: { display_name: string; matched_calendar_invitee_email: string | null }; text: string; timestamp: string };
+export type FathomMeeting = {
+  title: string;
+  meeting_title: string | null;
+  recording_id: number;
+  url: string;
+  share_url: string;
+  created_at: string;
+  scheduled_start_time: string | null;
+  recording_start_time: string | null;
+  recording_end_time: string | null;
+  calendar_invitees_domains_type: "only_internal" | "one_or_more_external";
+  recorded_by: { name: string; email: string; email_domain: string; team: string | null };
+  calendar_invitees: FathomInvitee[];
+  transcript?: FathomTranscriptItem[] | null;
+  default_summary?: { template_name: string | null; markdown_formatted: string | null } | null;
+};
+
+type Fetch = typeof fetch;
+
+export class FathomClient {
+  constructor(
+    private readonly apiKey: string,
+    private readonly fetcher: Fetch = fetch,
+  ) {}
+
+  static fromEnv(): FathomClient | null {
+    const key = env().RECRUITCHA_FATHOM_API_KEY || env().FATHOM_API_KEY;
+    return key ? new FathomClient(key) : null;
+  }
+
+  /** One page of calls with at least one outside invitee, newest first, transcripts included. */
+  async listExternalMeetings(args: { createdAfter?: string; cursor?: string | null }): Promise<{ items: FathomMeeting[]; nextCursor: string | null }> {
+    const q = new URLSearchParams({ calendar_invitees_domains_type: "one_or_more_external", include_transcript: "true", include_summary: "true" });
+    if (args.createdAfter) q.set("created_after", args.createdAfter);
+    if (args.cursor) q.set("cursor", args.cursor);
+    let res: Response;
+    try {
+      res = await this.fetcher(`${BASE}/meetings?${q}`, {
+        headers: { "x-api-key": this.apiKey, accept: "application/json" },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch (e) {
+      throw new FathomError(`Fathom unreachable: ${(e as Error).message}`, null, true);
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new FathomError(`Fathom GET /meetings failed (${res.status})${body ? `: ${body.slice(0, 200)}` : ""}`, res.status, res.status === 429 || res.status >= 500);
+    }
+    const json = (await res.json()) as { items?: FathomMeeting[]; next_cursor?: string | null };
+    return { items: json.items ?? [], nextCursor: json.next_cursor ?? null };
+  }
+}
+
+/** "Name: text" lines, one per turn, with consecutive lines from the same speaker joined. */
+export function transcriptToText(items: FathomTranscriptItem[] | null | undefined): string {
+  const out: string[] = [];
+  let last = "";
+  for (const t of items ?? []) {
+    const who = t.speaker?.display_name?.trim() || "Speaker";
+    const text = t.text?.trim();
+    if (!text) continue;
+    if (who === last && out.length) out[out.length - 1] += ` ${text}`;
+    else out.push(`${who}: ${text}`);
+    last = who;
+  }
+  return out.join("\n");
+}
+
+/** Who the call was with: the outside invitee who spoke most (else the first outside invitee). */
+export function pickInterviewee(m: FathomMeeting): { name: string | null; email: string | null } {
+  const external = m.calendar_invitees.filter((i) => i.is_external);
+  if (!external.length) return { name: null, email: null };
+  const words = new Map<string, number>();
+  for (const t of m.transcript ?? []) {
+    const email = t.speaker?.matched_calendar_invitee_email?.toLowerCase();
+    if (email) words.set(email, (words.get(email) ?? 0) + (t.text?.split(/\s+/).length ?? 0));
+  }
+  const best = [...external].sort((a, b) => (words.get(b.email?.toLowerCase() ?? "") ?? 0) - (words.get(a.email?.toLowerCase() ?? "") ?? 0))[0];
+  return { name: best.name?.trim() || null, email: best.email?.toLowerCase() || null };
+}
