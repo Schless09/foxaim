@@ -98,4 +98,33 @@ describe.skipIf(!dbEnabled)("MpcBrain tables", () => {
     await pool.query("delete from mpc_candidates where id = $1", [cand]);
     expect((await pool.query("select count(*)::int as n from mpc_match_judgments")).rows[0].n).toBe(0);
   });
+
+  it("merges company people without a blank wiping a known email, and keeps them from members", async () => {
+    const merge = "select mpc_merge_company_people($1::jsonb) as n";
+    const first = [{ company_domain: "Acme.com", linkedin_slug: "Ann-Lee", full_name: "Ann Lee", title: "Engineering Manager", email: "ann@acme.com", source: "rgtm_clay" }];
+    expect((await pool.query(merge, [JSON.stringify(first)])).rows[0].n).toBe(1);
+    // A later search knows a new title but no email; two rows for one person in a batch are fine.
+    const later = [
+      { company_domain: "acme.com", linkedin_slug: "ann-lee", full_name: "Ann Lee", title: "Director of Engineering", email: "", phone: "+1 415 555 0100", source: "crustdata" },
+      { company_domain: "acme.com", linkedin_slug: "ann-lee", full_name: "Ann Lee", title: "", email: "", source: "harvest" },
+    ];
+    await pool.query(merge, [JSON.stringify(later)]);
+    const row = (await pool.query("select company_domain, linkedin_slug, title, email, phone from mpc_company_people")).rows;
+    expect(row).toEqual([{ company_domain: "acme.com", linkedin_slug: "ann-lee", title: "Director of Engineering", email: "ann@acme.com", phone: "+1 415 555 0100" }]);
+    await expect(asUser(pool, owner, (c) => c.query("select * from mpc_company_people"))).rejects.toThrow(/permission denied/);
+    await expect(asUser(pool, owner, (c) => c.query(merge, ["[]"]))).rejects.toThrow(/permission denied/);
+    await expect(asUser(pool, owner, (c) => c.query("select * from mpc_import_cursors"))).rejects.toThrow(/permission denied/);
+  });
+
+  it("keeps one hiring-manager pick per workspace, company and desk, readable by members only", async () => {
+    const ins = "insert into mpc_hiring_managers (workspace_id, company_domain, desk, people) values ($1, 'acme.com', 'software_backend:ic', '[]')";
+    await pool.query(ins, [ws]);
+    await expect(pool.query(ins, [ws])).rejects.toThrow(/unique/);
+    await pool.query(ins, [otherWs]);
+    await pool.query("insert into mpc_hm_searches (workspace_id, company_domain, desk, provider, cost_usd) values ($1, 'acme.com', 'software_backend:ic', 'crustdata', 0.006)", [ws]);
+    expect((await asUser(pool, owner, (c) => c.query("select company_domain from mpc_hiring_managers"))).rows).toEqual([{ company_domain: "acme.com" }]);
+    expect((await asUser(pool, await createUser(pool, "d@x.com"), (c) => c.query("select * from mpc_hiring_managers"))).rows).toHaveLength(0);
+    expect((await asUser(pool, owner, (c) => c.query("select provider from mpc_hm_searches"))).rows).toEqual([{ provider: "crustdata" }]);
+    await expect(asUser(pool, owner, (c) => c.query("delete from mpc_hiring_managers"))).rejects.toThrow(/permission denied/);
+  });
 });

@@ -12,7 +12,8 @@ import {
   type MpcCompanyStage,
   type MpcFundingRoundInput,
 } from "@/lib/mpc/companyStage";
-import type { MpcDashboardMatch } from "@/lib/mpc/dashboard-match";
+import { mpcMatchKey, type MpcDashboardMatch } from "@/lib/mpc/dashboard-match";
+import { mpcHmKey } from "@/lib/mpc/hmTitles";
 import { mpcCandidateIsLooking } from "@/lib/mpc/freshness";
 import {
   MPC_EMPTY_JOB_TERMS,
@@ -629,6 +630,12 @@ export async function candidateMatches(args: {
   const admin = args.admin ?? createAdminClient();
   const { searches, jobs, newer, stages } = await loadCandidateJobs(admin, args.workspaceId, args.candidateId);
   if (!searches.length) return { matches: [], searches: [], jobs: 0, newer: 0 };
-  const matches = rankMpcSearchJobs({ profile: args.profile, jobs, stages, judgments: args.judgments, limit: args.limit ?? 200 });
+  const ranked = rankMpcSearchJobs({ profile: args.profile, jobs, stages, judgments: args.judgments, limit: args.limit ?? 200 });
+  const searchById = new Map(searches.map((s) => [s.id, s]));
+  const jobByKey = new Map(jobs.map((j) => [mpcMatchKey(j.listing_url, j.company_name, j.title), j]));
+  const matches = ranked.map((m) => {
+    const job = jobByKey.get(m.key);
+    return job ? { ...m, hm_key: mpcHmKey(job, searchById) } : m;
+  });
   return { matches, searches, jobs: jobs.length, newer };
 }

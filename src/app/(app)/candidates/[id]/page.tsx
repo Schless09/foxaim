@@ -24,6 +24,7 @@ import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Badge } from "@/components/ui/badge";
 import { candidateMatches, MPC_SEARCH_OPTIONS, type MpcCandidateMatches } from "@/lib/mpc/searches";
 import { readJudgments } from "@/lib/mpc/judge";
+import { readHiringManagers } from "@/lib/mpc/hiringManagers";
 import { mpcJudgeProfileHash } from "@/lib/mpc/matchJudge";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mpcNoSearchNote } from "@/lib/mpc/sharedSearchKey";
@@ -141,7 +142,8 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
   // Matching reads go through the service role: the company stage cache isn't workspace data.
   const admin = createAdminClient();
   const judgments = profile ? await readJudgments(admin, id, mpcJudgeProfileHash(profile)) : undefined;
-  const matching = await candidateMatches({ workspaceId: workspace.id, candidateId: id, profile, judgments, admin }).catch((e: Error) => e);
+  const loaded = await candidateMatches({ workspaceId: workspace.id, candidateId: id, profile, judgments, admin }).catch((e: Error) => e);
+  const matching = loaded instanceof Error ? loaded : await withHiringManagers(admin, workspace.id, loaded);
 
   return (
     <PageBody className="max-w-4xl space-y-6">
@@ -290,6 +292,24 @@ function Matches({ result, canEdit, candidateId, note }: { result: MpcCandidateM
   );
 }
 
+/** Fills each match's hiring managers from the saved picks for its company and desk. */
+async function withHiringManagers(admin: ReturnType<typeof createAdminClient>, workspaceId: string, result: MpcCandidateMatches): Promise<MpcCandidateMatches> {
+  const domains = result.matches.map((m) => (m.hm_key ?? "").split("|")[0]).filter(Boolean);
+  if (!domains.length) return result;
+  const saved = await readHiringManagers(admin, workspaceId, domains);
+  return {
+    ...result,
+    matches: result.matches.map((m) => {
+      const record = m.hm_key ? saved.get(m.hm_key) : undefined;
+      if (!record) return m;
+      return {
+        ...m,
+        hiring_managers: record.people.map((p) => ({ id: p.slug, full_name: p.full_name, title: p.title, linkedin_profile_url: p.linkedin_url, avatar_url: "", email: p.email, phone: p.phone, contact_lookup: false })),
+      };
+    }),
+  };
+}
+
 function MatchRow({ m }: { m: MpcCandidateMatches["matches"][number] }) {
   return (
     <li className="px-5 py-2.5 text-sm">
@@ -315,6 +335,23 @@ function MatchRow({ m }: { m: MpcCandidateMatches["matches"][number] }) {
           {m.why.lifts.length > 0 && <div className="text-emerald-700 dark:text-emerald-400">+ {m.why.lifts.slice(0, 3).join(" · ")}</div>}
           {m.why.risks.length > 0 && <div className="text-amber-700 dark:text-amber-400">− {m.why.risks.slice(0, 3).join(" · ")}</div>}
           {m.why.open.length > 0 && <div className="text-muted-foreground">? {m.why.open.slice(0, 3).join(" · ")}</div>}
+        </div>
+      )}
+      {m.hiring_managers.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+          <span className="text-muted-foreground">Hiring managers:</span>
+          {m.hiring_managers.map((hm) => (
+            <span key={hm.id}>
+              {hm.linkedin_profile_url ? (
+                <a href={hm.linkedin_profile_url} target="_blank" rel="noreferrer" className="font-medium underline-offset-2 hover:underline">{hm.full_name}</a>
+              ) : (
+                <span className="font-medium">{hm.full_name}</span>
+              )}
+              {hm.title ? <span className="text-muted-foreground">, {hm.title}</span> : null}
+              {hm.email ? <span className="text-muted-foreground"> · {hm.email}</span> : null}
+              {hm.phone ? <span className="text-muted-foreground"> · {hm.phone}</span> : null}
+            </span>
+          ))}
         </div>
       )}
     </li>

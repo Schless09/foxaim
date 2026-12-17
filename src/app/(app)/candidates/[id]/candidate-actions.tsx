@@ -169,7 +169,8 @@ export function RunMatching({ candidateId }: { candidateId: string }) {
           if (!r.ok) return void toast.error(r.error ?? "Matching failed");
           toast.success(
             `Read ${r.data.jobs} job${r.data.jobs === 1 ? "" : "s"} across ${r.data.searches} search${r.data.searches === 1 ? "" : "es"}${r.data.failed ? ` (${r.data.failed} failed)` : ""}. ` +
-              (r.data.judgeSkipped === "daily_cap" ? "AI review is at today's spend cap; the rest is read tomorrow." : `AI reviewed ${r.data.judged} new.`),
+              (r.data.judgeSkipped === "daily_cap" ? "AI review is at today's spend cap; the rest is read tomorrow." : `AI reviewed ${r.data.judged} new.`) +
+              (r.data.hmSkipped === "daily_cap" ? " Hiring-manager searches are at today's cap." : r.data.hiringManagers ? ` Hiring managers for ${r.data.hiringManagers} compan${r.data.hiringManagers === 1 ? "y" : "ies"}.` : ""),
           );
           router.refresh();
         })

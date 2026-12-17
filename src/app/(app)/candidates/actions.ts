@@ -11,6 +11,8 @@ import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
 import { MPC_CANDIDATE_STATUSES } from "@/lib/mpc/types";
 import { runSearch, syncCandidateSearches } from "@/lib/mpc/searches";
 import { judgeCandidate } from "@/lib/mpc/judge";
+import { hiringManagersForCandidate } from "@/lib/mpc/hiringManagers";
+import { logger } from "@/lib/logger";
 import { attachInboxResume, resolveSlackChannels, syncSlackResumes } from "@/lib/mpc/resumes";
 
 async function mpcWorkspace() {
@@ -170,6 +172,10 @@ export const runMpcMatching = action(z.object({ candidateId: z.string().uuid() }
     throw new UserFacingError(`Couldn't read jobs: ${failed[0].error}`);
   }
   const judge = await judgeCandidate({ workspaceId: workspace.id, candidateId: id, admin }).catch((e) => ({ judged: 0, pending: 0, costUsd: 0, skipped: "" as const, error: (e as Error).message }));
+  const hms = await hiringManagersForCandidate({ workspaceId: workspace.id, candidateId: id, admin }).catch((e) => {
+    logger.warn("mpc.hm_candidate_failed", { error: (e as Error).message });
+    return { companies: 0, found: 0, costUsd: 0, skipped: "" as const };
+  });
   refresh(id);
-  return { searches: results.length, jobs: results.reduce((n, r) => n + r.found, 0), failed: failed.length, judged: judge.judged, judgeSkipped: judge.skipped };
+  return { searches: results.length, jobs: results.reduce((n, r) => n + r.found, 0), failed: failed.length, judged: judge.judged, judgeSkipped: judge.skipped, hiringManagers: hms.found, hmSkipped: hms.skipped };
 });

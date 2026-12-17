@@ -37,6 +37,8 @@ export type MpcRankableSearchJob = {
   date_posted: string | null;
   first_seen_at: string;
   job_terms?: unknown;
+  /** The shared search that found it (a posting in two searches keeps the first). */
+  search_id?: string;
 };
 
 type Entry = {

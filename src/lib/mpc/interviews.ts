@@ -14,6 +14,7 @@ import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
 import { atlasClientFor } from "@/lib/atlas/sync";
 import { runDueSearches, syncCandidateSearches } from "@/lib/mpc/searches";
 import { runDueJudging } from "@/lib/mpc/judge";
+import { importRgtmHiringManagers, runDueHiringManagers } from "@/lib/mpc/hiringManagers";
 
 /** First sync looks this far back. */
 export const MPC_FATHOM_LOOKBACK_DAYS = 90;
@@ -108,9 +109,13 @@ export async function runMpcSync(opts: { deadline?: number } = {}) {
   }
   // Matching: each shared search reads Wilbur's job boards about once a day.
   const deadline = opts.deadline ?? Date.now() + 120_000;
+  // One-time: copy the old RecruitchaGTM hiring-manager cache in, up to a minute a run.
+  out.hmImport = await importRgtmHiringManagers({ deadline: Math.min(deadline, Date.now() + 60_000), admin }).catch((e) => ({ error: (e as Error).message }));
   out.searches = await runDueSearches({ deadline, admin }).catch((e) => ({ error: (e as Error).message }));
   // Then the AI judge reads each candidate's top jobs it hasn't read yet (daily spend cap).
   out.judge = await runDueJudging({ deadline, admin }).catch((e) => ({ error: (e as Error).message }));
+  // Then who hires for each candidate's top matches (free caches first, paid searches capped daily).
+  out.hiringManagers = await runDueHiringManagers({ deadline, admin }).catch((e) => ({ error: (e as Error).message }));
   return out;
 }
 

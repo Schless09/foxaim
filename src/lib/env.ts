@@ -45,6 +45,16 @@ const schema = z.object({
   FOXAIM_MPC_JUDGE_MODEL: z.string().optional(),
   /** Daily Gemini spend cap for the match judge, per workspace, in USD (default 2). */
   FOXAIM_MPC_JUDGE_DAILY_USD: z.coerce.number().min(0).optional(),
+  /** Daily cap on paid hiring-manager searches (Crustdata, Harvest), per workspace, in USD (default 3). */
+  FOXAIM_MPC_HM_DAILY_USD: z.coerce.number().min(0).optional(),
+  /** Crustdata API key: MpcBrain hiring-manager searches (people at a company by title). Optional. */
+  CRUSTDATA_API_KEY: z.string().optional(),
+  /**
+   * The old RecruitchaGTM Supabase project, read once to import its hiring-manager cache into
+   * mpc_company_people. Remove both once mpc_import_cursors shows it done.
+   */
+  RGTM_SUPABASE_URL: z.string().url().optional(),
+  RGTM_SUPABASE_SECRET_KEY: z.string().min(10).optional(),
   /** "off" stops sharing company research with Wilbur (jobo_companies funding, recent rounds in funding_events). */
   FOXAIM_WILBUR_SHARE: z.enum(["on", "off"]).optional(),
   /**

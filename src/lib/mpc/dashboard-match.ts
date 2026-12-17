@@ -53,6 +53,8 @@ export type MpcDashboardMatch = {
   /** The AI judge has read this job against the candidate. */
   judged?: boolean;
   hiring_managers: MpcDashboardHiringManager[];
+  /** Where this role's hiring managers are saved (`${domain}|${desk}`); "" with no employer domain. */
+  hm_key?: string;
   found_at: string;
   /** Someone who just joined; month-precision, not a posting "New" pill. */
   people_move?: { started_at: string; from_company: string; from_title: string };

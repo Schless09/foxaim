@@ -125,6 +125,42 @@ Code: `src/lib/mpc/judge.ts`, prompt and scoring in `matchJudge.ts` (ported).
 Left out on purpose for now: live job-board reads for postings with no description, zip-code
 geocoding, and searches for places with no metro preset.
 
+## Hiring managers (step 4)
+
+Code: `src/lib/mpc/hiringManagers.ts`, title rules in `hmTitles.ts`.
+
+- For each candidate's top 10 qualified matches, find who hires for that company and desk
+  (role family : track, from the search that found the job). People come from, in order:
+  1. Wilbur `charlotte_company_people` (free, about 160k people at 16.5k companies),
+  2. our `mpc_company_people` (free; seeded from the old RecruitchaGTM cache, below),
+  3. a Crustdata people search by domain and desk titles (paid, about $0.003 a result),
+  4. a Harvest LinkedIn search by company page, when Crustdata finds nobody (paid).
+  Two good names from the free sources means no paid search.
+- Title rules pick the best 3: they must lead (manager, head, director, VP, chief, founder),
+  be in the desk's function, and not be in recruiting or sales unless that's the desk. The
+  level follows the track: an engineering manager for an IC, a director or VP for a manager,
+  the CTO or CEO for an executive. At 50 people or fewer the CTO and founders come first.
+- Picks are saved in `mpc_hiring_managers` per workspace, company and desk, and reused for 30
+  days. A company and desk gets a paid search at most every 90 days. Every paid search is
+  logged in `mpc_hm_searches`; a workspace stops at `FOXAIM_MPC_HM_DAILY_USD` (default $3) per
+  UTC day. People found by paid searches, and Wilbur's picks, are merged into
+  `mpc_company_people` (a blank email or phone never wipes a known one).
+- Job-board hosts (greenhouse.io, lever.co, forms.gle and similar) are not searched as the
+  employer.
+- Runs hourly after the judge, and after **Find matches now**. Names, titles, LinkedIn, and any
+  email or phone already known show under each match.
+
+### Old RecruitchaGTM cache import
+
+The old app's `hiring_manager_cache_prod` (about 79,500 people, 12,600 emails, 6,300 phones,
+mostly from Crustdata, Harvest and Clay) is copied into `mpc_company_people`, 1,000 rows a page,
+up to a minute per hourly sync, resuming from `mpc_import_cursors`. It needs
+`RGTM_SUPABASE_URL` and `RGTM_SUPABASE_SECRET_KEY` (the old project's service key); without them
+it does nothing. Remove both once the cursor row says done.
+
+Not yet: finding a missing email or phone (Clay), and linking picks to `people`. That comes with
+step 5, when a hiring manager becomes a prospect in a campaign.
+
 ## Roadmap
 
 1. [x] Foundation: Fathom intake, candidates, Gemini profile, dealbreaker guard.
@@ -132,7 +168,7 @@ geocoding, and searches for places with no metro preset.
    - Atlas import: resume, calls and notes.
 2. [x] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily sweep.
 3. [x] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
-4. [ ] Hiring managers: Wilbur cache, then saved cache, then Crustdata, then Harvest. About 3 per company and desk, linked to `people`.
+4. [x] Hiring managers: Wilbur cache, then saved cache (old RecruitchaGTM import), then Crustdata, then Harvest. 3 per company and desk.
 5. [ ] Act: pitch drafts, submitted, not a fit, freshness. HM outreach via a GTM campaign under RecruiterBrain.
 6. [ ] Fathom to Atlas: write parsed calls and resumes into the candidate's Atlas record.
 7. [ ] People moving, with a smart budget: shared Crustdata watches, new HMs, openings from leavers, recent raises. Includes a spend page that warns at 80%.
@@ -143,6 +179,7 @@ geocoding, and searches for places with no metro preset.
 - `GEMINI_API_KEY` (set).
 - `RECRUITCHA_FATHOM_API_KEY` (or `FATHOM_API_KEY`) for intake.
 - `SLACK_BOT_TOKEN` (set) for resume channels.
-- `CRUSTDATA_API_KEY` (needed from step 4).
+- `CRUSTDATA_API_KEY` (set) for hiring-manager searches; `FOXAIM_MPC_HM_DAILY_USD` caps them (default 3).
+- `RGTM_SUPABASE_URL` and `RGTM_SUPABASE_SECRET_KEY` for the one-time import of the old hiring-manager cache.
 - `HARVEST_API_KEY` (set).
 - `WILBUR_SUPABASE_URL` and `WILBUR_SUPABASE_SECRET_KEY` (set; also used by the company sync) for matching.
