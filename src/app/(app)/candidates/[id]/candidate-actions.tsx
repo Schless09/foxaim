@@ -1,14 +1,14 @@
 "use client";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Download, Loader2, Sparkles, Upload } from "lucide-react";
+import { Download, Loader2, Search, Sparkles, Upload } from "lucide-react";
 import { useRef } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { importMpcFromAtlas, rebuildMpcProfile, saveMpcResume, setMpcCandidateStatus } from "../actions";
+import { importMpcFromAtlas, rebuildMpcProfile, runMpcMatching, saveMpcResume, setMpcCandidateStatus } from "../actions";
 
 const STATUSES = [
   ["active", "Active"],
@@ -151,5 +151,28 @@ export function AtlasImport({ candidateId, linked, hasEmail, canEdit }: { candid
         </div>
       )}
     </div>
+  );
+}
+
+/** Reads Wilbur's job boards for this candidate now instead of waiting for the daily sweep. */
+export function RunMatching({ candidateId }: { candidateId: string }) {
+  const [pending, start] = useTransition();
+  const router = useRouter();
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={pending}
+      onClick={() =>
+        start(async () => {
+          const r = await runMpcMatching({ candidateId });
+          if (!r.ok) return void toast.error(r.error ?? "Matching failed");
+          toast.success(`Read ${r.data.jobs} job${r.data.jobs === 1 ? "" : "s"} across ${r.data.searches} search${r.data.searches === 1 ? "" : "es"}${r.data.failed ? ` (${r.data.failed} failed)` : ""}`);
+          router.refresh();
+        })
+      }
+    >
+      {pending ? <Loader2 className="animate-spin" /> : <Search />} {pending ? "Reading jobs…" : "Find matches now"}
+    </Button>
   );
 }

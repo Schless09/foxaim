@@ -72,12 +72,38 @@ the MPC prompts. Every fact is known, inferred or unknown, with a quote as evide
 pay, work model, visa and "won't" lines. Where the profile has nothing for that field, the line
 becomes a "to confirm" item on the candidate page. The guard never writes a fact.
 
+## Matching (step 2)
+
+Code: `src/lib/mpc/searches.ts` (server), with the pure parts ported from the old app
+(`sharedSearchKey`, `sharedSearchPlan`, `matchFilter`, `matchScore`, `jobTerms`, `companySize`,
+`companyStage`, `sharedSearchMatches` and friends).
+
+1. **Shared searches.** After each profile build, the candidate is pointed at the workspace's
+   searches for their wanted role family x track x market (`mpc_shared_searches`, linked by
+   `mpc_candidate_searches`). Two candidates who want backend roles in SF share one search. A
+   wider search covers a narrower one. A search no looking candidate needs pauses.
+2. **Reading jobs.** A search reads Wilbur `handy_jobs` (company job boards) only: active, last
+   30 days, the role family and track, 500 rows a page, up to 8 pages. A metro uses its preset
+   circle (lat/lng box, then a circle check); a metro with no preset fails with a clear error.
+   Staffing firms are dropped (`src/lib/mpc/agency.ts`). Pay, visa flags and work model come from
+   the posting text; size and stage from `jobo_companies` and `funding_events`. Stages are cached
+   in `mpc_company_stages` for 90 days, rechecked weekly for a newer round.
+3. **When.** The hourly cron runs any search not read in 20 hours, oldest first, until its time
+   budget runs out. New searches wait for that sweep, or the recruiter clicks **Find matches now**
+   on the candidate page. Reads are free: no credits.
+4. **Matches.** The candidate page ranks the live jobs for that candidate: dealbreakers drop
+   (Disqualified, with the reason), the rest get a 0 to 100 rule score with what lifted it, what
+   lowered it and what is still unknown. No AI yet; the judge is step 3.
+
+Left out on purpose for now: live job-board reads for postings with no description, zip-code
+geocoding, and searches for places with no metro preset.
+
 ## Roadmap
 
 1. [x] Foundation: Fathom intake, candidates, Gemini profile, dealbreaker guard.
    - Resumes: PDF and Word upload, and Slack resume channels.
    - Atlas import: resume, calls and notes.
-2. [ ] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily cron.
+2. [x] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily sweep.
 3. [ ] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
 4. [ ] Hiring managers: Wilbur cache, then saved cache, then Crustdata, then Harvest. About 3 per company and desk, linked to `people`.
 5. [ ] Act: pitch drafts, submitted, not a fit, freshness. HM outreach via a GTM campaign under RecruiterBrain.
@@ -92,3 +118,4 @@ becomes a "to confirm" item on the candidate page. The guard never writes a fact
 - `SLACK_BOT_TOKEN` (set) for resume channels.
 - `CRUSTDATA_API_KEY` (needed from step 4).
 - `HARVEST_API_KEY` (set).
+- `WILBUR_SUPABASE_URL` and `WILBUR_SUPABASE_SECRET_KEY` (set; also used by the company sync) for matching.

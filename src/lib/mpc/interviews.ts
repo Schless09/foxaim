@@ -12,6 +12,7 @@ import { mergeBuiltMpcCandidateProfile } from "@/lib/mpc/candidateProfile";
 import { claimInboxResumeFor, syncSlackResumes } from "@/lib/mpc/resumes";
 import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
 import { atlasClientFor } from "@/lib/atlas/sync";
+import { runDueSearches, syncCandidateSearches } from "@/lib/mpc/searches";
 
 /** First sync looks this far back. */
 export const MPC_FATHOM_LOOKBACK_DAYS = 90;
@@ -103,6 +104,8 @@ export async function runMpcSync(opts: { deadline?: number } = {}) {
     }
     out[ws] = { interviews, resumes };
   }
+  // Matching: each shared search reads Wilbur's job boards about once a day.
+  out.searches = await runDueSearches({ deadline: opts.deadline ?? Date.now() + 120_000, admin }).catch((e) => ({ error: (e as Error).message }));
   return out;
 }
 
@@ -220,6 +223,8 @@ export async function rebuildCandidateProfile(args: { workspaceId: string; candi
     if (profile.current_company) patch.company_name = profile.current_company;
     if (profile.location.value) patch.location_text = profile.location.value;
     await admin.from("mpc_candidates").update(patch).eq("id", args.candidateId);
+    // Point the candidate at the shared searches for their new profile; new ones run on the next sweep.
+    await syncCandidateSearches({ workspaceId: args.workspaceId, candidateId: args.candidateId, admin, runNew: false });
     return { ok: true as const, flags: built.flags.length };
   } catch (e) {
     const message = (e as Error).message;

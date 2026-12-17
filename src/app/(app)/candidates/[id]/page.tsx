@@ -22,7 +22,9 @@ import {
 import type { MpcDealbreakerFlag } from "@/lib/mpc/dealbreakers";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Badge } from "@/components/ui/badge";
-import { AtlasImport, CandidateActions, ResumeEditor } from "./candidate-actions";
+import { candidateMatches, type MpcCandidateMatches } from "@/lib/mpc/searches";
+import { mpcNoSearchNote } from "@/lib/mpc/sharedSearchKey";
+import { AtlasImport, CandidateActions, ResumeEditor, RunMatching } from "./candidate-actions";
 
 export const metadata: Metadata = { title: "MPC'able Candidate" };
 export const maxDuration = 120;
@@ -133,6 +135,8 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
   const flags = (Array.isArray(c.profile_flags) ? c.profile_flags : []) as MpcDealbreakerFlag[];
   const questions = openMpcQuestions(profile);
   const canEdit = hasRole(workspace.role, "member");
+  // Matching reads go through the service role: the company stage cache isn't workspace data.
+  const matching = await candidateMatches({ workspaceId: workspace.id, candidateId: id, profile }).catch((e: Error) => e);
 
   return (
     <PageBody className="max-w-4xl space-y-6">
@@ -175,6 +179,13 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
         </Section>
       )}
 
+      <Matches
+        result={matching}
+        canEdit={canEdit}
+        candidateId={id}
+        note={profile ? mpcNoSearchNote(profile, (c.title as string | null) ?? "") : "Matching starts once the profile is built."}
+      />
+
       <Section title="Atlas" description="Resume, calls and notes from their Atlas record.">
         <AtlasImport candidateId={id} linked={Boolean(c.atlas_person_id)} hasEmail={Boolean(c.primary_email)} canEdit={canEdit} />
       </Section>
@@ -211,5 +222,90 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
         </p>
       )}
     </PageBody>
+  );
+}
+
+function Matches({ result, canEdit, candidateId, note }: { result: MpcCandidateMatches | Error; canEdit: boolean; candidateId: string; note: string }) {
+  const action = canEdit ? <RunMatching candidateId={candidateId} /> : null;
+  if (result instanceof Error) {
+    return (
+      <Section title="Matches" actions={action}>
+        <p className="px-5 py-4 text-sm text-destructive">Couldn&apos;t load matches: {result.message}</p>
+      </Section>
+    );
+  }
+  const qualified = result.matches.filter((m) => !m.disqualified_reasons?.length);
+  const disqualified = result.matches.filter((m) => m.disqualified_reasons?.length);
+  const ran = result.searches.filter((s) => s.last_run_at);
+  const failed = result.searches.filter((s) => s.last_run_status === "error");
+  const searchLine = result.searches
+    .map((s) => `${s.role_kind === "title" ? s.role_title : s.role_family.replace(/_/g, " ")} (${s.role_track}) · ${s.market_kind === "remote" ? "Remote" : s.metro_label}`)
+    .join("; ");
+  return (
+    <Section
+      title="Matches"
+      description={
+        result.searches.length
+          ? `Open roles on company job boards (Wilbur), last 30 days, scored on their profile. Searches: ${searchLine}.`
+          : note || "No searches yet."
+      }
+      actions={action}
+    >
+      {failed.length > 0 && <p className="px-5 pt-3 text-xs text-destructive">Last read failed: {failed[0].last_run_error}</p>}
+      {result.searches.length > 0 && !ran.length ? (
+        <p className="px-5 py-4 text-sm text-muted-foreground">Searches are set up and run in the next sweep, or now with Find matches now.</p>
+      ) : qualified.length ? (
+        <ul className="divide-y">
+          {qualified.slice(0, 50).map((m) => (
+            <MatchRow key={m.key} m={m} />
+          ))}
+        </ul>
+      ) : result.searches.length ? (
+        <p className="px-5 py-4 text-sm text-muted-foreground">No qualified roles in {result.jobs} open job{result.jobs === 1 ? "" : "s"} read.</p>
+      ) : null}
+      {disqualified.length > 0 && (
+        <details className="border-t px-5 py-2.5 text-sm">
+          <summary className="cursor-pointer text-muted-foreground">Disqualified ({disqualified.length})</summary>
+          <ul className="mt-2 space-y-1.5">
+            {disqualified.slice(0, 50).map((m) => (
+              <li key={m.key} className="text-xs">
+                <span className="font-medium">{m.company_name}</span> · {m.role_title}{" "}
+                <span className="text-muted-foreground">({(m.disqualified_reasons ?? []).join("; ")})</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </Section>
+  );
+}
+
+function MatchRow({ m }: { m: MpcCandidateMatches["matches"][number] }) {
+  return (
+    <li className="px-5 py-2.5 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">{m.company_name}</span>
+        {m.company_stage && <Badge variant="outline">{m.company_stage}</Badge>}
+        {m.fit_score != null && <Badge variant={m.fit_label === "Strong match" ? "default" : "secondary"}>{m.fit_score} · {m.fit_label}</Badge>}
+      </div>
+      <div className="mt-0.5">
+        {m.job_url ? (
+          <a href={m.job_url} target="_blank" rel="noreferrer" className="underline-offset-2 hover:underline">{m.role_title}</a>
+        ) : (
+          m.role_title
+        )}
+        <span className="text-xs text-muted-foreground">
+          {m.job_location ? ` · ${m.job_location}` : ""}
+          {m.date_posted ? ` · posted ${format(new Date(m.date_posted), "MMM d")}` : ""}
+        </span>
+      </div>
+      {(m.why.lifts.length > 0 || m.why.risks.length > 0 || m.why.open.length > 0) && (
+        <div className="mt-1 space-y-0.5 text-xs">
+          {m.why.lifts.length > 0 && <div className="text-emerald-700 dark:text-emerald-400">+ {m.why.lifts.slice(0, 3).join(" · ")}</div>}
+          {m.why.risks.length > 0 && <div className="text-amber-700 dark:text-amber-400">− {m.why.risks.slice(0, 3).join(" · ")}</div>}
+          {m.why.open.length > 0 && <div className="text-muted-foreground">? {m.why.open.slice(0, 3).join(" · ")}</div>}
+        </div>
+      )}
+    </li>
   );
 }
