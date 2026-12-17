@@ -251,7 +251,7 @@ function Matches({ result, canEdit, candidateId, note }: { result: MpcCandidateM
       title="Matches"
       description={
         result.searches.length
-          ? `Open roles on company job boards (Wilbur), last 30 days, scored on their profile. Searches: ${searchLine}.`
+          ? `Roles open 21 to 50 days on company job boards (Wilbur), when the hiring manager feels the pressure, scored on their profile. Searches: ${searchLine}.`
           : note || "No searches yet."
       }
       actions={action}
@@ -266,8 +266,13 @@ function Matches({ result, canEdit, candidateId, note }: { result: MpcCandidateM
           ))}
         </ul>
       ) : result.searches.length ? (
-        <p className="px-5 py-4 text-sm text-muted-foreground">No qualified roles in {result.jobs} open job{result.jobs === 1 ? "" : "s"} read.</p>
+        <p className="px-5 py-4 text-sm text-muted-foreground">No qualified roles among {result.jobs} open 21 to 50 days.</p>
       ) : null}
+      {result.newer > 0 && ran.length > 0 && (
+        <p className="border-t px-5 py-2.5 text-xs text-muted-foreground">
+          {result.newer} newer role{result.newer === 1 ? "" : "s"} (under 21 days) will be matched once they&apos;ve been open 3 weeks.
+        </p>
+      )}
       {disqualified.length > 0 && (
         <details className="border-t px-5 py-2.5 text-sm">
           <summary className="cursor-pointer text-muted-foreground">Disqualified ({disqualified.length})</summary>

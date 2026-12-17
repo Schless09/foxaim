@@ -110,11 +110,16 @@ export type MpcWarehouseRequest = {
 };
 
 /**
- * Same first-poll window as Monitor Jobs. Every run re-reads active warehouse jobs in this
- * window (not only rows since last_run), so a paused search and a widened lookback both catch
- * up, and jobs that left the board can be dropped.
+ * Every run re-reads active warehouse jobs posted in this window (not only rows since last_run),
+ * so a paused search and a widened lookback both catch up, and jobs that left the board can be
+ * dropped. 50 days: the far end of the window recruiters pitch into (MPC_TARGET_MIN_AGE_DAYS).
  */
-export const MPC_SEARCH_LOOKBACK_DAYS = 30;
+export const MPC_SEARCH_LOOKBACK_DAYS = 50;
+/**
+ * Matches are roles open 21 to 50 days: long enough that the hiring manager feels the pressure
+ * of an unfilled seat, not so long that it's stale. Younger jobs are stored and wait their turn.
+ */
+export const MPC_TARGET_MIN_AGE_DAYS = 21;
 export const MPC_SEARCH_RUN_LIMIT = 500;
 const MS_PER_DAY = 86_400_000;
 
@@ -135,6 +140,16 @@ export function mpcSearchJobIsLive(
   return Number.isFinite(at) && at >= mpcSearchLookbackStart(now).getTime();
 }
 
+/** Whole days since the job was posted (or first seen); NaN when unknown. */
+export function mpcSearchJobAgeDays(job: { date_posted?: string | null; first_seen_at?: string }, now: Date = new Date()): number {
+  return Math.floor((now.getTime() - mpcSearchJobPostedAt(job)) / MS_PER_DAY);
+}
+
+/** Open 21 to 50 days: the roles worth pitching now. */
+export function mpcSearchJobInTargetWindow(job: { date_posted?: string | null; first_seen_at?: string }, now: Date = new Date()): boolean {
+  return mpcSearchJobIsLive(job, now) && mpcSearchJobAgeDays(job, now) >= MPC_TARGET_MIN_AGE_DAYS;
+}
+
 /**
  * Drop jobs older than the window. When `liveWarehouseJobIds` is set (this run saw the full
  * window), also drop jobs the warehouse no longer returned as active.
@@ -151,8 +166,8 @@ export function mpcSearchJobIdsToDrop(
 }
 
 /**
- * Pages of MPC_SEARCH_RUN_LIMIT read per run. A busy metro's 30 days of software roles is
- * ~750 board jobs (SF, Nov 2026), so 8 pages is ample headroom; past it the run keeps the
+ * Pages of MPC_SEARCH_RUN_LIMIT read per run. A busy metro's 50 days of software roles is
+ * ~1,250 board jobs (SF), so 8 pages is ample headroom; past it the run keeps the
  * newest and doesn't prune.
  */
 export const MPC_SEARCH_MAX_PAGES = 8;

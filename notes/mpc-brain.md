@@ -85,7 +85,7 @@ Code: `src/lib/mpc/searches.ts` (server), with the pure parts ported from the ol
    call names no place (neither where they want to work nor where they live), the search
    defaults to SF (`MPC_SEARCH_OPTIONS` in `searches.ts`).
 2. **Reading jobs.** A search reads Wilbur `handy_jobs` (company job boards) only: active, last
-   30 days, the role family and track, 500 rows a page, up to 8 pages. A metro uses its preset
+   50 days, the role family and track, 500 rows a page, up to 8 pages. A metro uses its preset
    circle (lat/lng box, then a circle check); a metro with no preset fails with a clear error.
    Staffing firms are dropped (`src/lib/mpc/agency.ts`). Pay, visa flags and work model come from
    the posting text; size and stage from `jobo_companies` and `funding_events`. Stages are cached
@@ -96,6 +96,14 @@ Code: `src/lib/mpc/searches.ts` (server), with the pure parts ported from the ol
 4. **Matches.** The candidate page ranks the live jobs for that candidate: dealbreakers drop
    (Disqualified, with the reason), the rest get a 0 to 100 rule score with what lifted it, what
    lowered it and what is still unknown. No AI yet; the judge is step 3.
+
+### Target window: roles open 21 to 50 days
+
+Searches read the last 50 days and store every live role, but only roles open 21 to 50 days
+are matched and judged: by three weeks the hiring manager is feeling the pressure. Younger
+roles wait and show on the candidate page as "N newer roles". Age comes from the posting date,
+or Wilbur's first-seen date when there is none. Constants: `MPC_SEARCH_LOOKBACK_DAYS` and
+`MPC_TARGET_MIN_AGE_DAYS` in `sharedSearchPlan.ts`.
 
 ## AI judge (step 3)
 

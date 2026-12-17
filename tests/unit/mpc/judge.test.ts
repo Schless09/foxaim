@@ -23,7 +23,8 @@ const profile = normalizeMpcCandidateProfile({
 });
 const TRANSCRIPT = "Jane Doe: I want to own the payments backend end to end at a small team.";
 const DESCRIPTION = "Hybrid, 3 days in our SF office. You will own our payments backend in Go.";
-const posted = new Date(Date.now() - 3 * 86_400_000).toISOString();
+// 30 days old: inside the 21 to 50 day target window.
+const posted = new Date(Date.now() - 30 * 86_400_000).toISOString();
 
 function stubWilbur() {
   vi.stubGlobal(

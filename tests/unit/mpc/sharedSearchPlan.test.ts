@@ -9,6 +9,7 @@ import {
   jobZipsOutsideCircle,
   readWarehouseLocations,
   mpcSearchJobIdsToDrop,
+  mpcSearchJobInTargetWindow,
   mpcSearchJobIsLive,
   mpcSearchTitleTerm,
   mpcSearchWindowComplete,
@@ -61,12 +62,12 @@ describe("shared search rows", () => {
 });
 
 describe("sharedSearchWarehouseRequest", () => {
-  it("every run looks back 30 days, including after a last run", () => {
-    assert.equal(sharedSearchWarehouseRequest(row(), now).posted_after, "2026-10-05T12:00:00.000Z");
+  it("every run looks back 50 days, including after a last run", () => {
+    assert.equal(sharedSearchWarehouseRequest(row(), now).posted_after, "2026-09-15T12:00:00.000Z");
     const later = sharedSearchWarehouseRequest(row({ last_run_at: "2026-11-03T12:00:00Z" }), now);
-    assert.equal(later.posted_after, "2026-10-05T12:00:00.000Z");
+    assert.equal(later.posted_after, "2026-09-15T12:00:00.000Z");
     const paused = sharedSearchWarehouseRequest(row({ last_run_at: "2026-10-10T12:00:00Z" }), now);
-    assert.equal(paused.posted_after, "2026-10-05T12:00:00.000Z");
+    assert.equal(paused.posted_after, "2026-09-15T12:00:00.000Z");
   });
 
   it("expands the software umbrella and uses the preset circle for metros", () => {
@@ -106,7 +107,7 @@ describe("job-board (handy_jobs) reads", () => {
     assert.match(handyJobsQueryPath(req, { lat: 41.8781, lng: -87.6298, radius_miles: 40 }, 1000), /&offset=1000$/);
     assert.match(path, /role_family=in\.\("software_general","software_backend","software_frontend"\)/);
     assert.match(path, /role_track=eq\.ic/);
-    assert.match(path, /or=\(date_posted\.gte\.2026-10-05T12:00:00\.000Z,and\(date_posted\.is\.null,first_seen_at\.gte\.2026-10-05T12:00:00\.000Z\)\)/);
+    assert.match(path, /or=\(date_posted\.gte\.2026-09-15T12:00:00\.000Z,and\(date_posted\.is\.null,first_seen_at\.gte\.2026-09-15T12:00:00\.000Z\)\)/);
     assert.match(path, /latitude=gte\.41\.29\d+&latitude=lte\.42\.45\d+/);
     assert.match(path, /longitude=gte\.-88\.4\d+&longitude=lte\.-86\.8\d+/);
     assert.doesNotMatch(path, /is_remote=/);
@@ -194,11 +195,19 @@ describe("warehouse row checks", () => {
     assert.equal(jobZipsOutsideCircle([], pins, nyc), false);
   });
 
-  it("keeps jobs inside the 30-day window and drops the rest", () => {
-    assert.equal(mpcSearchJobIsLive({ date_posted: "2026-10-05T12:00:00Z" }, now), true);
-    assert.equal(mpcSearchJobIsLive({ date_posted: "2026-10-05T11:59:59Z" }, now), false);
+  it("keeps jobs inside the 50-day window and drops the rest", () => {
+    assert.equal(mpcSearchJobIsLive({ date_posted: "2026-09-15T12:00:00Z" }, now), true);
+    assert.equal(mpcSearchJobIsLive({ date_posted: "2026-09-15T11:59:59Z" }, now), false);
     assert.equal(mpcSearchJobIsLive({ date_posted: null, first_seen_at: "2026-10-20T00:00:00Z" }, now), true);
     assert.equal(mpcSearchJobIsLive({ date_posted: null, first_seen_at: "2026-09-01T00:00:00Z" }, now), false);
+  });
+
+  it("targets roles open 21 to 50 days", () => {
+    assert.equal(mpcSearchJobInTargetWindow({ date_posted: "2026-10-25T12:00:00Z" }, now), false); // 10 days
+    assert.equal(mpcSearchJobInTargetWindow({ date_posted: "2026-10-14T12:00:00Z" }, now), true); // 21 days
+    assert.equal(mpcSearchJobInTargetWindow({ date_posted: "2026-09-20T12:00:00Z" }, now), true); // 45 days
+    assert.equal(mpcSearchJobInTargetWindow({ date_posted: "2026-09-10T12:00:00Z" }, now), false); // 55 days
+    assert.equal(mpcSearchJobInTargetWindow({ date_posted: null }, now), false);
   });
 
   it("drops stale stored jobs, and gone-from-board jobs when the window was complete", () => {

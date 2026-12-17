@@ -25,7 +25,8 @@ const profile = normalizeMpcCandidateProfile({
   },
 });
 
-const posted = new Date(Date.now() - 3 * 86_400_000).toISOString();
+// 30 days old: inside the 21 to 50 day target window.
+const posted = new Date(Date.now() - 30 * 86_400_000).toISOString();
 const handyRows = [
   { id: "1", title: "Senior Backend Engineer", company_name: "Acme", company_domain: "acme.com", location: "San Francisco, CA", is_remote: false, listing_url: "https://jobs.acme.com/1", date_posted: posted, latitude: 37.78, longitude: -122.41, is_staffing: false },
   { id: "2", title: "Backend Engineer", company_name: "Acme Staffing", company_domain: "acmestaffing.com", location: "San Francisco, CA", is_remote: false, listing_url: "https://x/2", date_posted: posted, latitude: 37.78, longitude: -122.41, is_staffing: false },
@@ -111,6 +112,18 @@ describe("MpcBrain shared searches", () => {
     expect(m.jobs).toBe(1);
     expect(m.matches[0]).toMatchObject({ company_name: "Acme", company_stage: "Series A" });
     expect(m.matches[0].fit_score).toBeGreaterThan(45);
+  });
+
+  it("holds back roles under 21 days old until they reach the window", async () => {
+    wilbur();
+    const { searches } = await syncCandidateSearches({ workspaceId: WS, candidateId: CAND, runNew: false });
+    for (const s of searches) await runSearch(db.client as never, s);
+    const young = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    for (const row of db.tables.mpc_search_jobs ?? []) (row as { date_posted: string }).date_posted = young;
+    const m = await candidateMatches({ workspaceId: WS, candidateId: CAND, profile });
+    expect(m.jobs).toBe(0);
+    expect(m.newer).toBe(1);
+    expect(m.matches).toEqual([]);
   });
 
   it("a failed read is recorded and leaves the search due", async () => {

@@ -38,6 +38,7 @@ import {
   MPC_SEARCH_MAX_PAGES,
   mpcSearchJobFactUpdates,
   mpcSearchJobIdsToDrop,
+  mpcSearchJobInTargetWindow,
   mpcSearchJobIsLive,
   mpcSearchJobSizeUpdates,
   mpcSearchWindowComplete,
@@ -584,7 +585,10 @@ export async function runDueSearches(opts: { deadline: number; admin?: Admin; no
 export type MpcCandidateMatches = {
   matches: MpcDashboardMatch[];
   searches: Array<Pick<MpcSharedSearchRow, "id" | "role_kind" | "role_family" | "role_title" | "role_track" | "market_kind" | "metro_label" | "status" | "last_run_at" | "last_run_status" | "last_run_error" | "last_run_jobs">>;
+  /** Roles in the target window (open 21 to 50 days). */
   jobs: number;
+  /** Younger roles, stored until they reach 21 days. */
+  newer: number;
 };
 
 /** The candidate's shared searches' live jobs, filtered and ranked for them (rules only; the AI judge comes next). */
@@ -593,7 +597,7 @@ export async function loadCandidateJobs(admin: Admin, workspaceId: string, candi
   const { data: links, error } = await admin.from("mpc_candidate_searches").select("search_id").eq("workspace_id", workspaceId).eq("candidate_id", candidateId);
   if (error) throw new Error(error.message);
   const ids = (links ?? []).map((row) => String(row.search_id));
-  if (!ids.length) return { searches: [] as MpcSharedSearchRow[], jobs: [] as MpcRankableSearchJob[], stages: new Map<string, MpcCompanyStage>() };
+  if (!ids.length) return { searches: [] as MpcSharedSearchRow[], jobs: [] as MpcRankableSearchJob[], newer: 0, stages: new Map<string, MpcCompanyStage>() };
   const [{ data: searches, error: searchError }, { data: jobs, error: jobError }] = await Promise.all([
     admin.from("mpc_shared_searches").select(SEARCH_COLUMNS).eq("workspace_id", workspaceId).in("id", ids),
     admin.from("mpc_search_jobs").select(JOB_COLUMNS).eq("workspace_id", workspaceId).in("search_id", ids).order("date_posted", { ascending: false, nullsFirst: false }).limit(2000),
@@ -606,9 +610,11 @@ export async function loadCandidateJobs(admin: Admin, workspaceId: string, candi
   for (const job of (jobs ?? []) as MpcRankableSearchJob[]) {
     if (mpcSearchJobIsLive(job, now) && !byJob.has(job.warehouse_job_id)) byJob.set(job.warehouse_job_id, job);
   }
+  // Only roles open 21 to 50 days are matched; younger ones are kept and count as coming up.
   const live = [...byJob.values()];
-  const stages = await readCompanyStages(admin, live.map((job) => companyStageKey(job.company_domain, job.warehouse_company_id)));
-  return { searches: (searches ?? []) as MpcSharedSearchRow[], jobs: live, stages };
+  const target = live.filter((job) => mpcSearchJobInTargetWindow(job, now));
+  const stages = await readCompanyStages(admin, target.map((job) => companyStageKey(job.company_domain, job.warehouse_company_id)));
+  return { searches: (searches ?? []) as MpcSharedSearchRow[], jobs: target, newer: live.length - target.length, stages };
 }
 
 /** The candidate's shared searches' live jobs, filtered and ranked for them, with the AI judge's verdicts where it has read the job. */
@@ -621,8 +627,8 @@ export async function candidateMatches(args: {
   limit?: number;
 }): Promise<MpcCandidateMatches> {
   const admin = args.admin ?? createAdminClient();
-  const { searches, jobs, stages } = await loadCandidateJobs(admin, args.workspaceId, args.candidateId);
-  if (!searches.length) return { matches: [], searches: [], jobs: 0 };
+  const { searches, jobs, newer, stages } = await loadCandidateJobs(admin, args.workspaceId, args.candidateId);
+  if (!searches.length) return { matches: [], searches: [], jobs: 0, newer: 0 };
   const matches = rankMpcSearchJobs({ profile: args.profile, jobs, stages, judgments: args.judgments, limit: args.limit ?? 200 });
-  return { matches, searches, jobs: jobs.length };
+  return { matches, searches, jobs: jobs.length, newer };
 }
