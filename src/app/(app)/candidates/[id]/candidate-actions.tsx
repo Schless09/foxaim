@@ -167,12 +167,15 @@ export function RunMatching({ candidateId }: { candidateId: string }) {
         start(async () => {
           const r = await runMpcMatching({ candidateId });
           if (!r.ok) return void toast.error(r.error ?? "Matching failed");
-          toast.success(`Read ${r.data.jobs} job${r.data.jobs === 1 ? "" : "s"} across ${r.data.searches} search${r.data.searches === 1 ? "" : "es"}${r.data.failed ? ` (${r.data.failed} failed)` : ""}`);
+          toast.success(
+            `Read ${r.data.jobs} job${r.data.jobs === 1 ? "" : "s"} across ${r.data.searches} search${r.data.searches === 1 ? "" : "es"}${r.data.failed ? ` (${r.data.failed} failed)` : ""}. ` +
+              (r.data.judgeSkipped === "daily_cap" ? "AI review is at today's spend cap; the rest is read tomorrow." : `AI reviewed ${r.data.judged} new.`),
+          );
           router.refresh();
         })
       }
     >
-      {pending ? <Loader2 className="animate-spin" /> : <Search />} {pending ? "Reading jobs…" : "Find matches now"}
+      {pending ? <Loader2 className="animate-spin" /> : <Search />} {pending ? "Reading and reviewing jobs…" : "Find matches now"}
     </Button>
   );
 }

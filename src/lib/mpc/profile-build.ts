@@ -121,7 +121,8 @@ let gemini: Pick<GoogleGenAI, "models"> | null = null;
 export function __setMpcGeminiClient(c: Pick<GoogleGenAI, "models"> | null) {
   gemini = c;
 }
-function geminiClient() {
+/** The shared Gemini client (profile builds and the match judge). */
+export function mpcGeminiClient() {
   return (gemini ??= new GoogleGenAI({ apiKey: env().GEMINI_API_KEY, httpOptions: { timeout: 120_000 } }));
 }
 
@@ -142,7 +143,7 @@ async function buildPart(part: MpcProfilePart, prompt: string): Promise<{ json: 
   for (const model of profileModels()) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const res = await geminiClient().models.generateContent({
+        const res = await mpcGeminiClient().models.generateContent({
           model,
           contents: prompt,
           config: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: MAX_OUTPUT_TOKENS },

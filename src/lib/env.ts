@@ -41,6 +41,10 @@ const schema = z.object({
   FOXAIM_RESEARCH_GEMINI_MODEL: z.string().optional(),
   /** Gemini model(s) for MpcBrain candidate profiles, comma-separated, tried in order. */
   FOXAIM_MPC_PROFILE_MODEL: z.string().optional(),
+  /** Match judge models, comma separated, first that answers wins. */
+  FOXAIM_MPC_JUDGE_MODEL: z.string().optional(),
+  /** Daily Gemini spend cap for the match judge, per workspace, in USD (default 2). */
+  FOXAIM_MPC_JUDGE_DAILY_USD: z.coerce.number().min(0).optional(),
   /** "off" stops sharing company research with Wilbur (jobo_companies funding, recent rounds in funding_events). */
   FOXAIM_WILBUR_SHARE: z.enum(["on", "off"]).optional(),
   /**

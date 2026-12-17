@@ -23,6 +23,9 @@ import type { MpcDealbreakerFlag } from "@/lib/mpc/dealbreakers";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Badge } from "@/components/ui/badge";
 import { candidateMatches, MPC_SEARCH_OPTIONS, type MpcCandidateMatches } from "@/lib/mpc/searches";
+import { readJudgments } from "@/lib/mpc/judge";
+import { mpcJudgeProfileHash } from "@/lib/mpc/matchJudge";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { mpcNoSearchNote } from "@/lib/mpc/sharedSearchKey";
 import { AtlasImport, CandidateActions, ResumeEditor, RunMatching } from "./candidate-actions";
 
@@ -136,7 +139,9 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
   const questions = openMpcQuestions(profile);
   const canEdit = hasRole(workspace.role, "member");
   // Matching reads go through the service role: the company stage cache isn't workspace data.
-  const matching = await candidateMatches({ workspaceId: workspace.id, candidateId: id, profile }).catch((e: Error) => e);
+  const admin = createAdminClient();
+  const judgments = profile ? await readJudgments(admin, id, mpcJudgeProfileHash(profile)) : undefined;
+  const matching = await candidateMatches({ workspaceId: workspace.id, candidateId: id, profile, judgments, admin }).catch((e: Error) => e);
 
   return (
     <PageBody className="max-w-4xl space-y-6">
@@ -287,6 +292,7 @@ function MatchRow({ m }: { m: MpcCandidateMatches["matches"][number] }) {
         <span className="font-medium">{m.company_name}</span>
         {m.company_stage && <Badge variant="outline">{m.company_stage}</Badge>}
         {m.fit_score != null && <Badge variant={m.fit_label === "Strong match" ? "default" : "secondary"}>{m.fit_score} · {m.fit_label}</Badge>}
+        {m.judged && <Badge variant="outline">AI reviewed</Badge>}
       </div>
       <div className="mt-0.5">
         {m.job_url ? (

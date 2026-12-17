@@ -85,4 +85,17 @@ describe.skipIf(!dbEnabled)("MpcBrain tables", () => {
     expect((await pool.query("select count(*)::int as n from mpc_candidate_searches")).rows[0].n).toBe(0);
     expect((await pool.query("select count(*)::int as n from mpc_search_jobs")).rows[0].n).toBe(1);
   });
+
+  it("keeps one verdict per candidate, job and profile version, readable by members only", async () => {
+    const cand = (await pool.query("insert into mpc_candidates (workspace_id, full_name) values ($1, 'Judged') returning id", [ws])).rows[0].id;
+    const ins = "insert into mpc_match_judgments (workspace_id, candidate_id, warehouse_job_id, profile_hash, cost_usd) values ($1, $2, 'handy:1', 'h1', 0.001)";
+    await pool.query(ins, [ws, cand]);
+    await expect(pool.query(ins, [ws, cand])).rejects.toThrow(/unique/);
+    await pool.query("insert into mpc_match_judgments (workspace_id, candidate_id, warehouse_job_id, profile_hash) values ($1, $2, 'handy:1', 'h2')", [ws, cand]);
+    await expect(pool.query("insert into mpc_match_judgments (workspace_id, candidate_id, warehouse_job_id, profile_hash) values ($1, $2, 'handy:1', 'h3')", [otherWs, cand])).rejects.toThrow(/foreign key/);
+    expect((await asUser(pool, owner, (c) => c.query("select profile_hash from mpc_match_judgments order by profile_hash"))).rows).toEqual([{ profile_hash: "h1" }, { profile_hash: "h2" }]);
+    await expect(asUser(pool, owner, (c) => c.query("delete from mpc_match_judgments"))).rejects.toThrow(/permission denied/);
+    await pool.query("delete from mpc_candidates where id = $1", [cand]);
+    expect((await pool.query("select count(*)::int as n from mpc_match_judgments")).rows[0].n).toBe(0);
+  });
 });

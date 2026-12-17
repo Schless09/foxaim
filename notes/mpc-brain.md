@@ -97,6 +97,23 @@ Code: `src/lib/mpc/searches.ts` (server), with the pure parts ported from the ol
    (Disqualified, with the reason), the rest get a 0 to 100 rule score with what lifted it, what
    lowered it and what is still unknown. No AI yet; the judge is step 3.
 
+## AI judge (step 3)
+
+Code: `src/lib/mpc/judge.ts`, prompt and scoring in `matchJudge.ts` (ported).
+
+- Gemini Flash reads the top 30 jobs of each candidate's rule ranking (8 jobs a call) against
+  their resume and calls, and rates specialism, skills, setting and motivation as strong,
+  partial, weak or unknown. Each rating needs a quote; code checks the quote is really in the
+  job or candidate text and drops the rating if not. It also notes red flags, a plain mismatch,
+  and whether the company is in an industry they want.
+- The candidate's name is replaced with "The candidate" before the model sees anything. Salary,
+  notice and visa stay with the rules.
+- Verdicts are saved in `mpc_match_judgments` per profile version, so each job is read once
+  until the profile changes. They change the score and show as "AI reviewed" with the reasons.
+- Runs hourly after the searches, and right after **Find matches now**.
+- Spend: each call's token cost is saved; a workspace stops at `FOXAIM_MPC_JUDGE_DAILY_USD`
+  (default $2) per UTC day and continues the next day. Models: `FOXAIM_MPC_JUDGE_MODEL` overrides.
+
 Left out on purpose for now: live job-board reads for postings with no description, zip-code
 geocoding, and searches for places with no metro preset.
 
@@ -106,7 +123,7 @@ geocoding, and searches for places with no metro preset.
    - Resumes: PDF and Word upload, and Slack resume channels.
    - Atlas import: resume, calls and notes.
 2. [x] Matching on Wilbur `handy_jobs`: shared searches, filters, rule scores, company facts, funding, daily sweep.
-3. [ ] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
+3. [x] AI judge (Gemini) on the top 30, quotes as evidence, daily cap.
 4. [ ] Hiring managers: Wilbur cache, then saved cache, then Crustdata, then Harvest. About 3 per company and desk, linked to `people`.
 5. [ ] Act: pitch drafts, submitted, not a fit, freshness. HM outreach via a GTM campaign under RecruiterBrain.
 6. [ ] Fathom to Atlas: write parsed calls and resumes into the candidate's Atlas record.

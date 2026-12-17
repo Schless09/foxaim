@@ -13,6 +13,7 @@ import { claimInboxResumeFor, syncSlackResumes } from "@/lib/mpc/resumes";
 import { importAtlasForCandidate } from "@/lib/mpc/atlas-import";
 import { atlasClientFor } from "@/lib/atlas/sync";
 import { runDueSearches, syncCandidateSearches } from "@/lib/mpc/searches";
+import { runDueJudging } from "@/lib/mpc/judge";
 
 /** First sync looks this far back. */
 export const MPC_FATHOM_LOOKBACK_DAYS = 90;
@@ -106,7 +107,10 @@ export async function runMpcSync(opts: { deadline?: number } = {}) {
     out[ws] = { interviews, resumes };
   }
   // Matching: each shared search reads Wilbur's job boards about once a day.
-  out.searches = await runDueSearches({ deadline: opts.deadline ?? Date.now() + 120_000, admin }).catch((e) => ({ error: (e as Error).message }));
+  const deadline = opts.deadline ?? Date.now() + 120_000;
+  out.searches = await runDueSearches({ deadline, admin }).catch((e) => ({ error: (e as Error).message }));
+  // Then the AI judge reads each candidate's top jobs it hasn't read yet (daily spend cap).
+  out.judge = await runDueJudging({ deadline, admin }).catch((e) => ({ error: (e as Error).message }));
   return out;
 }
 

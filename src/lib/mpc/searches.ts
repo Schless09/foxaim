@@ -27,6 +27,7 @@ import { mpcPlainJobDescription } from "@/lib/mpc/jobText";
 import type { MpcStage } from "@/lib/mpc/candidateProfile";
 import { mpcNoSearchNote, mpcSearchCovers, mpcSharedSearchSpecs, type MpcSharedSearchSpec } from "@/lib/mpc/sharedSearchKey";
 import { rankMpcSearchJobs, type MpcRankableSearchJob } from "@/lib/mpc/sharedSearchMatches";
+import type { MpcMatchJudgment } from "@/lib/mpc/matchJudge";
 import {
   companyStageKey,
   handyJobsQueryPath,
@@ -587,15 +588,15 @@ export type MpcCandidateMatches = {
 };
 
 /** The candidate's shared searches' live jobs, filtered and ranked for them (rules only; the AI judge comes next). */
-export async function candidateMatches(args: { workspaceId: string; candidateId: string; profile: MpcCandidateProfile | null; admin?: Admin; limit?: number }): Promise<MpcCandidateMatches> {
-  const admin = args.admin ?? createAdminClient();
-  const { data: links, error } = await admin.from("mpc_candidate_searches").select("search_id").eq("workspace_id", args.workspaceId).eq("candidate_id", args.candidateId);
+/** The candidate's searches and their live jobs (one row per posting), with company stages. */
+export async function loadCandidateJobs(admin: Admin, workspaceId: string, candidateId: string) {
+  const { data: links, error } = await admin.from("mpc_candidate_searches").select("search_id").eq("workspace_id", workspaceId).eq("candidate_id", candidateId);
   if (error) throw new Error(error.message);
   const ids = (links ?? []).map((row) => String(row.search_id));
-  if (!ids.length) return { matches: [], searches: [], jobs: 0 };
+  if (!ids.length) return { searches: [] as MpcSharedSearchRow[], jobs: [] as MpcRankableSearchJob[], stages: new Map<string, MpcCompanyStage>() };
   const [{ data: searches, error: searchError }, { data: jobs, error: jobError }] = await Promise.all([
-    admin.from("mpc_shared_searches").select(SEARCH_COLUMNS).eq("workspace_id", args.workspaceId).in("id", ids),
-    admin.from("mpc_search_jobs").select(JOB_COLUMNS).eq("workspace_id", args.workspaceId).in("search_id", ids).order("date_posted", { ascending: false, nullsFirst: false }).limit(2000),
+    admin.from("mpc_shared_searches").select(SEARCH_COLUMNS).eq("workspace_id", workspaceId).in("id", ids),
+    admin.from("mpc_search_jobs").select(JOB_COLUMNS).eq("workspace_id", workspaceId).in("search_id", ids).order("date_posted", { ascending: false, nullsFirst: false }).limit(2000),
   ]);
   if (searchError) throw new Error(searchError.message);
   if (jobError) throw new Error(jobError.message);
@@ -607,7 +608,21 @@ export async function candidateMatches(args: { workspaceId: string; candidateId:
   }
   const live = [...byJob.values()];
   const stages = await readCompanyStages(admin, live.map((job) => companyStageKey(job.company_domain, job.warehouse_company_id)));
-  const matches = rankMpcSearchJobs({ profile: args.profile, jobs: live, stages, limit: args.limit ?? 200 });
-  return { matches, searches: (searches ?? []) as MpcSharedSearchRow[], jobs: live.length };
+  return { searches: (searches ?? []) as MpcSharedSearchRow[], jobs: live, stages };
 }
 
+/** The candidate's shared searches' live jobs, filtered and ranked for them, with the AI judge's verdicts where it has read the job. */
+export async function candidateMatches(args: {
+  workspaceId: string;
+  candidateId: string;
+  profile: MpcCandidateProfile | null;
+  judgments?: Map<string, MpcMatchJudgment>;
+  admin?: Admin;
+  limit?: number;
+}): Promise<MpcCandidateMatches> {
+  const admin = args.admin ?? createAdminClient();
+  const { searches, jobs, stages } = await loadCandidateJobs(admin, args.workspaceId, args.candidateId);
+  if (!searches.length) return { matches: [], searches: [], jobs: 0 };
+  const matches = rankMpcSearchJobs({ profile: args.profile, jobs, stages, judgments: args.judgments, limit: args.limit ?? 200 });
+  return { matches, searches, jobs: jobs.length };
+}

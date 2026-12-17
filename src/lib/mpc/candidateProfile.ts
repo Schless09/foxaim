@@ -659,10 +659,13 @@ export function normalizeMpcCandidateProfile(raw: unknown): MpcCandidateProfile 
   };
 }
 
+/** The saved profile: foxaim stores it flat in `mpc_candidates.profile`; the old app nested it under `candidate_profile`. */
 export function readStoredMpcCandidateProfile(profileJson: unknown): MpcCandidateProfile | null {
-  const stored = asRecord(profileJson).candidate_profile;
-  if (!stored || typeof stored !== "object") return null;
-  return normalizeMpcCandidateProfile(stored);
+  const record = asRecord(profileJson);
+  const nested = record.candidate_profile;
+  if (nested && typeof nested === "object") return normalizeMpcCandidateProfile(nested);
+  if (!("wants" in record) && !("experience" in record) && !("version" in record)) return null;
+  return normalizeMpcCandidateProfile(record);
 }
 
 // ── Editable fields and questions for next call ─────────────────────────

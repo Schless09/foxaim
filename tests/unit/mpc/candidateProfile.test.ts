@@ -122,6 +122,8 @@ describe("normalizeMpcCandidateProfile evidence guardrail", () => {
     assert.equal(readStoredMpcCandidateProfile({ skills: [] }), null);
     assert.equal(readStoredMpcCandidateProfile(null), null);
     assert.equal(readStoredMpcCandidateProfile({ candidate_profile: { headline: "x" } })?.headline, "x");
+    // foxaim stores the profile flat.
+    assert.equal(readStoredMpcCandidateProfile(normalizeMpcCandidateProfile({ headline: "flat" }))?.headline, "flat");
     assert.deepEqual(
       readStoredMpcCandidateProfile({ candidate_profile: { match_priority: ["stage", "industry"] } })?.match_priority,
       ["stage", "industry"]
