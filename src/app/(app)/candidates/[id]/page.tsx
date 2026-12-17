@@ -22,7 +22,7 @@ import {
 import type { MpcDealbreakerFlag } from "@/lib/mpc/dealbreakers";
 import { PageBody, PageHeader, Section } from "@/components/shell/page";
 import { Badge } from "@/components/ui/badge";
-import { candidateMatches, type MpcCandidateMatches } from "@/lib/mpc/searches";
+import { candidateMatches, MPC_SEARCH_OPTIONS, type MpcCandidateMatches } from "@/lib/mpc/searches";
 import { mpcNoSearchNote } from "@/lib/mpc/sharedSearchKey";
 import { AtlasImport, CandidateActions, ResumeEditor, RunMatching } from "./candidate-actions";
 
@@ -183,7 +183,7 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
         result={matching}
         canEdit={canEdit}
         candidateId={id}
-        note={profile ? mpcNoSearchNote(profile, (c.title as string | null) ?? "") : "Matching starts once the profile is built."}
+        note={profile ? mpcNoSearchNote(profile, (c.title as string | null) ?? "", MPC_SEARCH_OPTIONS) : "Matching starts once the profile is built."}
       />
 
       <Section title="Atlas" description="Resume, calls and notes from their Atlas record.">

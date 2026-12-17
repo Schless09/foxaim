@@ -81,7 +81,9 @@ Code: `src/lib/mpc/searches.ts` (server), with the pure parts ported from the ol
 1. **Shared searches.** After each profile build, the candidate is pointed at the workspace's
    searches for their wanted role family x track x market (`mpc_shared_searches`, linked by
    `mpc_candidate_searches`). Two candidates who want backend roles in SF share one search. A
-   wider search covers a narrower one. A search no looking candidate needs pauses.
+   wider search covers a narrower one. A search no looking candidate needs pauses. When the
+   call names no place (neither where they want to work nor where they live), the search
+   defaults to SF (`MPC_SEARCH_OPTIONS` in `searches.ts`).
 2. **Reading jobs.** A search reads Wilbur `handy_jobs` (company job boards) only: active, last
    30 days, the role family and track, 500 rows a page, up to 8 pages. A metro uses its preset
    circle (lat/lng box, then a circle check); a metro with no preset fails with a clear error.

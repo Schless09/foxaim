@@ -72,6 +72,9 @@ const JOB_COLUMNS =
 
 export class MpcWarehouseError extends Error {}
 
+/** Where to search when the call names no place: Recruitcha's market is SF startups. */
+export const MPC_SEARCH_OPTIONS = { defaultPlace: "San Francisco, CA" } as const;
+
 // ---------- Wilbur reads ----------
 
 /** One PostgREST read of the Wilbur warehouse. */
@@ -454,7 +457,7 @@ export async function syncCandidateSearches(args: { workspaceId: string; candida
     if (!cand) return { searches: [], note: "" };
     const profile = cand.profile ? normalizeMpcCandidateProfile(cand.profile) : null;
     const looking = mpcCandidateIsLooking(String(cand.status));
-    const specs = looking ? mpcSharedSearchSpecs(profile, String(cand.title || "")) : [];
+    const specs = looking ? mpcSharedSearchSpecs(profile, String(cand.title || ""), MPC_SEARCH_OPTIONS) : [];
     const searches: MpcSharedSearchRow[] = [];
     for (const spec of specs) {
       const search = await findOrCreateSearch(admin, args.workspaceId, spec);
@@ -471,7 +474,7 @@ export async function syncCandidateSearches(args: { workspaceId: string; candida
     if (args.runNew !== false) {
       for (const search of searches.filter((row) => !row.last_run_at)) await runSearch(admin, search);
     }
-    return { searches, note: looking && !specs.length ? mpcNoSearchNote(profile, String(cand.title || "")) : "" };
+    return { searches, note: looking && !specs.length ? mpcNoSearchNote(profile, String(cand.title || ""), MPC_SEARCH_OPTIONS) : "" };
   } catch (error) {
     logger.warn("mpc.search_sync_failed", { candidateId: args.candidateId, error: (error as Error).message });
     return { searches: [], note: "Matching couldn't be set up for this candidate." };

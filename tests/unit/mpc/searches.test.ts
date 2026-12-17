@@ -67,6 +67,27 @@ describe("MpcBrain shared searches", () => {
     expect(db.tables.mpc_candidate_searches).toHaveLength(a.searches.length);
   });
 
+  it("searches SF when the call names no place, and where they said when it does", async () => {
+    const kelsey = normalizeMpcCandidateProfile({ current_title: "Lead Engineer", level: known("lead"), wants: { roles: known(["Software Engineer"]), work_model: known(["hybrid"]) } });
+    const dhiman = normalizeMpcCandidateProfile({ current_title: "Tech Lead", level: known("lead") });
+    const nyc = normalizeMpcCandidateProfile({ current_title: "Backend Engineer", location: known("New York, NY"), wants: { roles: known(["Backend Engineer"]) } });
+    db.tables.mpc_candidates.push(
+      { id: "k", workspace_id: WS, status: "active", title: "Lead Engineer", profile: kelsey },
+      { id: "d", workspace_id: WS, status: "active", title: "Tech Lead", profile: dhiman },
+      { id: "n", workspace_id: WS, status: "active", title: "Backend Engineer", profile: nyc },
+    );
+    const k = await syncCandidateSearches({ workspaceId: WS, candidateId: "k", runNew: false });
+    expect(k.searches.length).toBeGreaterThan(0);
+    expect(k.searches.every((s) => s.metro_id === "sf_oakland")).toBe(true);
+    const d = await syncCandidateSearches({ workspaceId: WS, candidateId: "d", runNew: false });
+    // No wanted role either: their current title ("Tech Lead") still gives a search.
+    expect(d.searches.length).toBeGreaterThan(0);
+    expect(d.searches.every((s) => s.metro_id === "sf_oakland")).toBe(true);
+    const n = await syncCandidateSearches({ workspaceId: WS, candidateId: "n", runNew: false });
+    expect(n.searches.length).toBeGreaterThan(0);
+    expect(n.searches.some((s) => s.metro_id === "sf_oakland")).toBe(false);
+  });
+
   it("reads Wilbur, drops agencies and jobs outside the metro, and stores pay and stage", async () => {
     const { urls } = wilbur();
     const { searches } = await syncCandidateSearches({ workspaceId: WS, candidateId: CAND, runNew: false });

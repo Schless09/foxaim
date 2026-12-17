@@ -108,11 +108,13 @@ function metroMarket(place: string, country: MpcSearchCountry): MpcSearchMarket 
 export type MpcSearchOptions = {
   /** Defaults to the product switch Monitor Jobs uses (off: remote listings aren't searched). */
   remoteSearch?: boolean;
+  /** Where to look when neither their wants nor where they live names a place (a workspace default). */
+  defaultPlace?: string;
 };
 
 export function mpcSearchMarkets(
   profile: MpcCandidateProfile,
-  { remoteSearch = WAREHOUSE_REMOTE_JOB_SEARCH_ENABLED }: MpcSearchOptions = {}
+  { remoteSearch = WAREHOUSE_REMOTE_JOB_SEARCH_ENABLED, defaultPlace = "" }: MpcSearchOptions = {}
 ): MpcSearchMarket[] {
   const country = mpcCandidateSearchCountry(profile);
   const workModels = factValue(profile.wants.work_model) || [];
@@ -123,7 +125,7 @@ export function mpcSearchMarkets(
   // "Anywhere in the US" names no metro; where they live does (and is reachable while remote
   // search is off), so a country-only want falls back to it like no want at all.
   const wantedPlaces = (factValue(profile.wants.locations) || []).filter((place) => !mpcSearchCountryFromText(place));
-  const places = wantedPlaces.length ? wantedPlaces : [factValue(profile.location) || ""];
+  const places = wantedPlaces.length ? wantedPlaces : [factValue(profile.location) || defaultPlace];
   const metros: MpcSearchMarket[] = [];
   const seen = new Set<string>();
   for (const place of places) {
