@@ -28,7 +28,8 @@ export function interviewRow(workspaceId: string, m: FathomMeeting) {
   return {
     workspace_id: workspaceId,
     fathom_recording_id: m.recording_id,
-    title: m.meeting_title?.trim() || m.title?.trim() || "",
+    // Fathom's own title first: recruiters rename calls there ("Frank Lou (procense swe)").
+    title: m.title?.trim() || m.meeting_title?.trim() || "",
     occurred_at: start,
     duration_seconds: Number.isFinite(duration) ? duration : null,
     recorded_by_email: m.recorded_by?.email?.toLowerCase() ?? null,

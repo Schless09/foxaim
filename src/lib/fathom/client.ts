@@ -93,12 +93,54 @@ export function transcriptToText(items: FathomTranscriptItem[] | null | undefine
 /** Who the call was with: the outside invitee who spoke most (else the first outside invitee). */
 export function pickInterviewee(m: FathomMeeting): { name: string | null; email: string | null } {
   const external = m.calendar_invitees.filter((i) => i.is_external);
-  if (!external.length) return { name: null, email: null };
+  if (external.length) {
+    const words = new Map<string, number>();
+    for (const t of m.transcript ?? []) {
+      const email = t.speaker?.matched_calendar_invitee_email?.toLowerCase();
+      if (email) words.set(email, (words.get(email) ?? 0) + (t.text?.split(/\s+/).length ?? 0));
+    }
+    const best = [...external].sort((a, b) => (words.get(b.email?.toLowerCase() ?? "") ?? 0) - (words.get(a.email?.toLowerCase() ?? "") ?? 0))[0];
+    return { name: best.name?.trim() || null, email: best.email?.toLowerCase() || null };
+  }
+  // Impromptu calls have no outside invitee: the name the recruiter gave the call in Fathom
+  // ("Frank Lou (procense swe)"), else the speaker who talked most and isn't on our side.
+  return { name: nameFromTitle(m) ?? speakerInterviewee(m), email: null };
+}
+
+const NOT_A_NAME = /\b(meeting|call|sync|interview|screen|screening|intro|chat|catch ?up|impromptu|zoom|google|meet|teams|huddle|standup|recruitcha|weekly|daily|demo|review|test)\b/i;
+
+/** "Frank Lou (procense swe)" or "Drew <> Frank Lou" -> "Frank Lou"; null when the title isn't a person. */
+export function nameFromTitle(m: Pick<FathomMeeting, "title" | "meeting_title" | "recorded_by" | "calendar_invitees">): string | null {
+  const norm = (v: string | null | undefined) => (v ?? "").trim().toLowerCase();
+  const ours = new Set([norm(m.recorded_by?.name), ...m.calendar_invitees.filter((i) => !i.is_external).map((i) => norm(i.name))].filter(Boolean));
+  const ourFirst = new Set([...ours].map((n) => n.split(/\s+/)[0]));
+  for (const raw of [m.title, m.meeting_title]) {
+    const head = (raw ?? "").replace(/[([{].*$/, "").trim();
+    if (!head) continue;
+    for (const part of head.split(/\s*(?:<>|\/|\||\s[x&+-]\s|\s(?:and|with)\s|:)\s*/i)) {
+      const name = part.trim().replace(/[.,;]+$/, "");
+      const words = name.split(/\s+/);
+      if (!name || NOT_A_NAME.test(name) || /\d/.test(name) || words.length > 4) continue;
+      if (!words.every((w) => /^\p{L}[\p{L}'.-]*$/u.test(w))) continue;
+      if (ours.has(norm(name)) || (words.length === 1 && ourFirst.has(norm(name)))) continue;
+      return name;
+    }
+  }
+  return null;
+}
+
+const GENERIC_SPEAKER = /^(speaker|participant|guest|unknown)\b/i;
+
+function speakerInterviewee(m: FathomMeeting): string | null {
+  const norm = (v: string | null | undefined) => (v ?? "").trim().toLowerCase();
+  const ours = new Set([norm(m.recorded_by?.name), ...m.calendar_invitees.filter((i) => !i.is_external).map((i) => norm(i.name))].filter(Boolean));
+  const ourEmails = new Set([norm(m.recorded_by?.email), ...m.calendar_invitees.filter((i) => !i.is_external).map((i) => norm(i.email))].filter(Boolean));
   const words = new Map<string, number>();
   for (const t of m.transcript ?? []) {
-    const email = t.speaker?.matched_calendar_invitee_email?.toLowerCase();
-    if (email) words.set(email, (words.get(email) ?? 0) + (t.text?.split(/\s+/).length ?? 0));
+    const name = t.speaker?.display_name?.trim();
+    if (!name || GENERIC_SPEAKER.test(name) || ours.has(norm(name))) continue;
+    if (ourEmails.has(norm(t.speaker?.matched_calendar_invitee_email))) continue;
+    words.set(name, (words.get(name) ?? 0) + (t.text?.split(/\s+/).length ?? 0));
   }
-  const best = [...external].sort((a, b) => (words.get(b.email?.toLowerCase() ?? "") ?? 0) - (words.get(a.email?.toLowerCase() ?? "") ?? 0))[0];
-  return { name: best.name?.trim() || null, email: best.email?.toLowerCase() || null };
+  return [...words].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }

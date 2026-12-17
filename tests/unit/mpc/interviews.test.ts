@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 const built = vi.fn();
 vi.mock("@/lib/mpc/profile-build", async (orig) => ({ ...(await orig<object>()), buildMpcCandidateProfile: (a: unknown) => built(a) }));
 
-const { FathomClient, pickInterviewee, transcriptToText } = await import("@/lib/fathom/client");
+const { FathomClient, nameFromTitle, pickInterviewee, transcriptToText } = await import("@/lib/fathom/client");
 const { interviewRow, makeCandidateFromInterview, syncFathomInterviews } = await import("@/lib/mpc/interviews");
 const { normalizeMpcCandidateProfile } = await import("@/lib/mpc/candidateProfile");
 
@@ -17,8 +17,8 @@ const USER = "22222222-2222-4222-8222-222222222222";
 
 function meeting(id: number, over: Record<string, unknown> = {}) {
   return {
-    title: "Intro call",
-    meeting_title: "Andy / Jane Doe",
+    title: "Andy / Jane Doe",
+    meeting_title: "Intro call",
     recording_id: id,
     url: `https://fathom.video/calls/${id}`,
     share_url: `https://fathom.video/share/${id}`,
@@ -59,6 +59,37 @@ describe("Fathom helpers", () => {
     const m = meeting(1) as never;
     expect(transcriptToText((m as { transcript: never }).transcript)).toBe("Andy: Tell me what you want next.\nJane Doe: A backend role at a seed startup, remote, at least $180k base.");
     expect(pickInterviewee(m)).toEqual({ name: "Jane Doe", email: "jane@example.com" });
+  });
+
+  it("on an impromptu call with no outside invitee, names the speaker who isn't on our side", () => {
+    const m = meeting(2, {
+      title: "Impromptu Google Meet Meeting",
+      meeting_title: null,
+      recorded_by: { name: "Drew Ryan", email: "drew.ryan@recruitcha.com", email_domain: "recruitcha.com", team: null },
+      calendar_invitees: [{ name: "Drew Ryan", email: "drew.ryan@recruitcha.com", email_domain: "recruitcha.com", is_external: false }],
+      transcript: [
+        { speaker: { display_name: "Drew Ryan", matched_calendar_invitee_email: "drew.ryan@recruitcha.com" }, text: "Where are you at in your search, and what would make a role exciting?", timestamp: "00:00:05" },
+        { speaker: { display_name: "Speaker 3", matched_calendar_invitee_email: null }, text: "Sorry, joining late, lots to say here today really.", timestamp: "00:00:08" },
+        { speaker: { display_name: "Frank Lou", matched_calendar_invitee_email: null }, text: "Exploring. My current work got repetitive.", timestamp: "00:00:10" },
+      ],
+    }) as never;
+    expect(pickInterviewee(m)).toEqual({ name: "Frank Lou", email: null });
+    // A call renamed in Fathom wins over the transcript.
+    expect(pickInterviewee({ ...(m as object), title: "Febe Chukwuma (healthleap SWE)" } as never)).toEqual({ name: "Febe Chukwuma", email: null });
+    expect(pickInterviewee(meeting(3, { title: "Intro call", meeting_title: null, calendar_invitees: [], transcript: [] }) as never)).toEqual({ name: null, email: null });
+  });
+
+  it("reads a person's name out of a Fathom title, and nothing out of a generic one", () => {
+    const base = { recorded_by: { name: "Drew Ryan", email: "drew.ryan@recruitcha.com" }, calendar_invitees: [], meeting_title: null } as never;
+    const t = (title: string) => nameFromTitle({ ...(base as object), title } as never);
+    expect(t("Frank Lou (procense swe)")).toBe("Frank Lou");
+    expect(t("Arpita Jaiswal (healthleap data)")).toBe("Arpita Jaiswal");
+    expect(t("Drew <> Rohit Sarathy")).toBe("Rohit Sarathy");
+    expect(t("Drew Ryan / Kelly Luu")).toBe("Kelly Luu");
+    expect(t("Impromptu Google Meet Meeting")).toBeNull();
+    expect(t("Impromptu Zoom Meeting")).toBeNull();
+    expect(t("Weekly sync")).toBeNull();
+    expect(t("")).toBeNull();
   });
 
   it("turns a meeting into an interview row", () => {
