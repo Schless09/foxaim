@@ -11,7 +11,7 @@
 /** Invitations older than this count as stale (worth withdrawing). */
 export const STALE_INVITE_DAYS = 14;
 /** Default cap for new accounts (the column default in the migration). */
-export const DEFAULT_MAX_PENDING_INVITES = 400;
+export const DEFAULT_MAX_PENDING_INVITES = 600;
 /** At this share of the cap the account shows a warning. */
 export const PENDING_WARN_RATIO = 0.8;
 
