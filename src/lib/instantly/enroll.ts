@@ -3,7 +3,8 @@ import "server-only";
  * Engine side of the "Add to Instantly" step (see ./step): adds a prospect who
  * reached the step to an Instantly campaign, then moves them past the step.
  * Never touches LinkedIn. Prospects without an email wait on the step until
- * one is set (resumeWaitingForEmail).
+ * one is set (resumeWaitingForEmail). Anyone who has replied to us anywhere
+ * (see prior-replies.ts) is checked again right before the push and skipped.
  */
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
@@ -12,6 +13,7 @@ import { normalizeEmail } from "@/lib/email/address";
 import type { Campaign, CampaignProspect, CampaignStep, Prospect } from "@/lib/db/types";
 import { stepsForTrack, trackOf } from "@/lib/campaigns/triggers";
 import { advanceFor } from "@/lib/campaigns/step-senders";
+import { findPriorReplies } from "@/lib/prospects/prior-replies";
 import { instantlyCall, InstantlyError, INSTANTLY_KEY_ENV_RE } from "./client";
 import { DEFAULT_INSTANTLY_KEY_ENV, instantlyLeadBody, instantlyStepConfig, pickVariant, readInstantlyLeadResponse, WAITING_FOR_EMAIL, type InstantlyPushOutcome } from "./step";
 
@@ -57,10 +59,36 @@ export async function pushToInstantly(c: Campaign, steps: CampaignStep[], step: 
     await advance(steps, cp);
     return "skipped";
   }
+
   const email = normalizeEmail(p.email);
   if (!email) {
     await admin.from("campaign_prospects").update({ status: "paused", last_error: WAITING_FOR_EMAIL, next_action_at: null }).eq("id", cp.id);
     return "waiting_email";
+  }
+
+  // They may have answered us somewhere else since they were enrolled (another
+  // campaign, another workspace such as Nirat's, or Aimfox/Instantly via Wilbur).
+  // The enrollment-time check can't see that, so check again before emailing.
+  let earlier: Awaited<ReturnType<typeof findPriorReplies>>;
+  try {
+    earlier = await findPriorReplies(admin, [{ prospectId: p.id, url: p.linkedin_url_normalized ?? p.linkedin_url, email }]);
+  } catch (e) {
+    const message = `Couldn't check for earlier replies: ${(e as Error).message}`.slice(0, 300);
+    await admin
+      .from("campaign_prospects")
+      .update({ status: "in_progress", last_error: message, next_action_at: new Date(Date.now() + INSTANTLY_RETRY_MINUTES * 60_000).toISOString() })
+      .eq("id", cp.id);
+    logger.warn("instantly.prior_reply_check_failed", { campaign: c.id, cp: cp.id, error: message });
+    return "retry";
+  }
+  const replied = earlier.get(p.id);
+  if (replied) {
+    const where = replied.where === "wilbur" ? `in Wilbur${replied.campaign ? ` (${replied.campaign})` : ""}` : "in another Recruitcha campaign";
+    const reason = `Already replied to us ${where}, so not added to Instantly`;
+    await admin.from("campaign_prospects").update({ status: "skipped", last_error: reason.slice(0, 300), next_action_at: null }).eq("id", cp.id);
+    await recordActivity({ workspaceId: c.workspace_id, kind: "instantly_skipped_replied", title: `Didn't add ${[p.first_name, p.last_name].filter(Boolean).join(" ") || "a prospect"} to Instantly: ${reason.toLowerCase()}`, campaignId: c.id, prospectId: p.id, accountId: cp.assigned_account_id });
+    logger.info("instantly.skipped_prior_reply", { campaign: c.id, cp: cp.id, where: replied.where });
+    return "skipped";
   }
 
   const { campaignIds, keyEnv: rawKeyEnv } = instantlyStepConfig(step);
