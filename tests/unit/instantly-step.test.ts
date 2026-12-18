@@ -69,6 +69,14 @@ let answer: () => unknown = () => ({ id: "lead1" });
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => db.client }));
 vi.mock("@/lib/audit", () => ({ recordActivity: async () => {}, notifyWorkspace: async () => {}, audit: async () => {} }));
+let wilbur: FakeDb | "broken" | null = null;
+vi.mock("@/lib/companies/sync", () => ({
+  wilburClient: () => {
+    if (wilbur === "broken") return { from: () => ({ select: () => ({ in: () => ({ not: async () => ({ data: null, error: { message: "down" } }) }) }) }) };
+    if (!wilbur) throw new Error("Wilbur not configured");
+    return wilbur.client;
+  },
+}));
 vi.mock("@/lib/instantly/client", async () => {
   const { INSTANTLY_KEY_ENV_RE } = await import("@/lib/instantly/key-env");
   class InstantlyError extends Error {
@@ -99,6 +107,7 @@ describe("pushToInstantly", () => {
   beforeEach(() => {
     calls.length = 0;
     answer = () => ({ id: "lead1" });
+    wilbur = null;
     db = createFakeDb({
       prospects: [{ id: "p1", workspace_id: "w1", first_name: "Jane", last_name: "Doe", company: "Acme", job_title: "SWE", linkedin_url: "https://www.linkedin.com/in/jane", email: null, deleted_at: null, do_not_contact: false }],
       campaign_prospects: [{ id: "cp1", workspace_id: "w1", campaign_id: "c1", prospect_id: "p1", track: "not_accepted", current_step: 0, status: "in_progress", replied_at: null, assigned_account_id: "acc1" }],
@@ -133,6 +142,41 @@ describe("pushToInstantly", () => {
     db.tables.campaign_prospects[0] = { ...db.tables.campaign_prospects[0], replied_at: null, current_step: 0, status: "in_progress" };
     db.tables.prospects[0].do_not_contact = true;
     expect(await pushToInstantly(campaign as never, steps as never, step as never, cp())).toBe("skipped");
+    expect(calls).toEqual([]);
+  });
+
+  it("skips someone who replied to us elsewhere since they were enrolled", async () => {
+    db.tables.prospects[0].email = "jane@example.com";
+    wilbur = createFakeDb({
+      unibox_conversations: [{ lead_linkedin_url: "https://www.linkedin.com/in/jane/", lead_email: null, campaign_name: "Nirat SDR connect", replied_at: "2026-12-10T00:00:00.000Z" }],
+    });
+    expect(await pushToInstantly(campaign as never, steps as never, step as never, cp())).toBe("skipped");
+    expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "skipped", next_action_at: null });
+    expect(db.tables.campaign_prospects[0].last_error).toMatch(/Already replied to us in Wilbur \(Nirat SDR connect\)/);
+    expect(calls).toEqual([]);
+  });
+
+  it("matches an earlier email reply on the address, and a reply in another campaign", async () => {
+    db.tables.prospects[0].email = "Jane@Example.com";
+    wilbur = createFakeDb({ unibox_conversations: [{ lead_linkedin_url: null, lead_email: "jane@example.com", campaign_name: "Instantly", replied_at: "2026-12-10T00:00:00.000Z" }] });
+    expect(await pushToInstantly(campaign as never, steps as never, step as never, cp())).toBe("skipped");
+
+    db.tables.campaign_prospects[0] = { ...db.tables.campaign_prospects[0], status: "in_progress", last_error: null };
+    wilbur = createFakeDb({ unibox_conversations: [] });
+    db.tables.prospects[0].linkedin_url_normalized = "https://www.linkedin.com/in/jane";
+    db.tables.prospects.push({ id: "p2", workspace_id: "w2", linkedin_url_normalized: "https://www.linkedin.com/in/jane", deleted_at: null });
+    db.tables.campaign_prospects.push({ id: "cp2", workspace_id: "w2", campaign_id: "c-nirat", prospect_id: "p2", replied_at: "2026-12-11T00:00:00.000Z" });
+    expect(await pushToInstantly(campaign as never, steps as never, step as never, cp())).toBe("skipped");
+    expect(db.tables.campaign_prospects[0].last_error).toMatch(/another Recruitcha campaign/);
+    expect(calls).toEqual([]);
+  });
+
+  it("retries later when Wilbur can't be read, rather than emailing blind", async () => {
+    db.tables.prospects[0].email = "jane@example.com";
+    wilbur = "broken";
+    expect(await pushToInstantly(campaign as never, steps as never, step as never, cp())).toBe("retry");
+    expect(db.tables.campaign_prospects[0]).toMatchObject({ status: "in_progress", current_step: 0 });
+    expect(db.tables.campaign_prospects[0].next_action_at).toBeTruthy();
     expect(calls).toEqual([]);
   });
 
