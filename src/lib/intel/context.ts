@@ -122,11 +122,20 @@ const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : "date 
 const span = (m: number | null) => (m === null ? "length unknown" : m < 12 ? `${m} month${m === 1 ? "" : "s"}` : `${Math.floor(m / 12)}y ${m % 12}m`);
 const role = (p: { title: string | null; company: string | null }) => [p.title, p.company].filter(Boolean).join(" at ") || "unknown role";
 
+/** A layoff at their company: public, but whether they were affected is unknown. */
+function layoffLine(d: Record<string, unknown>): string {
+  const size = typeof d.employees === "number" ? `${d.employees} people` : typeof d.percent === "number" ? `${Math.round(d.percent * 100)}% of staff` : null;
+  const what = d.kind === "closure" ? "a closure" : "layoffs";
+  const facts = [size, d.where ? `in ${String(d.where)}` : null, d.effective_on ? `effective ${String(d.effective_on)}` : null].filter(Boolean).join(", ");
+  return `${String(d.company ?? "their company")} announced ${what} on ${String(d.announced_on ?? "?")}${facts ? ` (${facts})` : ""}. Public, but you don't know whether they were affected: never say or imply they were laid off; a warm, low-pressure note about what's next can fit`;
+}
+
 function signalLine(s: ContextSignal): string {
   if (s.kind === "job_change") return `job change: ${String(s.detail.from ?? "?")} to ${String(s.detail.to ?? "?")}`;
   if (s.kind === "work_anniversary") return `work anniversary: ${String(s.detail.years ?? "?")} year(s) on ${String(s.detail.on ?? "?")}`;
   if (s.kind === "company_news") return `company news at ${String(s.detail.company ?? "their company")}: ${String(s.detail.kind ?? "")}: ${String(s.detail.headline ?? "")}`;
   if (s.kind === "they_wrote") return `they wrote to the team${s.elsewhere ? " (elsewhere: don't mention it)" : ""}${s.detail.intent ? `, read as ${String(s.detail.intent).replace("_", " ")}` : ""}`;
+  if (s.kind === "layoff") return layoffLine(s.detail);
   if (s.kind === "matching_role") return `a new role may fit them: ${String(s.detail.campaign ?? "?")}${s.detail.why ? ` (${String(s.detail.why)})` : ""}`;
   return s.kind;
 }

@@ -15,7 +15,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { logger } from "@/lib/logger";
 import { prospectsOfSamePerson } from "@/lib/people";
 
-export type WakeReason = "revisit" | "job_change" | "work_anniversary" | "company_news" | "they_wrote" | "matching_role";
+export type WakeReason = "revisit" | "job_change" | "work_anniversary" | "company_news" | "they_wrote" | "matching_role" | "layoff";
 
 export const WAKE_LABEL: Record<WakeReason, string> = {
   revisit: "the revisit date came",
@@ -24,6 +24,7 @@ export const WAKE_LABEL: Record<WakeReason, string> = {
   company_news: "there's news at their company",
   they_wrote: "they wrote to the team",
   matching_role: "a new role may fit them",
+  layoff: "their company announced layoffs",
 };
 
 /** Wakes every waiting decision of this prospect (one workspace). Returns how many enrollments were woken. */

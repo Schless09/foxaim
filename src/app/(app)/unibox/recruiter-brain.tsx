@@ -20,7 +20,7 @@ import { addMemoryFact, forgetMemoryFact, listMemory, setReplyFollowUp } from ".
 
 const label = (p: unknown) => ((REPLY_PLAYS as readonly string[]).includes(String(p)) ? REPLY_PLAY_LABEL[p as ReplyPlay] : null);
 const day = (iso: string) => format(new Date(iso), "MMM d, yyyy");
-const WOKEN: Record<string, string> = { job_change: "they changed jobs", work_anniversary: "work anniversary coming up", company_news: "news at their company", they_wrote: "they wrote to the team", matching_role: "a new role may fit them" };
+const WOKEN: Record<string, string> = { job_change: "they changed jobs", work_anniversary: "work anniversary coming up", company_news: "news at their company", they_wrote: "they wrote to the team", matching_role: "a new role may fit them", layoff: "layoffs at their company" };
 
 /** RecruiterBrain's two decisions, right under the reply they answer. */
 export function BrainEvent({ detail }: { detail: Record<string, unknown> }) {

@@ -22,7 +22,7 @@ export function NetworkTable(p: {
   total: number;
   page: number;
   pageSize: number;
-  filters: { q: string; headline: string; location: string; industry: string; title: string; company: string; size: string; funding: string; match: string; teammate: string; connected: string; status: string; shared: string; sort: string };
+  filters: { q: string; headline: string; location: string; industry: string; title: string; company: string; size: string; funding: string; match: string; teammate: string; connected: string; status: string; shared: string; layoffs: string; sort: string };
   filtered: boolean;
   teammates: { id: string; name: string }[];
   primaryAccountId: string | null;
@@ -30,6 +30,7 @@ export function NetworkTable(p: {
   matchStats: { name: string; people: number; withCompany: number; matched: number; pending: number }[];
   sizeOptions: [string, string][];
   fundingOptions: [string, string][];
+  layoffOptions: [string, string][];
   canAct: boolean;
 }) {
   const router = useRouter();
@@ -119,6 +120,7 @@ export function NetworkTable(p: {
       <div className="flex flex-wrap items-center gap-2">
         <Filter value={p.filters.size} onChange={(v) => nav({ size: v, page: null })} all="Any company size" options={p.sizeOptions} />
         <Filter value={p.filters.funding} onChange={(v) => nav({ funding: v, page: null })} all="Any funding stage" options={p.fundingOptions} />
+        <Filter value={p.filters.layoffs} onChange={(v) => nav({ layoffs: v, page: null })} all="No layoff filter" options={p.layoffOptions} />
         <Filter value={p.filters.match} onChange={(v) => nav({ match: v, page: null })} all="Any company match" options={[["high", "Confident company match"], ["medium", "Likely company match"], ["low", "Any company match"]]} />
         <Filter value={p.filters.teammate} onChange={(v) => nav({ teammate: v, page: null })} all="All teammates" options={p.teammates.map((t) => [t.id, `Connected to ${t.name}`])} />
         <Filter value={p.filters.connected} onChange={(v) => nav({ connected: v, page: null })} all="Connected any time" options={[["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["1y", "Last year"], ["older", "Over a year ago"]]} />

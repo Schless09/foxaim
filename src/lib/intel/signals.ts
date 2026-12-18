@@ -16,6 +16,9 @@ import "server-only";
  *     days, up to MAX_COMPANY_RESEARCH_PER_RUN companies). A raise, layoffs,
  *     an acquisition or a leadership change dated after the AI decided to
  *     wait wakes the lead, with the news as a signal in its context.
+ *  4. Layoffs: a tech layoff at a waiting lead's current employer in the
+ *     layoff tracker (lib/layoffs, WARN notices and layoffs.fyi), announced
+ *     after the AI decided to wait, wakes the lead with a 'layoff' signal.
  *
  * Each wakes the person in every workspace (lib/intel/wake): waiting campaign
  * decisions and planned reply follow-ups.
@@ -31,6 +34,7 @@ import { BRIEF_MAX_AGE_DAYS, getCompanyBrief } from "./company";
 import { newsKey, newsSince } from "./company-brief";
 import { refreshProfile } from "./profiles";
 import { wakePerson } from "./wake";
+import { layoffWakes } from "@/lib/layoffs/wakes";
 
 export const ANNIVERSARY_LEAD_DAYS = 14;
 const woken = (w: { decisions: number; followUps: number }) => w.decisions + w.followUps;
@@ -71,7 +75,7 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
     ...((data ?? []) as Waiting[]),
     ...((plans ?? []) as (Omit<Waiting, "revisit_at"> & { next_at: string | null })[]).map(({ next_at, ...p }) => ({ ...p, revisit_at: next_at })),
   ];
-  const result = { waiting: waiting.length, anniversaries: 0, refreshed: 0, jobChanges: 0, companies: 0, companyNews: 0 };
+  const result = { waiting: waiting.length, anniversaries: 0, refreshed: 0, jobChanges: 0, companies: 0, companyNews: 0, layoffs: 0 };
   if (!waiting.length) return result;
 
   const prospectIds = [...new Set(waiting.map((w) => w.prospect_id))];
@@ -125,6 +129,12 @@ export async function runSignals(opts: { now?: Date; deadline?: number } = {}) {
     Object.assign(result, await companyNewsWakes(waiting, profiles, now, deadline));
   } catch (e) {
     logger.warn("signals.company_news_failed", { error: (e as Error).message });
+  }
+  // 4. Layoffs at their employer.
+  try {
+    Object.assign(result, await layoffWakes(waiting, profiles, now));
+  } catch (e) {
+    logger.warn("signals.layoffs_failed", { error: (e as Error).message });
   }
 
   const { count } = await admin.from("outreach_decisions").select("id", { count: "exact", head: true }).eq("woken_by", "job_change").gt("woken_at", new Date(now.getTime() - 3600_000).toISOString());
