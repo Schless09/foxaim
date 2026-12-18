@@ -99,7 +99,8 @@ campaign steps and on replies alike:
 A wait ends on its date, or earlier on an event (`src/lib/intel/wake.ts`, `src/lib/intel/signals.ts`,
 `src/lib/intel/role-wakes.ts`). Waits are waiting campaign decisions and planned reply follow-ups alike.
 
-- **Events:** a job change (seen on a fresh profile read), a work anniversary within 14 days, notable company news, the
+- **Events:** a job change (seen on a fresh profile read), a work anniversary within 14 days, notable company news, a
+  tech layoff at their current employer (the layoff tracker, `src/lib/layoffs/wakes.ts`, see `notes/layoffs.md`), the
   person writing to the team (any reply but an away message or an unsubscribe), and a new role that may fit them.
 - **Everywhere:** an event wakes the person in every workspace of the company (`wakePerson`). When they write, the
   conversation they wrote in is left alone: RecruiterBrain already decides on that reply. Signals are read across the

@@ -17,6 +17,13 @@ const CONNECTED: Record<string, () => { after?: string; before?: string }> = {
   older: () => ({ before: new Date(Date.now() - 365 * DAY).toISOString() }),
 };
 const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
+/** "Company had layoffs" filter presets -> how many days back (Bay Area tech layoffs, lib/layoffs). */
+const LAYOFFS: Record<string, { label: string; days: number }> = {
+  "30d": { label: "Bay Area layoffs, last 30 days", days: 30 },
+  "90d": { label: "Bay Area layoffs, last 90 days", days: 90 },
+  "180d": { label: "Bay Area layoffs, last 6 months", days: 180 },
+};
+const layoffsSince = (preset: string) => (LAYOFFS[preset] ? new Date(Date.now() - LAYOFFS[preset].days * DAY).toISOString() : undefined);
 /** Company size and funding presets -> the bands / stages they cover. */
 const SIZE_PRESETS: Record<string, { label: string; bands: SizeBand[] }> = {
   startup: { label: "1-200 employees", bands: ["1-10", "11-50", "51-200"] },
@@ -57,11 +64,12 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
     connected: CONNECTED[str(sp.connected)] ? str(sp.connected) : "",
     status: (NETWORK_STATUSES as readonly string[]).includes(str(sp.status)) ? str(sp.status) : "",
     shared: str(sp.shared) === "2" ? "2" : "",
+    layoffs: LAYOFFS[str(sp.layoffs)] ? str(sp.layoffs) : "",
     sort: (NETWORK_SORTS as readonly string[]).includes(str(sp.sort)) ? str(sp.sort) : "recent",
   };
   const page = Math.max(1, Number(sp.page) || 1);
   const range = filters.connected ? CONNECTED[filters.connected]() : {};
-  const filtered = !!(filters.q || filters.headline || filters.location || filters.industry || filters.title || filters.company || filters.size || filters.funding || filters.match || filters.teammate || filters.connected || filters.status || filters.shared);
+  const filtered = !!(filters.q || filters.headline || filters.location || filters.industry || filters.title || filters.company || filters.size || filters.funding || filters.match || filters.teammate || filters.connected || filters.status || filters.shared || filters.layoffs);
 
   const [{ total, people }, { data: accounts }, { data: ws }, { data: stats }] = await Promise.all([
     findConnections(supabase, workspace.id, {
@@ -74,6 +82,7 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
       company_size: filters.size ? SIZE_PRESETS[filters.size].bands : undefined,
       funding_stage: filters.funding ? FUNDING_PRESETS[filters.funding].stages : undefined,
       min_match_confidence: (filters.match || undefined) as MatchConfidence | undefined,
+      company_layoffs_since: layoffsSince(filters.layoffs),
       teammate_account_id: filters.teammate || undefined,
       connected_after: range.after,
       connected_before: range.before,
@@ -114,6 +123,7 @@ export default async function NetworkPage({ searchParams }: PageProps<"/network"
           .map(({ name, stat }) => ({ name, people: stat.people, withCompany: stat.with_company, matched: stat.matched, pending: stat.pending }))}
         sizeOptions={Object.entries(SIZE_PRESETS).map(([k, v]) => [k, v.label] as [string, string])}
         fundingOptions={Object.entries(FUNDING_PRESETS).map(([k, v]) => [k, v.label] as [string, string])}
+        layoffOptions={Object.entries(LAYOFFS).map(([k, v]) => [k, v.label] as [string, string])}
         canAct={hasRole(workspace.role, "member")}
       />
     </PageBody>

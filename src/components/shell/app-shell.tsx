@@ -4,7 +4,7 @@ import { ResizeHandle, useResizableWidth } from "@/components/resize-handle";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
-  Building2, FileText, Forward, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, Sparkles, UserRoundCheck, UserRoundSearch, Users, FlaskConical,
+  Building2, FileText, Forward, Inbox, LayoutDashboard, Menu, Network, Octagon, PanelLeftClose, PanelLeftOpen, Send, Settings, Sparkles, TrendingDown, UserRoundCheck, UserRoundSearch, Users, FlaskConical,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ const NAV = [
   { href: "/campaigns", label: "Campaigns", icon: Send },
   { href: "/prospects", label: "Prospects", icon: Users },
   { href: "/network", label: "Network", icon: Network },
+  { href: "/layoffs", label: "Layoffs", icon: TrendingDown },
   { href: "/unibox", label: "Unibox", icon: Inbox, badge: "inbox" as const },
   { href: "/drafts", label: "Drafts", icon: Sparkles, badge: "drafts" as const },
   { href: "/handoffs", label: "Hand-offs", icon: Forward, badge: "handoffs" as const },

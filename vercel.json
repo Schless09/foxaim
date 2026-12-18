@@ -3,6 +3,7 @@
     { "path": "/api/cron/engine", "schedule": "* * * * *" },
     { "path": "/api/cron/sync", "schedule": "17 * * * *" },
     { "path": "/api/cron/companies", "schedule": "*/10 * * * *" },
+    { "path": "/api/cron/layoffs", "schedule": "41 3 * * *" },
     { "path": "/api/cron/signals", "schedule": "23 4 * * *" }
   ]
 }

@@ -42,6 +42,10 @@ export type NetworkQuery = {
   company_industry?: string;
   /** Only people whose company match is at least this confident. */
   min_match_confidence?: MatchConfidence;
+  /** Only people whose matched company had a tech layoff (layoff tracker) announced on or after this date (ISO 8601). */
+  company_layoffs_since?: string;
+  /** With company_layoffs_since: count layoffs anywhere, not only Bay Area ones. */
+  company_layoffs_anywhere?: boolean;
   linkedin_url?: string;
   /** Only people this teammate's LinkedIn account is connected to. */
   teammate_account_id?: string;
@@ -126,6 +130,15 @@ function fail(error: { message: string } | null) {
   if (error) throw new Error(error.message);
 }
 
+/** Companies (market_companies ids) with a tech layoff announced on or after `since` (YYYY-MM-DD), Bay Area ones only unless `bayAreaOnly` is false. */
+export async function companiesWithLayoffs(db: SupabaseClient, since: string, bayAreaOnly = true): Promise<string[]> {
+  let q = db.from("layoff_events").select("matched_company_id").eq("tech", true).gte("announced_on", since).not("matched_company_id", "is", null);
+  if (bayAreaOnly) q = q.eq("bay_area", true);
+  const { data, error } = await q.limit(5000);
+  fail(error);
+  return [...new Set(((data ?? []) as { matched_company_id: string }[]).map((r) => r.matched_company_id))];
+}
+
 export async function findConnections(db: SupabaseClient, workspaceId: string, input: NetworkQuery): Promise<{ total: number; people: NetworkPerson[] }> {
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
   const offset = Math.max(input.offset ?? 0, 0);
@@ -160,6 +173,12 @@ export async function findConnections(db: SupabaseClient, workspaceId: string, i
     if (Number.isNaN(t)) throw new UserFacingError(`${label}: not a valid date`);
     return new Date(t).toISOString();
   };
+  const layoffsSince = date(input.company_layoffs_since, "company_layoffs_since");
+  if (layoffsSince) {
+    const ids = await companiesWithLayoffs(db, layoffsSince.slice(0, 10), !input.company_layoffs_anywhere);
+    if (!ids.length) return { total: 0, people: [] };
+    q = q.in("matched_company_id", ids);
+  }
   const after = date(input.connected_after, "connected_after");
   const before = date(input.connected_before, "connected_before");
   if (after) q = q.gte("first_connected_at", after);

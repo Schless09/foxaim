@@ -279,7 +279,10 @@ several: `pre_seed`, `seed`, `series_a`, `series_b`, `series_c`,
 `series_d_plus`, `growth`, `public`, `private_equity`, `acquired`,
 `bootstrapped`, `other`), `company_industry` (words in the matched company's
 industries), `min_match_confidence` (`high`, `medium` or `low`),
-`linkedin_url`,
+`company_layoffs_since` (ISO date: only people whose matched company had a
+tech layoff announced since then, from California WARN notices and
+Layoffs.fyi; Bay Area layoffs only unless `company_layoffs_anywhere=true`. It
+says the company cut jobs, not that the person was affected), `linkedin_url`,
 `teammate_account_id`, `connected_after` / `connected_before` (ISO dates),
 `status` (`not_in_foxaim`, `prospect`, `in_campaign`, `not_in_campaign`,
 `has_conversation`, `no_conversation`), `min_teammates` (2 = shared

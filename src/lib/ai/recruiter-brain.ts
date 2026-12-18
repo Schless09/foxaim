@@ -341,7 +341,7 @@ ${ASSESSMENT_RULES}
 
 const followUpRule = (t: Extract<ReplyBrainInput["trigger"], { kind: "follow_up" }>) =>
   t.wokenBy
-    ? `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} later${t.reason ? `: ${t.reason}` : "."} It was brought forward because ${WAKE_TEXT[t.wokenBy] ?? t.wokenBy} (see the timing signals). Decide again with what you know now: reply_play is a message now only if that event makes one welcome (none to keep waiting), and next_play is the action after that. Mention the event only if it's public (a new job, a work anniversary, company news), never that they wrote to someone else on the team.\n</planned_follow_up>`
+    ? `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} later${t.reason ? `: ${t.reason}` : "."} It was brought forward because ${WAKE_TEXT[t.wokenBy] ?? t.wokenBy} (see the timing signals). Decide again with what you know now: reply_play is a message now only if that event makes one welcome (none to keep waiting), and next_play is the action after that. Mention the event only if it's public (a new job, a work anniversary, company news, layoffs at their company), never that they wrote to someone else on the team.\n</planned_follow_up>`
     : `<planned_follow_up>\nOn ${t.plannedOn} you planned to ${REPLY_PLAY_LABEL[t.play].toLowerCase()} today${t.reason ? `: ${t.reason}` : "."} The conversation went quiet since. Decide again with what you know now: reply_play is the follow-up message (none to hold off), and next_play is the action after that.\n</planned_follow_up>`;
 
 const quietRule = (t: QuietTrigger) =>
@@ -353,6 +353,7 @@ const WAKE_TEXT: Record<string, string> = {
   company_news: "there's news at their company",
   they_wrote: "they wrote to the team",
   matching_role: "a new role may fit them",
+  layoff: "their company announced layoffs",
 };
 
 export function buildReplyBrainInput(d: ReplyBrainInput): string {
