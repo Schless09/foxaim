@@ -19,7 +19,8 @@
     "db:push:prod": "supabase db push --linked",
     "unipile:webhook": "node scripts/register-unipile-webhook.mjs",
     "instantly:webhooks": "node scripts/instantly-webhooks.mjs",
-    "network:import": "node scripts/import-network-list.mjs"
+    "network:import": "node scripts/import-network-list.mjs",
+    "companies:research": "node --conditions=react-server --import tsx scripts/research-companies.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
@@ -64,6 +65,7 @@
     "pg": "^8.23.1",
     "supabase": "^3.5.0",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.16",
     "typescript": "^5",
     "vitest": "^5.1.2"
   }
