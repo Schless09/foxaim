@@ -4,9 +4,13 @@ import "server-only";
  * again before a send. See notes/recruiter-brain.md ("Rules before RecruiterBrain").
  *
  * - Suppressed everywhere: handled by do_not_contact (lib/people).
- * - Outreach rest: 3 unanswered messages to a person, across every workspace,
- *   rest them for 90 days after the last one; 5 rest them for 180. Only
- *   unanswered outreach counts: anything they write resets it.
+ * - Outreach rest, per sender: 3 unanswered messages from one sender (LinkedIn
+ *   account) rest the person from THAT sender for 90 days after the last one;
+ *   5 rest them for 180. Only unanswered outreach counts: anything they write,
+ *   to anyone, resets it.
+ * - A no is for everyone: when their latest classified reply, to any sender in
+ *   any workspace, is not interested or unsubscribe, every sender holds off for
+ *   180 days from it.
  * - A live conversation in another workspace (they wrote there in the last
  *   30 days) never blocks anyone. This workspace's senders see it, and the
  *   other workspace gets a heads-up when a campaign here contacts them.
@@ -22,18 +26,24 @@ import { notifyWorkspace, recordActivity } from "@/lib/audit";
 export const LIVE_CONVERSATION_DAYS = 30;
 const HEADS_UP_EVERY_DAYS = 14;
 
-export type OutreachRest = { resting: false; unanswered: number } | { resting: true; unanswered: number; days: number; until: string };
+export type OutreachRest =
+  | { resting: false; unanswered: number }
+  | { resting: true; reason: "unanswered" | "declined"; unanswered: number; days: number; until: string };
 export type LiveElsewhere = { workspaceId: string; workspaceName: string; accountName: string; prospectId: string; at: string };
 
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
-export async function outreachRest(prospectId: string, now = new Date()): Promise<OutreachRest> {
+/**
+ * Whether outreach to this person rests. With a sender (LinkedIn account id), only
+ * that sender's unanswered messages count; a "no" to anyone always counts.
+ */
+export async function outreachRest(prospectId: string, now = new Date(), accountId?: string | null): Promise<OutreachRest> {
   try {
-    const { data, error } = await createAdminClient().rpc("person_outreach_rest", { p_prospect_id: prospectId, p_now: now.toISOString() });
+    const { data, error } = await createAdminClient().rpc("person_outreach_rest", { p_prospect_id: prospectId, p_now: now.toISOString(), p_account_id: accountId ?? null });
     if (error) throw new Error(error.message);
-    const r = data as { resting: boolean; unanswered: number; days?: number; until?: string } | null;
+    const r = data as { resting: boolean; reason?: string; unanswered: number; days?: number; until?: string } | null;
     if (!r?.resting || !r.until) return { resting: false, unanswered: r?.unanswered ?? 0 };
-    return { resting: true, unanswered: r.unanswered, days: r.days ?? 90, until: new Date(r.until).toISOString() };
+    return { resting: true, reason: r.reason === "declined" ? "declined" : "unanswered", unanswered: r.unanswered, days: r.days ?? 90, until: new Date(r.until).toISOString() };
   } catch (e) {
     logger.warn("policy.outreach_rest_failed", { prospect: prospectId, error: e instanceof Error ? e.message : String(e) });
     return { resting: false, unanswered: 0 };
@@ -42,7 +52,8 @@ export async function outreachRest(prospectId: string, now = new Date()): Promis
 
 /** Shown on the enrollment while it rests. */
 export function restNote(r: Extract<OutreachRest, { resting: true }>): string {
-  return `Resting until ${shortDate(r.until)}: ${r.unanswered} messages in a row went unanswered (counted across all workspaces)`;
+  if (r.reason === "declined") return `Resting until ${shortDate(r.until)}: they said no to one of our senders`;
+  return `Resting until ${shortDate(r.until)}: ${r.unanswered} messages in a row from this sender went unanswered`;
 }
 
 export async function liveConversationElsewhere(prospectId: string, workspaceId: string, now = new Date()): Promise<LiveElsewhere | null> {

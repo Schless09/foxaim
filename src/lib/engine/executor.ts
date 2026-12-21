@@ -59,11 +59,11 @@ const TERMINAL_CP_STATUSES: CampaignProspect["status"][] = ["replied", "complete
 
 export async function executeJob(jobId: string): Promise<ExecResult> {
   const admin = createAdminClient();
-  const { data: pre } = await admin.from("sending_jobs").select("action, campaign_prospect_id, prospect_id, is_owner_request, invitation_id").eq("id", jobId).maybeSingle();
+  const { data: pre } = await admin.from("sending_jobs").select("action, account_id, campaign_prospect_id, prospect_id, is_owner_request, invitation_id").eq("id", jobId).maybeSingle();
   if (pre && isCampaignOutreach(pre)) {
-    // Rules before RecruiterBrain: they left several messages unanswered (in any workspace), so they rest.
-    // The job comes back when the rest ends (the scheduler revives it, same message).
-    const rest = await outreachRest(pre.prospect_id as string);
+    // Rules before RecruiterBrain: they left several of this sender's messages unanswered, or said
+    // no to anyone, so they rest. The job comes back when the rest ends (the scheduler revives it, same message).
+    const rest = await outreachRest(pre.prospect_id as string, new Date(), pre.account_id as string | null);
     if (rest.resting) {
       const { data: held } = await admin.from("sending_jobs").update({ status: "cancelled", last_error: "outreach_rest", completed_at: new Date().toISOString() }).eq("id", jobId).eq("status", "scheduled").select("id");
       if (held?.length) {

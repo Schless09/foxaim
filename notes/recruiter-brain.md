@@ -39,9 +39,13 @@ own the relationship.
 Deterministic checks in code that RecruiterBrain never gets a say in (`src/lib/people/policy.ts`, counted in Postgres by
 `person_outreach_rest` and `person_live_elsewhere`):
 
-- **Outreach rest.** Only unanswered outreach counts: LinkedIn messages and InMails, emails, and invitations with a
-  note, sent to the person after the last thing they wrote, in every workspace. 3 unanswered: no campaign outreach until
-  90 days after the last one. 5: 180 days. Anything they write resets it, so a two-way conversation never rests anyone.
+- **Outreach rest, per sender.** Only unanswered outreach counts: LinkedIn messages and InMails, emails, and
+  invitations with a note, sent to the person after the last thing they wrote, in any workspace, and only from the
+  sender (LinkedIn account) about to send. 3 unanswered from that sender: no campaign outreach from them until 90 days
+  after the last one. 5: 180 days. Other senders are not held back by it. Anything they write, to anyone, resets it,
+  so a two-way conversation never rests anyone.
+- **A no is for everyone.** When their latest classified reply, to any sender in any workspace, is not interested or
+  unsubscribe, every sender holds off for 180 days from that reply. A later reply that reads otherwise lifts it.
   The scheduler checks before drafting or queueing a step (RecruiterBrain isn't even asked), the executor checks again
   before a campaign send, and due reply follow-ups move to the end of the rest. A resting enrollment stays in progress
   with `next_action_at` at the end of the rest; a held job is cancelled with `outreach_rest` and revived then. Unibox

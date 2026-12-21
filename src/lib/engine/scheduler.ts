@@ -253,9 +253,10 @@ async function scheduleProspect(c: Campaign, steps: CampaignStep[], due: Campaig
     return false;
   }
 
-  // Rules before RecruiterBrain: someone who left several messages unanswered rests, in every workspace.
+  // Rules before RecruiterBrain: someone who left several of this sender's messages unanswered,
+  // or said no to anyone, rests.
   if (CONTACT_ACTIONS.includes(step.action)) {
-    const rest = await outreachRest(cp.prospect_id);
+    const rest = await outreachRest(cp.prospect_id, new Date(), cp.assigned_account_id);
     if (rest.resting) {
       await admin.from("campaign_prospects").update({ status: "in_progress", next_action_at: rest.until, last_error: restNote(rest) }).eq("id", cp.id);
       return false;

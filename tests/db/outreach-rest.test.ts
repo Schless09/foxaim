@@ -29,7 +29,9 @@ describe.skipIf(!dbEnabled)("rules before RecruiterBrain: outreach rest and live
     (await pool.query("insert into conversations (workspace_id, account_id, attendee_provider_id, prospect_id) values ($1,$2,$3,$4) returning id", [ws, acc, `ACo${n++}`, prospect])).rows[0].id as string;
   const say = async (ws: string, acc: string, conv: string, direction: "inbound" | "outbound", daysAgo: number) =>
     pool.query("insert into messages (workspace_id, conversation_id, account_id, direction, body, sent_at) values ($1,$2,$3,$4,'hi', now() - make_interval(days => $5))", [ws, conv, acc, direction, daysAgo]);
-  const rest = async (prospect: string) => (await pool.query("select person_outreach_rest($1) as r", [prospect])).rows[0].r;
+  const rest = async (prospect: string, sender: string | null = null) => (await pool.query("select person_outreach_rest($1, now(), $2) as r", [prospect, sender])).rows[0].r;
+  const classify = async (ws: string, prospect: string, intent: string, daysAgo: number) =>
+    pool.query("insert into reply_classifications (workspace_id, prospect_id, channel, intent, model, source_ref, created_at) values ($1,$2,'linkedin',$3,'test',gen_random_uuid()::text, now() - make_interval(days => $4))", [ws, prospect, intent, daysAgo]);
 
   it("rests a person for 90 days after 3 unanswered messages, counted across workspaces", async () => {
     const p = await person("quiet-one");
@@ -64,6 +66,37 @@ describe.skipIf(!dbEnabled)("rules before RecruiterBrain: outreach rest and live
     await job("connection_request", "Hi Alex, would love to connect", 160);
     await job("email", null, 150);
     expect(await rest(p.there)).toMatchObject({ resting: true, unanswered: 5, days: 180 });
+  });
+
+  it("with a sender, counts only that sender's unanswered messages", async () => {
+    const p = await person("ignored-andy");
+    const a = await conversation(recruitcha, andy, p.here);
+    for (const d of [20, 15, 10]) await say(recruitcha, andy, a, "outbound", d);
+    expect(await rest(p.there, andy)).toMatchObject({ resting: true, reason: "unanswered", unanswered: 3, days: 90 });
+    expect(await rest(p.there, nirat)).toMatchObject({ resting: false, unanswered: 0 });
+    const b = await conversation(client, nirat, p.there);
+    await say(client, nirat, b, "outbound", 5);
+    expect(await rest(p.there, nirat)).toMatchObject({ resting: false, unanswered: 1 });
+    expect(await rest(p.there)).toMatchObject({ resting: true, unanswered: 4 }); // no sender: every sender counts
+  });
+
+  it("a no to any sender rests them for every sender, until they say something else", async () => {
+    const p = await person("said-no");
+    const a = await conversation(recruitcha, andy, p.here);
+    await say(recruitcha, andy, a, "outbound", 12);
+    await say(recruitcha, andy, a, "inbound", 10);
+    await classify(recruitcha, p.here, "not_interested", 10);
+    const r = await rest(p.there, nirat);
+    expect(r).toMatchObject({ resting: true, reason: "declined", days: 180 });
+    expect(Math.round((new Date(r.until).getTime() - Date.now()) / 86400_000)).toBe(170);
+    await classify(client, p.there, "interested", 2); // they changed their mind
+    expect(await rest(p.there, nirat)).toMatchObject({ resting: false });
+    const q = await person("unsubscribed");
+    await classify(client, q.there, "unsubscribe", 1);
+    expect(await rest(q.here, andy)).toMatchObject({ resting: true, reason: "declined" });
+    const old = await person("said-no-long-ago");
+    await classify(recruitcha, old.here, "not_interested", 200);
+    expect(await rest(old.there, nirat)).toMatchObject({ resting: false });
   });
 
   it("finds a live conversation in another workspace, never this one", async () => {

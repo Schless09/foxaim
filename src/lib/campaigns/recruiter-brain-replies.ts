@@ -125,8 +125,8 @@ export async function runDueReplyFollowUps(opts: { now?: Date; deadline?: number
   const out = { due: due.length, drafted: 0, planned: 0, nothing: 0, failed: 0, rested: 0 };
   for (const plan of due) {
     if (Date.now() > deadline) break;
-    // Rules before RecruiterBrain: several unanswered messages (in any workspace) push the follow-up back.
-    const rest = await outreachRest(plan.prospect_id, now);
+    // Rules before RecruiterBrain: several unanswered messages from this sender, or a no to anyone, push the follow-up back.
+    const rest = await outreachRest(plan.prospect_id, now, plan.account_id);
     if (rest.resting) {
       await admin.from("reply_plans").update({ next_at: rest.until }).eq("id", plan.id).eq("status", "scheduled");
       out.rested++;
@@ -202,7 +202,7 @@ export async function runQuietConnections(opts: { now?: Date; deadline?: number 
     .order("last_message_at", { ascending: false })
     .limit(500);
   if (error) throw new Error(`quiet connections failed: ${error.message}`);
-  type Row = { id: string; workspace_id: string; prospect_id: string; last_message_at: string };
+  type Row = { id: string; workspace_id: string; prospect_id: string; account_id: string; last_message_at: string };
   let convs = (data ?? []) as Row[];
   if (!convs.length) return out;
   const ids = convs.map((c) => c.id);
@@ -222,7 +222,7 @@ export async function runQuietConnections(opts: { now?: Date; deadline?: number 
   for (const c of convs) {
     if (Date.now() > deadline) break;
     // Rules before RecruiterBrain: someone resting from unanswered outreach isn't nudged.
-    if ((await outreachRest(c.prospect_id, now)).resting) {
+    if ((await outreachRest(c.prospect_id, now, c.account_id)).resting) {
       out.rested++;
       continue;
     }
