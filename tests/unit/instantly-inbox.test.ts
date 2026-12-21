@@ -40,6 +40,8 @@ describe("Instantly payloads", () => {
   });
 
   it("rejects a payload without an event type", () => {
+    expect(parseWebhook({ event_type: "reply_received", linkedIn: "https://linkedin.com/in/rahul" })?.linkedinUrl).toBe("https://linkedin.com/in/rahul");
+    expect(parseWebhook({ event_type: "reply_received", "LinkedIn Profile": "www.linkedin.com/in/x" })?.linkedinUrl).toBe("https://www.linkedin.com/in/x");
     expect(parseWebhook({ foo: 1 })).toBeNull();
     expect(parseWebhook("x")).toBeNull();
   });

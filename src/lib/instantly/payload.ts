@@ -155,11 +155,22 @@ export function parseWebhook(raw: unknown): InstantlyWebhook | null {
     lastName: pick("lastName") ?? pick("last_name"),
     companyName: pick("companyName") ?? pick("company_name"),
     jobTitle: pick("jobTitle") ?? pick("job_title"),
-    linkedinUrl: normalizeLinkedin(pick("linkedin") ?? pick("linkedinUrl") ?? pick("linkedin_url") ?? pick("website")),
+    // Lead variables keep the casing of the uploaded column (linkedIn, LinkedIn URL, linkedin_url...), so match any key naming LinkedIn.
+    linkedinUrl: normalizeLinkedin(pickLinkedin(d) ?? pickLinkedin(top) ?? pick("website")),
     subject: pick("reply_subject") ?? pick("email_subject"),
     text: text ? stripQuoted(text) : null,
     at: pick("timestamp"),
   };
+}
+
+/** The first value under a key that names LinkedIn, in any case or spelling, that holds a profile URL. */
+function pickLinkedin(o: Record<string, unknown>): string | null {
+  for (const [k, v] of Object.entries(o)) {
+    if (!/linked_?in/i.test(k)) continue;
+    const url = normalizeLinkedin(str(v));
+    if (url) return url;
+  }
+  return null;
 }
 
 function normalizeLinkedin(v: string | null): string | null {
