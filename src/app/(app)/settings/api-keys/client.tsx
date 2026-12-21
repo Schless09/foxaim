@@ -43,6 +43,7 @@ export type AppRow = {
 
 const SCOPE_INFO: { scope: ApiKeyScope; label: string; description: string }[] = [
   { scope: "campaigns:read", label: "Read campaigns and templates", description: "List campaigns, their sequences and variables, and saved message templates." },
+  { scope: "campaigns:write", label: "Create and edit draft campaigns", description: "Create campaigns and write the sequences of draft campaigns. Launching a campaign stays a human action in the app." },
   { scope: "prospects:write", label: "Add and tag prospects", description: "Create prospects, tag them and enroll them in campaigns. This leads to real LinkedIn outreach." },
   { scope: "prospects:read", label: "Look up prospects", description: "Find prospects and see their tags and which campaigns they're in." },
 ];

@@ -10,7 +10,7 @@ up campaigns and add LinkedIn prospects for you.
     Code, Cursor and any client that supports MCP OAuth.
   - **API key**: create one in Settings → API keys and send it as
     `Authorization: Bearer fxa_...`. Good for scripts and clients without OAuth.
-- Scopes: `campaigns:read`, `prospects:read` and `prospects:write`. Tools the
+- Scopes: `campaigns:read`, `campaigns:write`, `prospects:read` and `prospects:write`. Tools the
   connection has no scope for are hidden from the client.
 
 ## Tools
@@ -19,6 +19,8 @@ up campaigns and add LinkedIn prospects for you.
 |---|---|---|
 | `list_campaigns` | `campaigns:read` | Lists campaigns (archived hidden by default), optionally only recruiting or business development ones. |
 | `get_campaign` | `campaigns:read` | Status, sequence, and the personalization variables prospects need. |
+| `create_campaign` | `campaigns:write` | Creates a **draft** campaign (recruiting or business development), optionally with its sequence. It never launches: you review it, add senders and launch it in the app. |
+| `save_campaign_steps` | `campaigns:write` | Replaces a draft campaign's sequence and triggers. **Defaults to `dry_run: true`**: validates and previews every step for a sample prospect without saving. Launched campaigns are refused; edit those in the app. |
 | `add_prospects_to_campaign` | `prospects:write` | Adds up to 500 prospects. **Defaults to `dry_run: true`**: returns counts, problems, a message preview and which leads are already 1st-degree connections of a teammate or were contacted recently by another account, without saving. The assistant is instructed to show you the preview, offer to move already-connected leads into a separate message campaign sent by the teammate who knows them, and only add for real after you confirm. |
 | `find_prospects` | `prospects:read` | Looks people up by LinkedIn URL, name, company, campaign or tag, with their tags and campaign status. Handy for "is this person already in a campaign?" |
 | `find_connections` | `prospects:read` | Searches the team's whole LinkedIn network: who knows whom, title and company (from the headline, matched to company data with size, funding stage and industries), location, industry, when they connected, and whether they're already in Recruitcha GTM. Can narrow to companies with recent Bay Area tech layoffs. Handy for "who do we know at Acme?", "which sales leaders do we know at Series A startups?" or "which engineers do we know at companies that just cut jobs?" |

@@ -63,10 +63,8 @@ export const INTERNAL_ONLY: Record<string, InternalReason> = {
   setPrimarySender: { reason: "Workspace sender routing: which LinkedIn account messages warm leads. Account management stays in the app." },
 
   // Campaigns
-  createCampaign: { reason: needsCampaignsWrite, later: true },
   saveCampaignDetails: { reason: needsCampaignsWrite, later: true },
   loadReviewSample: { reason: "Prospect sample for the campaign builder's review screen; API clients read prospects through the prospect operations." },
-  saveSteps: { reason: "Editing message sequences changes what is sent; needs campaigns:write and a preview flow.", later: true },
   setCampaignSenders: { reason: needsCampaignsWrite },
   removeSender: { reason: needsCampaignsWrite },
   setSenderPaused: { reason: needsCampaignsWrite },

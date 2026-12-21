@@ -15,6 +15,7 @@ import type { ApiKeyScope } from "@/lib/db/types";
 import { MAX_INGEST_BATCH } from "@/lib/prospects/ingest";
 import type { ApiContext } from "./auth";
 import { addProspectsBody, addProspectsToCampaign, getCampaign, listCampaigns, listCampaignsQuery, whoAmI } from "./v1";
+import { createCampaignInput, createCampaignViaApi, saveCampaignStepsViaApi, saveStepsInput } from "./campaign-write";
 import { findProspects, findProspectsInput, listTemplates, listTemplatesInput, setProspectEmails, setProspectEmailsInput, tagProspects, tagProspectsInput } from "./library";
 import { FUNDING_STAGES, findConnections, MATCH_CONFIDENCES, NETWORK_SORTS, NETWORK_STATUSES, SIZE_BANDS } from "@/lib/network";
 
@@ -127,6 +128,45 @@ export const OPERATIONS: Operation[] = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     covers: [],
     handler: (ctx, input) => getCampaign(ctx, input.campaign_id),
+  }),
+
+  op({
+    name: "create_campaign",
+    title: "Create campaign",
+    description:
+      "Create a LinkedIn outreach campaign as a draft. Pass steps to write its sequence now (validated like save_campaign_steps: an invalid sequence creates nothing), or leave them out to start from a short starter sequence. A draft sends nothing: add prospects with add_prospects_to_campaign, and a person launches it in Recruitcha GTM after choosing which LinkedIn accounts send. Returns the campaign as get_campaign does. Not idempotent: calling twice creates two campaigns, so check list_campaigns first.",
+    method: "POST",
+    path: "/campaigns",
+    scope: "campaigns:write",
+    input: createCampaignInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    covers: ["createCampaign"],
+    rest: { status: () => 201 },
+    mcp: {
+      guidance:
+        "Before creating, confirm the campaign name, audience and the full sequence wording with the user. If you have the sequence, prefer creating the campaign empty and calling save_campaign_steps with dry_run=true first so the user sees the rendered preview and any warnings.",
+    },
+    handler: (ctx, input) => createCampaignViaApi(ctx, input),
+  }),
+
+  op({
+    name: "save_campaign_steps",
+    title: "Save campaign sequence",
+    description:
+      "Replace a draft campaign's whole sequence (connection request, messages, profile visits, InMails, emails) and optionally its trigger settings. Only draft campaigns: a launched campaign's messages are edited in Recruitcha GTM. With dry_run, nothing is saved and you get errors, warnings (such as a connection note over LinkedIn's 200-character limit for free accounts) and every step rendered for a sample prospect, with custom fields shown as [field_name]. Hand-off and Instantly steps, and limiting steps to particular senders, are set up in the app.",
+    method: "PUT",
+    path: "/campaigns/{campaign_id}/steps",
+    scope: "campaigns:write",
+    input: saveStepsInput.extend({ campaign_id: campaignId }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    covers: ["saveSteps"],
+    rest: { defaults: { dry_run: false } },
+    mcp: {
+      defaults: { dry_run: true },
+      guidance:
+        "dry_run defaults to true here. Show the user the preview, errors and warnings, and only call again with dry_run=false after they approve the wording. This replaces every step of the sequence.",
+    },
+    handler: (ctx, { campaign_id, ...body }) => saveCampaignStepsViaApi(ctx, campaign_id, body),
   }),
 
   op({

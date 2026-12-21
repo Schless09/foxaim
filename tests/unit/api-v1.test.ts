@@ -398,3 +398,38 @@ describe("registry-driven router", () => {
     expect(await res.json()).toMatchObject({ tagged: 1, tags: ["VIP"] });
   });
 });
+
+describe("campaigns:write over REST", () => {
+  const put = (url: string, body: unknown) =>
+    new Request(`https://app.foxaim.com${url}`, { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const steps = [{ action: "connection_request", delay_minutes: 0, body: "Hi {{first_name}}" }, { action: "message", delay_minutes: 1440, body: "Thanks!" }];
+
+  it("needs the campaigns:write scope", async () => {
+    const res = await send(post("/api/v1/campaigns", { name: "X", audience: "recruiting" }));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("insufficient_scope");
+    expect((await send(put(`/api/v1/campaigns/${DRAFT}/steps`, { steps }))).status).toBe(403);
+  });
+
+  it("creates a draft with its sequence and rewrites draft steps only", async () => {
+    scopes = ["campaigns:write"];
+    const res = await send(post("/api/v1/campaigns", { name: "Atlas", audience: "recruiting", steps }));
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    expect(body.campaign).toMatchObject({ name: "Atlas", status: "draft", audience: "recruiting" });
+    expect(body.steps).toHaveLength(2);
+
+    const bad = await send(post("/api/v1/campaigns", { name: "Bad", audience: "recruiting", steps: [{ action: "message", delay_minutes: 0, body: "" }] }));
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.code).toBe("validation_error");
+
+    const saved = await send(put(`/api/v1/campaigns/${DRAFT}/steps`, { steps }));
+    expect(saved.status).toBe(200);
+    expect(db.tables.campaign_steps.filter((r) => r.campaign_id === DRAFT)).toHaveLength(2);
+
+    const live = await send(put(`/api/v1/campaigns/${CAMP}/steps`, { steps }));
+    expect(live.status).toBe(409);
+    expect((await live.json()).error.code).toBe("campaign_not_draft");
+    expect((await send(put(`/api/v1/campaigns/${FOREIGN}/steps`, { steps }))).status).toBe(404);
+  });
+});

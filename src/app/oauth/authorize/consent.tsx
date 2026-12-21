@@ -10,6 +10,7 @@ import { decideAuthorization } from "./actions";
 
 const SCOPE_TEXT: Record<ApiKeyScope, string> = {
   "campaigns:read": "See your campaigns, their sequences and your message templates",
+  "campaigns:write": "Create draft campaigns and write their sequences. Only someone in the app can launch a campaign",
   "prospects:read": "Look up your prospects, their tags and which campaigns they're in",
   "prospects:write": "Add and tag prospects in your campaigns, which leads to LinkedIn outreach once a campaign is running",
 };

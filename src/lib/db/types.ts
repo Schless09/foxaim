@@ -375,7 +375,7 @@ export type Notification = {
   created_at: string;
 };
 
-export const API_KEY_SCOPES = ["campaigns:read", "prospects:read", "prospects:write"] as const;
+export const API_KEY_SCOPES = ["campaigns:read", "campaigns:write", "prospects:read", "prospects:write"] as const;
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 /** Client-visible columns of api_keys (key_hash is never readable). */

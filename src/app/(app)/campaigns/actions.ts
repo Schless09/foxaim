@@ -11,10 +11,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { audit, recordActivity } from "@/lib/audit";
 import { isValidTimeZone } from "@/lib/engine/window";
 import { assignUnassigned, eligibleSenders, rebalanceUncontacted } from "@/lib/engine/scheduler";
-import { isAppendOnly, validateCampaign } from "@/lib/campaigns/sequence";
-import { normalizeSenderRule } from "@/lib/campaigns/step-senders";
+import { validateCampaign } from "@/lib/campaigns/sequence";
 import { validateSpintax } from "@/lib/spintax";
-import { orderByTrack, STEP_TRACKS, TRACK_LABEL, triggersOf, type StepTrack } from "@/lib/campaigns/triggers";
+import { orderByTrack, STEP_TRACKS, triggersOf } from "@/lib/campaigns/triggers";
 import { REPLY_INTENTS, ROUTE_OPTIONS } from "@/lib/campaigns/intents";
 import { splitWarmLeads } from "@/lib/campaigns/warm-split";
 import type { Campaign } from "@/lib/db/types";
@@ -23,6 +22,7 @@ import { AUDIENCE_REQUIRED, CAMPAIGN_AUDIENCES } from "@/lib/campaigns/audience"
 import { loadProspectSample } from "@/lib/campaigns/builder-data";
 import { loadHandoffTargets } from "@/lib/handoffs/targets";
 import { queueManualHandoffs } from "@/lib/handoffs";
+import { insertCampaign, persistCampaignSteps } from "@/lib/campaigns/write";
 
 const audience = z.enum(CAMPAIGN_AUDIENCES, { error: AUDIENCE_REQUIRED });
 
@@ -40,14 +40,7 @@ const refresh = (id?: string) => {
 
 export const createCampaign = action(z.object({ name: z.string().trim().min(1, "Give your campaign a name").max(120), audience }), async ({ name, audience }) => {
   const { supabase, workspace, user } = await requireWorkspace("manager");
-  const { data: ws } = await supabase.from("workspace_settings").select("default_timezone").eq("workspace_id", workspace.id).single();
-  const data = check(
-    await supabase.from("campaigns").insert({ workspace_id: workspace.id, name, audience, created_by: user.id, timezone: ws?.default_timezone ?? "UTC" }).select("id").single(),
-  ) as { id: string };
-  await supabase.from("campaign_steps").insert([
-    { workspace_id: workspace.id, campaign_id: data.id, position: 0, action: "connection_request", delay_minutes: 0, body: "{SPIN}Hi|Hey{ENDSPIN} {{first_name}}, I came across your profile and would love to connect." },
-    { workspace_id: workspace.id, campaign_id: data.id, position: 1, action: "message", delay_minutes: 60 * 24, body: "Thanks for connecting, {{first_name}}!" },
-  ]);
+  const data = await insertCampaign(supabase, { workspaceId: workspace.id, userId: user.id, name, audience });
   await audit({ workspaceId: workspace.id, actorId: user.id, action: "campaign.created", entityType: "campaign", entityId: data.id });
   refresh();
   return data;
@@ -264,34 +257,7 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
     const { data: valid } = await supabase.from("linkedin_accounts").select("id").eq("workspace_id", workspace.id).in("id", limitedTo);
     if ((valid ?? []).length !== limitedTo.length) throw new UserFacingError("A step is limited to a LinkedIn account that isn't in this workspace.");
   }
-  const { data: existing } = await supabase.from("campaign_steps").select("id, action, position, track").eq("campaign_id", id).order("position");
-
-  // Structure is frozen per track once prospects are on it: steps can only be added at the end
-  // (nobody skips or repeats a step), never removed or reordered.
-  if (campaign.status !== "draft") {
-    for (const track of STEP_TRACKS) {
-      const before = (existing ?? []).filter((s) => (s.track ?? "main") === track);
-      const after = steps.filter((s) => s.track === track);
-      if (isAppendOnly(before, after)) continue;
-      let q = supabase.from("campaign_prospects").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("track", track);
-      if (track === "main") q = q.gt("current_step", 0);
-      const { count } = await q;
-      if ((count ?? 0) > 0) throw new UserFacingError(`Prospects are already on “${trackName(track)}”. You can edit its messages and delays and add steps at the end, but not remove or reorder its steps.`);
-    }
-  }
-
-  const keepIds = steps.map((s) => s.id).filter(Boolean) as string[];
-  const toDelete = (existing ?? []).filter((s) => !keepIds.includes(s.id as string)).map((s) => s.id as string);
-  if (toDelete.length) check(await supabase.from("campaign_steps").delete().in("id", toDelete));
-  // positions are a deferrable unique constraint; shift existing out of the way first
-  for (const s of steps.filter((x) => x.id)) check(await supabase.from("campaign_steps").update({ position: 1000 + steps.indexOf(s) }).eq("id", s.id!).eq("campaign_id", id));
-  for (const [i, s] of steps.entries()) {
-    const row = { action: s.action, delay_minutes: s.delay_minutes, body: s.body, subject: s.subject ?? null, template_id: s.template_id ?? null, position: i, track: s.track, ai_mode: s.ai_mode && ["message", "inmail", "email"].includes(s.action) ? s.ai_mode : s.action === "handoff" && s.ai_mode === "smart" ? "smart" : null, ai_instructions: s.action === "handoff" && s.ai_mode === "smart" ? s.ai_instructions?.trim() || null : null, owner_campaign_id: s.action === "handoff" && s.ai_mode === "smart" ? s.owner_campaign_id ?? null : null, ...normalizeSenderRule(s) };
-    if (s.id) check(await supabase.from("campaign_steps").update(row).eq("id", s.id).eq("campaign_id", id));
-    else check(await supabase.from("campaign_steps").insert({ ...row, workspace_id: workspace.id, campaign_id: id }));
-  }
-  // stop_on_reply is kept for API readers: true when a LinkedIn reply ends the main sequence.
-  check(await supabase.from("campaigns").update({ ...triggers, stop_on_reply: triggers.on_linkedin_reply !== "continue" }).eq("id", id).eq("workspace_id", workspace.id));
+  await persistCampaignSteps(supabase, campaign, steps, triggers);
   refresh(id);
   return { ok: true };
 });
@@ -300,8 +266,6 @@ export const saveSteps = action(z.object({ id: z.string().uuid(), steps: z.array
 function sanitizeRoutes(routes: Record<string, string>) {
   return Object.fromEntries(Object.entries(routes).filter(([intent, route]) => ROUTE_OPTIONS[intent as keyof typeof ROUTE_OPTIONS]?.some((o) => o.value === route)));
 }
-
-const trackName = (t: StepTrack) => (t === "main" ? "the main sequence" : TRACK_LABEL[t]);
 
 export const assignProspects = action(
   z.object({ id: z.string().uuid(), campaignProspectIds: z.array(z.string().uuid()).min(1).max(1000), accountId: z.string().uuid().nullable() }),

@@ -4,7 +4,7 @@
  */
 import { API_KEY_SCOPES, type ApiKeyScope } from "@/lib/db/types";
 
-export const DEFAULT_SCOPES: ApiKeyScope[] = ["campaigns:read", "prospects:read", "prospects:write"];
+export const DEFAULT_SCOPES: ApiKeyScope[] = ["campaigns:read", "campaigns:write", "prospects:read", "prospects:write"];
 /** Scopes advertised in metadata. Clients that don't pass `scope` request all of them. */
 export const ADVERTISED_SCOPES: ApiKeyScope[] = DEFAULT_SCOPES;
 export const ACCESS_TOKEN_TTL = 3600; // 1 hour

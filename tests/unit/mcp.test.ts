@@ -130,4 +130,48 @@ describe("MCP server", () => {
     expect(missing.isError).toBe(true);
     expect(text(missing)).toMatch(/campaign_not_found/);
   });
+  it("creates draft campaigns and writes their steps with campaigns:write", async () => {
+    scopes = ["campaigns:read", "campaigns:write"];
+    const client = await connect();
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["create_campaign", "save_campaign_steps"]));
+    expect(names).not.toContain("add_prospects_to_campaign");
+
+    const bad = await client.callTool({
+      name: "create_campaign",
+      arguments: { name: "Bad", audience: "recruiting", steps: [{ action: "message", delay_minutes: 0, body: "  " }] },
+    });
+    expect(bad.isError).toBe(true);
+    expect(text(bad)).toMatch(/validation_error/);
+    expect(db.tables.campaigns).toHaveLength(2);
+
+    const created = json(await client.callTool({ name: "create_campaign", arguments: { name: "Atlas | Founding Head of Engineering", audience: "recruiting" } }));
+    expect(created.campaign).toMatchObject({ name: "Atlas | Founding Head of Engineering", status: "draft", audience: "recruiting" });
+    const id = created.campaign.id as string;
+    const draftSteps = () => (db.tables.campaign_steps ?? []).filter((r) => r.campaign_id === id);
+    expect(draftSteps().length).toBeGreaterThan(0);
+
+    const steps = [
+      { action: "connection_request", delay_minutes: 0, body: "Hi {{first_name}}, quick question about {{company}}." },
+      { action: "message", delay_minutes: 1440, body: "Thanks {{first_name}}!" },
+    ];
+    const dry = json(await client.callTool({ name: "save_campaign_steps", arguments: { campaign_id: id, steps } }));
+    expect(dry).toMatchObject({ dry_run: true, valid: true });
+    expect(dry.preview[0].message).toBe("Hi Alex, quick question about Acme.");
+    expect(draftSteps().map((r) => r.body)).not.toContain(steps[1].body);
+
+    const saved = json(await client.callTool({ name: "save_campaign_steps", arguments: { campaign_id: id, steps, dry_run: false } }));
+    expect(saved.steps.map((st: { body: string }) => st.body)).toEqual(steps.map((st) => st.body));
+    expect(draftSteps()).toHaveLength(2);
+
+    const live = await client.callTool({ name: "save_campaign_steps", arguments: { campaign_id: CAMP, steps, dry_run: false } });
+    expect(live.isError).toBe(true);
+    expect(text(live)).toMatch(/campaign_not_draft/);
+    expect(db.tables.campaign_steps.filter((r) => r.campaign_id === CAMP)).toHaveLength(1);
+
+    expect(db.tables.audit_logs.map((a) => [a.action, a.api_key_id])).toEqual([
+      ["campaign.created_via_api", "key-1"],
+      ["campaign.steps_saved_via_api", "key-1"],
+    ]);
+  });
 });

@@ -24,6 +24,7 @@ working if they lose the manager role there, or when it is revoked or expires.
 | Scope | Allows |
 |---|---|
 | `campaigns:read` | `GET /campaigns`, `GET /campaigns/:id`, `GET /templates` |
+| `campaigns:write` | `POST /campaigns`, `PUT /campaigns/:id/steps` (draft campaigns only; launching stays in the app) |
 | `prospects:read` | `GET /prospects`, `GET /network` |
 | `prospects:write` | `POST /campaigns/:id/prospects`, `POST /prospects/tags`, `POST /prospects/emails` |
 
@@ -121,6 +122,46 @@ Intents not listed use their default: `snooze` for out of office, `stop` for uns
 
 Prospects missing a `required` variable are skipped when the message is sent.
 Send custom variables in `custom_fields`.
+
+### `POST /campaigns`
+
+Create a **draft** campaign, optionally with its sequence. Needs `campaigns:write`.
+Nothing is sent: a person reviews the campaign, adds senders and launches it in the app.
+
+```bash
+curl -X POST "$FOXAIM_URL/api/v1/campaigns" \
+  -H "Authorization: Bearer $FOXAIM_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "Atlas | Founding Head of Engineering",
+    "audience": "recruiting",
+    "steps": [
+      { "action": "connection_request", "delay_minutes": 0, "body": "Hi {{first_name}}, ..." },
+      { "action": "message", "track": "accepted", "delay_minutes": 0, "body": "Thanks for connecting ..." }
+    ],
+    "triggers": { "on_accept": "branch" }
+  }'
+```
+
+| Field | Notes |
+|---|---|
+| `name` | Required, up to 120 characters. |
+| `audience` | Required: `recruiting` or `business_development`. |
+| `description` | Optional. |
+| `steps` | Optional. Without it the campaign gets a short starter sequence. Each step: `action` (`connection_request`, `message`, `profile_visit`, `inmail`, `email`), `delay_minutes`, `body`, `subject` (inmail and email), `track` (default `main`). Hand-off and Instantly steps are set up in the app. |
+| `triggers` | Optional: `on_accept`, `on_not_accepted`, `invite_timeout_days`, `on_linkedin_reply`, `on_email_reply`. |
+
+Returns `201` with the campaign in the `GET /campaigns/:id` shape, plus `warnings` (for example a
+connection note over LinkedIn's 200 character free-account limit). An invalid sequence returns `400`
+`validation_error` with the problems in `details`.
+
+### `PUT /campaigns/:id/steps`
+
+Replace a **draft** campaign's whole sequence (and optionally its triggers). Needs `campaigns:write`.
+A campaign that has been launched returns `409 campaign_not_draft`: edit it in the app instead.
+
+Body: `steps` (same shape as above), `triggers` (optional), `dry_run` (default `false`). With
+`"dry_run": true` nothing is saved: the response has `valid`, `errors`, `warnings` and a `preview`
+of every step rendered for a sample prospect.
 
 ### `POST /campaigns/:id/prospects`
 
