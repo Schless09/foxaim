@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
-import { Briefcase, Building2, ChevronDown, Factory, MapPin, ChevronLeft, ChevronRight, ExternalLink, Loader2, MessageSquare, Network, Search, Star, UserPlus } from "lucide-react";
+import { Briefcase, Building2, ChevronDown, Factory, MapPin, ChevronLeft, ChevronRight, Loader2, MessageSquare, Network, Search, Star, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -169,7 +169,7 @@ export function NetworkTable(p: {
                       <div className="flex items-center gap-2.5">
                         <PersonAvatar name={name} src={r.avatar_url} className="size-7" />
                         <div className="min-w-0">
-                          <p className="truncate font-medium">{name}</p>
+                          <p className="truncate font-medium">{r.profile_url ? <a href={r.profile_url} target="_blank" rel="noreferrer" className="hover:underline" title="Open LinkedIn profile">{name}</a> : name}</p>
                           <p className="max-w-72 truncate text-xs text-muted-foreground">{r.headline ?? ""}</p>
                           {(r.location || r.industry) && <p className="max-w-72 truncate text-[11px] text-muted-foreground/80">{[r.location, r.industry].filter(Boolean).join(" · ")}</p>}
                         </div>
@@ -220,7 +220,6 @@ export function NetworkTable(p: {
                             </Button>
                           )
                         )}
-                        {r.profile_url && <Button variant="ghost" size="icon-sm" asChild><a href={r.profile_url} target="_blank" rel="noreferrer" aria-label="Open LinkedIn profile"><ExternalLink /></a></Button>}
                       </div>
                     </TableCell>
                   </TableRow>
