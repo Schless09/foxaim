@@ -77,7 +77,8 @@ export async function handleInboxAction(a: { actionId: string; conversationId: s
         const d = a.actionId === INBOX_ACTIONS.softReject ? await composeSoftReject(ctx) : a.extra ? await composeTemplate(ctx, a.extra) : null;
         if (!d) return tell("That template no longer exists.");
         await saveDraft(a.conversationId, d);
-        return refreshReplyAlert(a.conversationId);
+        await refreshReplyAlert(a.conversationId);
+        return d.notice ? tell(d.notice) : undefined;
       }
       case INBOX_ACTIONS.ai: {
         const ctx = await conversationContext(a.conversationId);

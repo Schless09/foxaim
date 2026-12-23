@@ -6,8 +6,8 @@ import "server-only";
  * {{job_title}}, {{sender_first_name}} and {{job_link}} (the campaign's job link).
  */
 import { createAdminClient } from "@/lib/supabase/admin";
-import { renderMessage } from "@/lib/personalization";
 import { replySubject } from "@/lib/instantly/payload";
+import { renderReply } from "./render-reply";
 import { SOFT_REJECT_DEFAULT, greetingName } from "./soft-reject";
 import type { CampaignAudience } from "@/lib/campaigns/audience";
 
@@ -72,21 +72,25 @@ function vars(ctx: ConversationContext) {
   };
 }
 
-/** Renders text with the conversation's variables. Missing values become empty, never "{{...}}". */
+/** Renders text with the conversation's variables. Missing values never show as "{{...}}" and never blank the others. */
 export function renderForConversation(ctx: ConversationContext, text: string): string {
-  const v = vars(ctx);
-  const r = renderMessage(text, v, { policy: "fallback", fallbacks: { first_name: "there", sender_first_name: "", job_link: "", company: "", job_title: "", last_name: "" }, seed: ctx.id });
-  const out = r.ok ? r.text : text.replace(/\{\{[^}]*\}\}/g, "");
-  return out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return renderReply(text, vars(ctx), ctx.id).text;
 }
 
-export type ComposedDraft = { body: string; subject: string | null; source: "template" | "soft_reject"; templateId: string | null };
+export type ComposedDraft = { body: string; subject: string | null; source: "template" | "soft_reject"; templateId: string | null; /** Something the person sending should know, e.g. the JD line was left out. */ notice?: string };
 
 /** A quick reply's text for this conversation. */
 export async function composeTemplate(ctx: ConversationContext, templateId: string): Promise<ComposedDraft | null> {
   const { data: t } = await createAdminClient().from("templates").select("id, body, subject").eq("id", templateId).eq("workspace_id", ctx.workspaceId).is("deleted_at", null).maybeSingle();
   if (!t) return null;
-  return { body: renderForConversation(ctx, t.body as string), subject: ctx.channel === "instantly" ? replySubject(ctx.subject) : null, source: "template", templateId: t.id as string };
+  const r = renderReply(t.body as string, vars(ctx), ctx.id);
+  return {
+    body: r.text,
+    subject: ctx.channel === "instantly" ? replySubject(ctx.subject) : null,
+    source: "template",
+    templateId: t.id as string,
+    ...(r.missingJobLink ? { notice: `${ctx.campaign ? `"${ctx.campaign.name}" has no job link` : "This conversation has no campaign job link"}, so that line was left out of the draft. Add the link in the Unibox campaign settings, or use Edit to paste it in.` } : {}),
+  };
 }
 
 /** The soft reject: the workspace's own template if it has one, else the default for the campaign's audience. */
