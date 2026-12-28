@@ -110,6 +110,14 @@ export function renderHtml(w: WriteUp): string {
   return `<b>${name}${escHtml(h.title)}</b><br>${h.screen}${htmlLink(w.shareUrl, "Fathom recording")}<br><br>${body}`;
 }
 
+const plain = (s: string) => s.replace(TIME, "($1)").replace(/@([A-Z][a-z]+)\b/g, "$1").replace(/\*([^*\n]+)\*/g, "$1").replace(/^• /gm, "- ").trim();
+
+/** The write-up as one plain-text note. */
+export function renderPlain(w: WriteUp): string {
+  const h = headerParts(w);
+  return `${w.candidateName}${h.title}\n${h.screen}${w.shareUrl}\n\n${plain(w.body)}`;
+}
+
 /** The write-up as plain text in the three boxes of a Dover scorecard. */
 export function scorecardAnswers(w: WriteUp): { summary: string; strengths: string; concerns: string } {
   const h = headerParts(w);
@@ -120,7 +128,6 @@ export function scorecardAnswers(w: WriteUp): { summary: string; strengths: stri
     if (m) parts.set((heading = m[1].trim()), "");
     else parts.set(heading, `${parts.get(heading)}${line}\n`);
   }
-  const plain = (s: string) => s.replace(TIME, "($1)").replace(/@([A-Z][a-z]+)\b/g, "$1").replace(/\*([^*\n]+)\*/g, "$1").replace(/^• /gm, "- ").trim();
   const take = (name: string) => {
     const text = plain(parts.get(name) ?? "");
     parts.delete(name);

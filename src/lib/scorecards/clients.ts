@@ -22,12 +22,13 @@ export type ScorecardRole = {
   doverJobId?: string;
 };
 
-export type ScorecardAts = { kind: "ashby"; name: "Ashby"; keyEnv: string } | { kind: "dover"; name: "Dover"; workspaceId: string };
+export type ScorecardAts = { kind: "ashby"; name: "Ashby"; keyEnv: string } | { kind: "dover"; name: "Dover"; workspaceId: string } | { kind: "atlas"; name: "Atlas"; workspaceId: string };
 
 export type ScorecardClient = {
   id: string;
   name: string;
   ats: ScorecardAts;
+  /** Empty: the recruiter types the role. */
   roles: ScorecardRole[];
   verdicts: ScorecardVerdict[];
   /** Ask for an overall rating from 1 to 4. */
@@ -86,11 +87,33 @@ By role: Founding AE: 5+ years closing, sources own pipeline, $240K to $300K OTE
 Always cover: location and the in-office commitment (in background), comp, and work authorization. If work authorization never came up, put "Not confirmed on the call" in work_auth. If the in-office commitment never came up, say so in concerns.`,
 };
 
-export const SCORECARD_CLIENTS: ScorecardClient[] = [HEALTHLEAP, PROCENSE];
+/** Every other candidate. There's no client channel: the approved write-up stays in the bios channel. */
+const RECRUITCHA: ScorecardClient = {
+  id: "recruitcha",
+  name: "Recruitcha",
+  // Atlas is reached with the key saved in the Recruitcha workspace's settings.
+  ats: { kind: "atlas", name: "Atlas", workspaceId: "f4926d15-6c89-4a78-abc2-64dce59800a9" },
+  roles: [],
+  asksRating: false,
+  verdicts: [
+    { id: "strong", label: "Strong", suggestion: "Strong. Worth putting in front of clients." },
+    { id: "maybe", label: "Maybe", suggestion: "Maybe, for the right role." },
+    { id: "pass", label: "Pass", suggestion: "Pass." },
+  ],
+  people: {},
+  whyHeading: "What they're looking for",
+  context: `Recruitcha is a recruiting agency. This candidate isn't tied to one client yet, so the write-up is for Recruitcha's own team, to decide where the candidate could go.
+In why, put what the candidate wants next: role, company stage, location, remote or in office, timing, and other processes they're in. Don't name a client as the reason unless it came up on the call.`,
+};
+
+export const SCORECARD_CLIENTS: ScorecardClient[] = [HEALTHLEAP, PROCENSE, RECRUITCHA];
 
 export const scorecardClient = (id: string | null | undefined): ScorecardClient | null => SCORECARD_CLIENTS.find((c) => c.id === id) ?? null;
 
-export const scorecardRole = (client: ScorecardClient, name: string | null | undefined): ScorecardRole | null => client.roles.find((r) => r.name === name) ?? null;
+export function scorecardRole(client: ScorecardClient, name: string | null | undefined): ScorecardRole | null {
+  if (!client.roles.length) return name?.trim() ? { name: name.trim() } : null;
+  return client.roles.find((r) => r.name === name) ?? null;
+}
 
 export function suggestionLine(verdict: ScorecardVerdict, role: ScorecardRole): string {
   return verdict.suggestion.replace("{next}", role.next ?? "").replace("{owner}", role.owner ?? "");

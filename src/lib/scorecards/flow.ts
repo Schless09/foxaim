@@ -14,7 +14,7 @@ import { logger } from "@/lib/logger";
 import { openSlackModal, postToChannelDetailed, respondToSlack, updateSlackMessage, type SlackPostResult } from "@/lib/slack";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { findInAts, saveToAts } from "./ats";
-import { cardMessage, draftUrl, editModal, formModal, inBiosChannel, movedMessage, parseEdit, parseForm, parseScorecardAction, parseScorecardValue, SCORECARD_FORM, writeUpOf, candidateName, type ScorecardRow, type SlackView } from "./blocks";
+import { cardMessage, draftUrl, editModal, formModal, inBiosChannel, movedMessage, NOT_FOUND, parseEdit, parseForm, parseScorecardAction, parseScorecardValue, SCORECARD_FORM, writeUpOf, candidateName, type ScorecardRow, type SlackView } from "./blocks";
 import { BIOS_CHANNEL, scorecardClient, scorecardRole } from "./clients";
 import { renderSlack } from "./format";
 import { writeScorecard } from "./writer";
@@ -248,7 +248,7 @@ async function addAtsNote(r: ScorecardRow) {
   try {
     const found = r.ats_candidate_id ? {} : await lookUp(r);
     const row = { ...r, ...found };
-    if (!row.ats_candidate_id) patch = { ats_error: `they aren't in ${client.ats.name} yet${client.ats.kind === "dover" ? " for this role" : ""}. Add them, then retry.` };
+    if (!row.ats_candidate_id) patch = { ats_error: `they aren't in ${client.ats.name} yet${client.ats.kind === "atlas" ? ", or their email and LinkedIn there don't match" : NOT_FOUND[client.ats.kind]}. Add them, then retry.` };
     else {
       const saved = await saveToAts(client, row.ats_candidate_id, writeUpOf(row, client), { rating: row.rating, thoughts: row.thoughts });
       patch = saved.ok ? { ...found, ats_note_id: saved.id, ats_note_url: saved.url, ats_error: null } : { ...found, ats_error: saved.reason.slice(0, 300) };

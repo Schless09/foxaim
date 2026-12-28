@@ -80,6 +80,9 @@ export function writeUpOf(r: ScorecardRow, client: ScorecardClient): WriteUp {
   };
 }
 
+/** How each ATS was searched, for the "not found" line. */
+export const NOT_FOUND = { ashby: "", dover: " for this role", atlas: " by email or LinkedIn" };
+
 export const inBiosChannel = (r: Pick<ScorecardRow, "slack_channel">) => r.slack_channel === BIOS_CHANNEL.id;
 
 /** What the DM says once the draft has moved to the bios channel. */
@@ -133,7 +136,7 @@ export function cardMessage(r: ScorecardRow): { text: string; blocks: unknown[] 
   }
 
   const ats = !r.ats_candidate_id
-    ? `Not found in ${atsName}${client.ats.kind === "dover" ? " for this role" : ""}. Add them there and it gets saved when you approve.`
+    ? `Not found in ${atsName}${NOT_FOUND[client.ats.kind]}. Add them there and it gets saved when you approve.`
     : r.ats_match === "email"
       ? null
       : `Found in ${atsName} by name or LinkedIn, not by email. Check the profile link is the right person.`;
@@ -150,7 +153,7 @@ export function cardMessage(r: ScorecardRow): { text: string; blocks: unknown[] 
         elements: [
           {
             ...btn("Approve", "post", "primary"),
-            confirm: { title: plain("Approve this bio?"), text: { type: "mrkdwn", text: `It goes ${approvedChannel ? `to #${approvedChannel.name} and ` : ""}${client.ats.kind === "dover" ? "into the recruiter screen scorecard in Dover, as a draft" : "onto their Ashby profile"}.` }, confirm: plain("Approve"), deny: plain("Cancel") },
+            confirm: { title: plain("Approve this bio?"), text: { type: "mrkdwn", text: `It goes ${approvedChannel ? `to #${approvedChannel.name} and ` : ""}${client.ats.kind === "dover" ? "into the recruiter screen scorecard in Dover, as a draft" : `onto their ${atsName} profile`}.` }, confirm: plain("Approve"), deny: plain("Cancel") },
           },
           btn("Edit", "edit"),
           btn("Redo with new notes", "redo"),
@@ -161,7 +164,7 @@ export function cardMessage(r: ScorecardRow): { text: string; blocks: unknown[] 
 }
 
 function savedNote(r: ScorecardRow, client: ScorecardClient): string {
-  if (client.ats.kind === "ashby") return "Added to Ashby.";
+  if (client.ats.kind !== "dover") return `Added to ${client.ats.name}.`;
   return `Saved in Dover as a draft scorecard. ${r.ats_note_url ? `<${r.ats_note_url}|Open it to submit>.` : "Submit it there."}`;
 }
 
@@ -182,7 +185,14 @@ export function formModal(r: ScorecardRow, client: ScorecardClient) {
     close: plain("Cancel"),
     blocks: [
       { type: "input", block_id: "name", label: plain("Candidate"), element: { type: "plain_text_input", action_id: "v", max_length: 100, ...(r.candidate_name ? { initial_value: r.candidate_name.slice(0, 100) } : {}) } },
-      { type: "input", block_id: "role", label: plain("Role"), element: { type: "static_select", action_id: "v", options: roles, ...(role ? { initial_option: role } : {}) } },
+      {
+        type: "input",
+        block_id: "role",
+        label: plain("Role"),
+        element: roles.length
+          ? { type: "static_select", action_id: "v", options: roles, ...(role ? { initial_option: role } : {}) }
+          : { type: "plain_text_input", action_id: "v", max_length: 100, placeholder: plain("Senior Backend Engineer"), ...(same && r.role ? { initial_value: r.role } : {}) },
+      },
       { type: "input", block_id: "verdict", label: plain("Your call"), element: { type: "static_select", action_id: "v", options: verdicts, ...(verdict ? { initial_option: verdict } : {}) } },
       ...(client.asksRating
         ? [{ type: "input", block_id: "rating", label: plain("Overall rating"), element: { type: "static_select", action_id: "v", options: RATINGS.map((n) => option(n, n)), ...(same && r.rating ? { initial_option: option(String(r.rating), String(r.rating)) } : {}) } }]
@@ -240,13 +250,14 @@ export function parseForm(view: SlackView): { ok: true; id: string; version: num
   const linkedin = normalizeLinkedInInput(text("linkedin"));
   const errors: Record<string, string> = {};
   if (!text("name")) errors.name = "Add the candidate's name.";
-  if (!scorecardRole(client, pick("role"))) errors.role = "Pick a role.";
+  const role = client.roles.length ? pick("role") : text("role");
+  if (!scorecardRole(client, role)) errors.role = client.roles.length ? "Pick a role." : "Add the role.";
   if (!client.verdicts.some((v) => v.id === pick("verdict"))) errors.verdict = "Pick one.";
   if (client.asksRating && !RATINGS.includes(pick("rating"))) errors.rating = "Pick a rating.";
   if (!text("thoughts")) errors.thoughts = "Add a line or two.";
   if (!linkedin.ok) errors.linkedin = "That isn't a LinkedIn profile link (linkedin.com/in/...).";
   if (!linkedin.ok || Object.keys(errors).length) return { ok: false, errors };
-  return { ok: true, id: meta.id, version: meta.version, client, values: { name: text("name"), role: pick("role"), verdict: pick("verdict"), rating: client.asksRating ? Number(pick("rating")) : null, thoughts: text("thoughts"), linkedinUrl: linkedin.url } };
+  return { ok: true, id: meta.id, version: meta.version, client, values: { name: text("name"), role, verdict: pick("verdict"), rating: client.asksRating ? Number(pick("rating")) : null, thoughts: text("thoughts"), linkedinUrl: linkedin.url } };
 }
 
 export function parseEdit(view: SlackView): { id: string; version: number; body: string } | null {

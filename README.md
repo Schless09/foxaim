@@ -433,7 +433,7 @@ their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and
 - **Trigger.** Fathom's webhook posts to `/api/webhooks/fathom` when a call has finished
   processing (signed with `FATHOM_WEBHOOK_SECRET`). The hourly sync offers calls from the
   last 6 hours that the webhook missed. Calls with nobody from outside are ignored.
-- **Form.** A button per client opens a form: candidate, role, verdict, thoughts, LinkedIn,
+- **Form.** A button per client opens a form: candidate, role (typed in for Recruitcha), verdict, thoughts, LinkedIn,
   and an overall rating for Procense. N/A is for calls that aren't for any client: no form, no
   bio, and the card can still be used if that was a mistake.
 - **Writing.** Claude (`ANTHROPIC_API_KEY`) writes the sections from the transcript and the
@@ -444,7 +444,7 @@ their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and
   `SCORECARD_SLACK_USER_ID` can use the buttons, but anyone in the channel can read the drafts of
   every client. The recruiter gets a DM about unapproved drafts every 3 hours on weekdays, 7am to
   7pm Central.
-- **Approve.** The write-up goes to the role's client channel, as the recruiter when
+- **Approve.** The write-up goes to the role's client channel, if it has one, as the recruiter when
   `SCORECARD_SLACK_USER_TOKEN` is set (else as the bot, which must be in the channel), then
   to the client's ATS. Someone who isn't in the ATS is never created: the card says so and
   offers a retry.
@@ -452,8 +452,11 @@ their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and
   - Dover (Procense): the recruiter screen scorecard on that role's job, through the Procense
     workspace's Dover connection. It's saved as a draft, because submitting notifies the hiring
     team and can move the candidate on. A scorecard that already has notes is left alone.
+  - Atlas (Recruitcha, every other candidate): a note, through the Recruitcha workspace's Atlas
+    connection. Atlas finds people by email or LinkedIn only. There's no client channel, so the
+    approved write-up stays in #candidate-bios.
 - **Clients** (roles, verdicts, people, channels, ATS) live in `src/lib/scorecards/clients.ts`:
-  Healthleap and Procense so far.
+  Healthleap, Procense and Recruitcha.
 - **Switching it on.** Run the migration, set the variables above, and register the webhook
   with `npm run fathom:webhook register`, which prints its secret. The bot needs `chat:write`
   and the app's interactivity URL is `/api/webhooks/slack`, as for the Unibox alerts.

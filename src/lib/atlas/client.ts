@@ -114,8 +114,16 @@ export class AtlasClient {
     return { personId, created: status !== 409 };
   }
 
-  async addNote(personId: string, note: string) {
-    await this.call("PUT", "/people/notes", { note: note.slice(0, 16_000), ownerEmail: this.userEmail, personId });
+  /** Adds a note and returns its id. */
+  async addNote(personId: string, note: string): Promise<string> {
+    const { json } = await this.call<{ data?: { id?: string } }>("PUT", "/people/notes", { note: note.slice(0, 16_000), ownerEmail: this.userEmail, personId });
+    return json.data?.id ?? personId;
+  }
+
+  /** The person's latest notes (up to 100). */
+  async notesFor(personId: string): Promise<{ id: string; text: string }[]> {
+    const { json } = await this.call<{ data?: { id: string; text: string | null }[] }>("POST", "/people/notes/lookup", { personIds: [personId] });
+    return (json.data ?? []).map((n) => ({ id: n.id, text: n.text ?? "" }));
   }
 
   async addToList(listId: string, personId: string) {

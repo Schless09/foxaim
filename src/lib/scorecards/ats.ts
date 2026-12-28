@@ -1,15 +1,19 @@
 import "server-only";
 /**
- * Finding a candidate in a client's ATS and saving the write-up there. Ashby gets a note. Dover
+ * Finding a candidate in a client's ATS and saving the write-up there. Ashby and Atlas get a note. Dover
  * gets the recruiter's own scorecard for the recruiter screen, always as a draft: submitting it
  * notifies the hiring team and can move the candidate on, so that stays with the recruiter.
- * Neither ever creates a candidate.
+ * None of them ever creates a candidate.
  */
 import { addNoteToCandidateId, lookupCandidate } from "@/lib/ashby/client";
+import type { AtlasClient } from "@/lib/atlas/client";
+import { atlasClientFor } from "@/lib/atlas/sync";
 import { withDover, type DoverCall } from "@/lib/dover/mcp";
 import type { DoverCandidateRow } from "@/lib/dover/match";
+import { explainAtlasError, findAtlasPersonId } from "@/lib/mpc/atlas-import";
+import { atlasPersonLinkedin, type AtlasPerson } from "@/lib/mpc/atlas-text";
 import type { ScorecardClient, ScorecardRole } from "./clients";
-import { renderHtml, scorecardAnswers, type WriteUp } from "./format";
+import { normalizeLinkedInInput, renderHtml, renderPlain, scorecardAnswers, type WriteUp } from "./format";
 
 export type AtsWho = { name: string; email: string | null; linkedInUrl: string | null };
 export type AtsHit = { id: string; url: string | null; linkedInUrl: string | null; source: string | null; matchedBy: string };
@@ -18,7 +22,38 @@ export type AtsSaved = { ok: true; id: string; url: string | null } | { ok: fals
 export async function findInAts(client: ScorecardClient, role: ScorecardRole, who: AtsWho): Promise<AtsHit | null> {
   const { ats } = client;
   if (ats.kind === "ashby") return lookupCandidate(ats.keyEnv, who);
+  if (ats.kind === "atlas") return findInAtlas(await atlas(ats.workspaceId), who);
   return withDover(ats.workspaceId, (call) => findInDover(call, role, who));
+}
+
+async function atlas(workspaceId: string) {
+  const conn = await atlasClientFor(workspaceId);
+  if (!conn) throw new Error("Atlas isn't connected. Connect it in the workspace's Settings, then retry.");
+  return conn.client;
+}
+
+/** By email or LinkedIn only: Atlas can't search by name. */
+async function findInAtlas(client: AtlasClient, who: AtsWho): Promise<AtsHit | null> {
+  for (const [matchedBy, value] of [["email", who.email], ["linkedin", who.linkedInUrl]] as const) {
+    const id = await findAtlasPersonId(client, [value]);
+    if (!id) continue;
+    const person = await client.get<AtlasPerson>(`/people/${encodeURIComponent(id)}`).catch((e) => {
+      throw explainAtlasError(e, "this person");
+    });
+    const linkedIn = normalizeLinkedInInput(atlasPersonLinkedin(person.identities));
+    return { id, url: null, linkedInUrl: linkedIn.ok ? linkedIn.url : null, source: null, matchedBy };
+  }
+  return null;
+}
+
+async function saveAtlasNote(client: AtlasClient, personId: string, w: WriteUp): Promise<AtsSaved> {
+  try {
+    // Already saved by a try whose answer got lost.
+    const saved = (await client.notesFor(personId)).find((n) => n.text.includes(w.shareUrl));
+    return { ok: true, id: saved?.id ?? (await client.addNote(personId, renderPlain(w))), url: null };
+  } catch (e) {
+    return { ok: false, reason: explainAtlasError(e, "notes").message };
+  }
 }
 
 /** By email, else the only one with exactly that name; always on this role's job, since a scorecard belongs to one job. */
@@ -44,6 +79,7 @@ export async function saveToAts(client: ScorecardClient, candidateId: string, w:
     const note = await addNoteToCandidateId(ats.keyEnv, candidateId, renderHtml(w));
     return note.ok ? { ok: true, id: note.noteId, url: null } : { ok: false, reason: note.reason };
   }
+  if (ats.kind === "atlas") return saveAtlasNote(await atlas(ats.workspaceId), candidateId, w);
   return withDover(ats.workspaceId, (call) => saveDoverScorecard(call, candidateId, w, input));
 }
 

@@ -93,7 +93,7 @@ const row = (over: Partial<ScorecardRow>): ScorecardRow => ({
 describe("clients", () => {
   it("only mention people they know, and complete every suggestion", () => {
     for (const c of SCORECARD_CLIENTS)
-      for (const role of c.roles)
+      for (const role of c.roles.length ? c.roles : [{ name: "Any" }])
         for (const v of c.verdicts) {
           const line = suggestionLine(v, role);
           expect(line).not.toMatch(/[{}]| {2}| \./);

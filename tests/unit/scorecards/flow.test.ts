@@ -1,4 +1,4 @@
-/** The whole flow through both webhook routes, with Slack, Fathom, Ashby, Dover and Claude faked at the edge. */
+/** The whole flow through both webhook routes, with Slack, Fathom, Ashby, Dover, Atlas and Claude faked at the edge. */
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signFathomPayload } from "@/lib/fathom/webhook-signature";
@@ -38,6 +38,13 @@ vi.mock("@/lib/dover/mcp", () => ({
     }),
 }));
 
+// Atlas's own client, with its key read stubbed out.
+vi.mock("@/lib/atlas/sync", async () => {
+  const { AtlasClient } = await import("@/lib/atlas/client");
+  return { atlasClientFor: async () => ({ client: new AtlasClient("atlas-test", "rec@example.com"), candidateListId: null, contactListId: null }) };
+});
+let atlas: { people: { id: string; email: string; linkedin: string }[]; notes: { id: string; personId: string; text: string }[] };
+
 const slackRoute = await import("@/app/api/webhooks/slack/route");
 const fathomRoute = await import("@/app/api/webhooks/fathom/route");
 const { sweepScorecards, reminderHours } = await import("@/lib/scorecards/flow");
@@ -55,6 +62,17 @@ vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
   const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
   if (url.includes("chat.postMessage")) return json(slackPost(body));
   if (url.includes("slack.com")) return json({ ok: true });
+  if (url.includes("recruitwithatlas.com")) {
+    const { pathname, searchParams: q } = new URL(url);
+    if (pathname.endsWith("/people/search")) return json({ data: atlas.people.filter((p) => p.email === q.get("emails") || p.linkedin === q.get("linkedinUrls")).map(({ id }) => ({ id })) });
+    if (pathname.endsWith("/people/notes/lookup")) return json({ data: atlas.notes.filter((n) => body.personIds.includes(n.personId)) });
+    if (pathname.endsWith("/people/notes")) {
+      atlas.notes.push({ id: "atlas-note", personId: body.personId, text: body.note });
+      return json({ data: { id: "atlas-note" } });
+    }
+    const p = atlas.people.find((x) => pathname.endsWith(x.id))!;
+    return json({ data: { id: p.id, identities: [{ type: "linkedin", value: p.linkedin }] } });
+  }
   if (url.includes("/transcript")) return json({ transcript: [{ speaker: { display_name: "Jane Doe" }, text: "I rebuilt the billing pipeline.", timestamp: "00:04:04" }] });
   if (url.includes("candidate.search")) return json({ success: true, results: ashby.filter((c) => (body.email ? (c.primaryEmailAddress as { value: string }).value === body.email : c.name === body.name)) });
   if (url.includes("candidate.createNote")) return json({ success: true, results: { id: "note-1" } });
@@ -112,6 +130,7 @@ beforeEach(() => {
   }) as never;
   slackPost = (b) => ({ ok: true, channel: b.channel === "UREC" ? "DREC" : b.channel, ts: `ts-${calls.length}` });
   ashby = [{ id: "11111111-1111-4111-8111-111111111111", name: "Jane Doe", primaryEmailAddress: { value: "jane@example.org" }, profileUrl: "https://app.ashbyhq.com/c/1", source: { title: "Referral" }, socialLinks: [{ url: "https://linkedin.com/in/jane" }] }];
+  atlas = { people: [{ id: "p-jane", email: "jane@example.org", linkedin: "linkedin.com/in/jane" }], notes: [] };
   dover = {
     calls: [],
     candidates: [
@@ -336,6 +355,44 @@ describe("post-call scorecards", () => {
       db.tables.call_scorecards.reverse();
       await submit(form(), undefined, "procense");
       expect(row()).toMatchObject({ status: "draft", ats_candidate_id: null });
+    });
+  });
+
+  describe("for Recruitcha", () => {
+    const form = (over: Record<string, unknown> = {}) => values({ role: { v: { value: "Staff Backend Engineer" } }, verdict: { v: { selected_option: { value: "strong" } } }, ...over });
+
+    it("takes any role, keeps the approved bio in the bios channel, and adds it to Atlas as plain text", async () => {
+      await fathom();
+      expect(JSON.stringify(to("chat.postMessage")[0].body.blocks)).toMatch(/Healthleap.*Procense.*Recruitcha.*N\/A/);
+      await click("start_recruitcha");
+      expect(JSON.stringify(to("views.open")[0].body)).toContain("Senior Backend Engineer");
+      expect(await submit(form({ role: { v: { value: " " } } }), undefined, "recruitcha")).toMatchObject({ errors: { role: expect.any(String) } });
+      await submit(form(), undefined, "recruitcha");
+      expect(row()).toMatchObject({ status: "draft", role: "Staff Backend Engineer", ats_candidate_id: "p-jane", ats_match: "email", linkedin_url: "https://www.linkedin.com/in/jane" });
+      expect(atlas.notes).toHaveLength(0);
+
+      await click("post");
+      expect(to("chat.postMessage").map((c) => c.body.channel)).toEqual(["UREC", BIOS]);
+      expect(atlas.notes).toHaveLength(1);
+      expect(atlas.notes[0].text).toMatch(/^Jane Doe: Staff Backend Engineer \(Strong\)\n.*https:\/\/fathom\.video\/share\/abc\n\nBackground\n- Backend engineer/);
+      expect(atlas.notes[0].text).not.toContain("*");
+      expect(row()).toMatchObject({ status: "posted", ats_note_id: "atlas-note", ats_error: null });
+      expect(JSON.stringify(to("chat.update").at(-1)!.body)).toContain("Added to Atlas.");
+      expect(to("ashbyhq")).toHaveLength(0);
+      expect(dover.calls).toHaveLength(0);
+    });
+
+    it("never creates someone in Atlas, and doesn't add its note twice", async () => {
+      const people = atlas.people.splice(0);
+      await fathom();
+      await submit(form(), undefined, "recruitcha");
+      await click("post");
+      expect(row()).toMatchObject({ status: "posted", ats_error: expect.stringContaining("aren't in Atlas") });
+      atlas.people = people;
+      atlas.notes.push({ id: "earlier", personId: "p-jane", text: "Recruiter screen: https://fathom.video/share/abc" });
+      await click("retry_ats");
+      expect(row()).toMatchObject({ ats_note_id: "earlier", ats_error: null });
+      expect(atlas.notes).toHaveLength(1);
     });
   });
 });
