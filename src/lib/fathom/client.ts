@@ -57,9 +57,20 @@ export class FathomClient {
     const q = new URLSearchParams({ calendar_invitees_domains_type: "one_or_more_external", include_transcript: "true", include_summary: "true" });
     if (args.createdAfter) q.set("created_after", args.createdAfter);
     if (args.cursor) q.set("cursor", args.cursor);
+    const json = await this.get<{ items?: FathomMeeting[]; next_cursor?: string | null }>("/meetings", `?${q}`);
+    return { items: json.items ?? [], nextCursor: json.next_cursor ?? null };
+  }
+
+  /** One call's transcript, line by line with timestamps. */
+  async getTranscript(recordingId: number): Promise<FathomTranscriptItem[]> {
+    const json = await this.get<{ transcript?: FathomTranscriptItem[] | null }>(`/recordings/${recordingId}/transcript`);
+    return json.transcript ?? [];
+  }
+
+  private async get<T>(path: string, query = ""): Promise<T> {
     let res: Response;
     try {
-      res = await this.fetcher(`${BASE}/meetings?${q}`, {
+      res = await this.fetcher(`${BASE}${path}${query}`, {
         headers: { "x-api-key": this.apiKey, accept: "application/json" },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
@@ -68,10 +79,9 @@ export class FathomClient {
     }
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new FathomError(`Fathom GET /meetings failed (${res.status})${body ? `: ${body.slice(0, 200)}` : ""}`, res.status, res.status === 429 || res.status >= 500);
+      throw new FathomError(`Fathom GET ${path} failed (${res.status})${body ? `: ${body.slice(0, 200)}` : ""}`, res.status, res.status === 429 || res.status >= 500);
     }
-    const json = (await res.json()) as { items?: FathomMeeting[]; next_cursor?: string | null };
-    return { items: json.items ?? [], nextCursor: json.next_cursor ?? null };
+    return (await res.json()) as T;
   }
 }
 

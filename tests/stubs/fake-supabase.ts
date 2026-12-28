@@ -16,6 +16,7 @@ const UNIQUE: Record<string, string[][]> = {
   prospect_custom_fields: [["prospect_id", "key"]],
   prospect_tags: [["prospect_id", "tag_id"]],
   sending_jobs: [["idempotency_key"]],
+  call_scorecards: [["fathom_recording_id"]],
 };
 
 /** SQL ILIKE with % wildcards (case-insensitive). */

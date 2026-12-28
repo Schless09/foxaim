@@ -12,6 +12,11 @@ import { decidedSlackBlocks, HANDOFF_APPROVE, HANDOFF_DISMISS, HANDOFF_ROUTE, ha
 import { INBOX_ACTIONS, INBOX_EDIT_CALLBACK, inboxActionBase, parseActionValue, parseEditSubmission } from "@/lib/inbox/slack-blocks";
 import { handleInboxAction, openEditModal, saveEditedDraft } from "@/lib/inbox/slack-actions";
 import { refreshReplyAlert } from "@/lib/inbox/slack-alert";
+import { SCORECARD_PREFIX, type SlackView } from "@/lib/scorecards/blocks";
+import { handleScorecardClick, handleScorecardSubmit } from "@/lib/scorecards/flow";
+
+/** Writing a scorecard runs after the response and can take a few minutes. */
+export const maxDuration = 300;
 
 type SlackAction = { action_id?: string; value?: string };
 type BlockActions = {
@@ -20,7 +25,7 @@ type BlockActions = {
   trigger_id?: string;
   channel?: { id?: string };
   container?: { channel_id?: string; message_ts?: string };
-  view?: { callback_id?: string; private_metadata?: string; state?: { values?: Record<string, Record<string, { value?: string | null }>> } };
+  view?: SlackView;
   actions?: SlackAction[];
   response_url?: string;
   message?: { text?: string; blocks?: unknown[] };
@@ -30,7 +35,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Slack interactivity: the Approve / Dismiss buttons on hand-off messages,
- * and the reply alert's buttons and edit modal (lib/inbox/slack-actions.ts).
+ * the reply alert's buttons and edit modal (lib/inbox/slack-actions.ts), and
+ * post-call scorecards (lib/scorecards/flow.ts).
  * Slack needs an answer within 3 seconds, so the request is verified and
  * acknowledged, and the decision (which may call Aimfox) runs after the
  * response; the outcome replaces the message's buttons.
@@ -68,7 +74,20 @@ export async function POST(request: Request) {
     return new Response(null, { status: 200 });
   }
 
+  const later = (work: () => Promise<void>) => after(() => work().catch((e) => logger.error("slack.scorecard_failed", { error: (e as Error).message })));
+  if (payload.type === "view_submission" && payload.view?.callback_id?.startsWith(SCORECARD_PREFIX)) {
+    const r = await handleScorecardSubmit(payload.view, payload.user?.id ?? "");
+    if ("errors" in r) return NextResponse.json({ response_action: "errors", errors: r.errors });
+    later(r.work);
+    return new Response(null, { status: 200 });
+  }
+
   const act = payload.type === "block_actions" ? payload.actions?.[0] : undefined;
+  if (act?.action_id?.startsWith(SCORECARD_PREFIX)) {
+    const work = await handleScorecardClick({ actionId: act.action_id, value: act.value, slackUserId: payload.user?.id ?? "", triggerId: payload.trigger_id, responseUrl: payload.response_url });
+    if (work) later(work);
+    return new Response(null, { status: 200 });
+  }
 
   // The reply alert's buttons.
   const inboxAction = act?.action_id?.startsWith("inbox_") ? inboxActionBase(act.action_id) : null;

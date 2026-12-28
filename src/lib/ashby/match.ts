@@ -15,7 +15,7 @@ export function normalizeLinkedIn(value: string | null | undefined): string {
     .toLowerCase();
 }
 
-function linkedInOf(row: Row): string | null {
+export function linkedInOf(row: Row): string | null {
   for (const k of ["linkedInUrl", "linkedinUrl", "linkedin_url"]) if (typeof row[k] === "string" && (row[k] as string).trim()) return row[k] as string;
   for (const l of Array.isArray(row.socialLinks) ? row.socialLinks : []) {
     const r = (l ?? {}) as Row;
