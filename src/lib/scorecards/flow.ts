@@ -1,21 +1,22 @@
 import "server-only";
 /**
  * Post-call scorecards. When Fathom finishes a call, the recruiter gets a Slack DM: pick the
- * client, add your thoughts, review the write-up, post it. Posting sends it to the client's
- * channel and onto the candidate in the client's ATS. Nothing reaches a client without that click.
+ * client and add your thoughts. Only then is the write-up drafted, in the bios channel, where the
+ * recruiter edits and approves it. Approving saves it to the candidate in the client's ATS.
+ * Nothing is written before the form is sent, and nothing reaches a client before approval.
  *
  * Every step claims the row first (status and version), so a double click, a Slack retry or a
  * stale card can't write or post twice.
  */
-import { addNoteToCandidateId, lookupCandidate } from "@/lib/ashby/client";
 import { env } from "@/lib/env";
 import { FathomClient, pickInterviewee, type FathomMeeting } from "@/lib/fathom/client";
 import { logger } from "@/lib/logger";
-import { openSlackModal, postToChannelDetailed, respondToSlack, updateSlackMessage } from "@/lib/slack";
+import { openSlackModal, postToChannelDetailed, respondToSlack, updateSlackMessage, type SlackPostResult } from "@/lib/slack";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { cardMessage, editModal, formModal, parseEdit, parseForm, parseScorecardAction, parseScorecardValue, SCORECARD_FORM, writeUpOf, candidateName, type ScorecardRow, type SlackView } from "./blocks";
-import { scorecardClient } from "./clients";
-import { renderHtml, renderSlack } from "./format";
+import { findInAts, saveToAts } from "./ats";
+import { cardMessage, draftUrl, editModal, formModal, inBiosChannel, movedMessage, parseEdit, parseForm, parseScorecardAction, parseScorecardValue, SCORECARD_FORM, writeUpOf, candidateName, type ScorecardRow, type SlackView } from "./blocks";
+import { BIOS_CHANNEL, scorecardClient, scorecardRole } from "./clients";
+import { renderSlack } from "./format";
 import { writeScorecard } from "./writer";
 
 const MINUTE = 60_000;
@@ -24,7 +25,7 @@ const MISSED_CALL_MINUTES = 6 * 60;
 /** Work still unfinished after this long was cut off. */
 const STUCK_MINUTES = 10;
 const REMIND_MINUTES = 3 * 60;
-const UNSURE_POSTED = "Slack didn't confirm the post. Check the channel before posting again.";
+const UNSURE_POSTED = "Slack didn't confirm the post. Check the channel before trying again.";
 
 const table = () => createAdminClient().from("call_scorecards");
 const ago = (now: Date, minutes: number) => new Date(now.getTime() - minutes * MINUTE).toISOString();
@@ -56,6 +57,19 @@ async function claim(id: string, from: { status: ScorecardRow["status"][]; versi
 
 async function refreshCard(r: ScorecardRow) {
   if (r.slack_channel && r.slack_ts) await updateSlackMessage(r.slack_channel, r.slack_ts, cardMessage(r));
+}
+
+/** Moves the card from the DM to the bios channel. If Slack refuses, the DM keeps a button to try again. */
+async function shareDraft(r: ScorecardRow) {
+  const res = await postToChannelDetailed(BIOS_CHANNEL.id, cardMessage({ ...r, slack_channel: BIOS_CHANNEL.id, error: null }));
+  const patch = res.ok
+    ? { slack_channel: BIOS_CHANNEL.id, slack_ts: res.ts, error: null, status_changed_at: new Date().toISOString() }
+    : { error: res.uncertain ? UNSURE_POSTED : `Slack refused it (${res.error}).${res.error === "not_in_channel" ? " Invite the bot to the channel first." : ""}` };
+  const { data, error } = await table().update(patch).eq("id", r.id).select("*").single();
+  if (error) throw new Error(error.message);
+  const now = data as ScorecardRow;
+  if (!res.ok) await refreshCard(now);
+  else if (r.slack_channel && r.slack_ts) await updateSlackMessage(r.slack_channel, r.slack_ts, movedMessage(now));
 }
 
 // --- A call finishes ----------------------------------------------------------
@@ -107,7 +121,7 @@ export async function handleScorecardClick(c: ScorecardClick): Promise<(() => Pr
   const action = parseScorecardAction(c.actionId);
   const target = parseScorecardValue(c.value);
   if (!action || !target) return null;
-  if (c.slackUserId !== scorecardRecruiter()) return () => tell("Only the recruiter this card was sent to can use it.");
+  if (c.slackUserId !== scorecardRecruiter()) return () => tell("Only the recruiter who took the call can use these buttons.");
   const row = await load(target.id);
   if (!row) return () => tell("This scorecard no longer exists.");
   const stale = async () => {
@@ -127,11 +141,17 @@ export async function handleScorecardClick(c: ScorecardClick): Promise<(() => Pr
     const skipped = await claim(row.id, { status: ["offered", "failed"], version: row.version }, { status: "skipped" });
     return skipped ? () => refreshCard(skipped) : stale;
   }
+  if (action.kind === "share") {
+    // Moving the time on is the claim, so two clicks send one draft.
+    const { data } = await table().update({ status_changed_at: new Date().toISOString() }).eq("id", row.id).eq("status", "draft").eq("status_changed_at", row.status_changed_at).neq("slack_channel", BIOS_CHANNEL.id).select("*").maybeSingle();
+    return data ? () => shareDraft(data as ScorecardRow) : stale;
+  }
   if (action.kind === "post") {
+    if (!inBiosChannel(row)) return stale;
     const posting = await claim(row.id, { status: ["draft"], version: row.version }, { status: "posting", error: null });
     return posting ? () => post(posting) : stale;
   }
-  // Retry Ashby: clearing the error is the claim, so two clicks add one note.
+  // Retry the ATS: clearing the error is the claim, so two clicks save it once.
   const { data } = await table().update({ ats_error: null, status_changed_at: new Date().toISOString() }).eq("id", row.id).eq("status", "posted").is("ats_note_id", null).not("ats_error", "is", null).select("*").maybeSingle();
   return data ? () => addAtsNote(data as ScorecardRow) : stale;
 }
@@ -146,11 +166,11 @@ export async function handleScorecardSubmit(view: SlackView, slackUserId: string
   if (isForm) {
     const f = parseForm(view);
     if (!f.ok) return { errors: f.errors };
-    const { name, role, verdict, thoughts, linkedinUrl } = f.values;
+    const { name, role, verdict, rating, thoughts, linkedinUrl } = f.values;
     const writing = await claim(
       f.id,
       { status: ["offered", "skipped", "failed", "draft"], version: f.version },
-      { status: "writing", version: f.version + 1, client: f.client.id, candidate_name: name, role, verdict, thoughts, linkedin_url: linkedinUrl, error: null },
+      { status: "writing", version: f.version + 1, client: f.client.id, candidate_name: name, role, verdict, rating, thoughts, linkedin_url: linkedinUrl, error: null, ats_candidate_id: null, ats_url: null, ats_match: null, ats_source: null },
     );
     return writing ? { work: () => write(writing) } : changed;
   }
@@ -164,9 +184,9 @@ export async function handleScorecardSubmit(view: SlackView, slackUserId: string
 
 // --- Writing and posting ----------------------------------------------------------
 
-async function findInAts(r: ScorecardRow) {
+async function lookUp(r: ScorecardRow) {
   const client = scorecardClient(r.client)!;
-  const hit = await lookupCandidate(client.ashbyKeyEnv, { name: r.candidate_name ?? "", email: r.candidate_email, linkedInUrl: r.linkedin_url });
+  const hit = await findInAts(client, scorecardRole(client, r.role)!, { name: r.candidate_name ?? "", email: r.candidate_email, linkedInUrl: r.linkedin_url });
   return {
     ats_candidate_id: hit?.id ?? null,
     ats_url: hit?.url ?? null,
@@ -186,48 +206,52 @@ async function write(r: ScorecardRow) {
     if (!fathom) throw new Error("The Fathom API key is not set.");
     const [transcript, ats] = await Promise.all([
       fathom.getTranscript(r.fathom_recording_id),
-      // Ashby being down shouldn't cost the draft: posting looks them up again.
-      findInAts(r).catch((e) => {
+      // The ATS being down shouldn't cost the draft: posting looks them up again.
+      lookUp(r).catch((e) => {
         logger.warn("scorecard.ats_lookup_failed", { id: r.id, error: (e as Error).message });
         return {};
       }),
     ]);
-    const body = await writeScorecard({ client, role: r.role!, verdict, thoughts: r.thoughts!, candidateName: candidateName(r), recorderName: r.recorder_name, transcript });
+    const body = await writeScorecard({ client, role: scorecardRole(client, r.role)!, verdict, thoughts: r.thoughts!, candidateName: candidateName(r), recorderName: r.recorder_name, transcript });
     patch = { ...ats, body, status: "draft" };
   } catch (e) {
     logger.warn("scorecard.write_failed", { id: r.id, error: (e as Error).message });
     patch = { status: "failed", error: (e as Error).message.slice(0, 300) };
   }
   const done = await claim(r.id, { status: ["writing"], version: r.version }, { ...patch, version: r.version + 1 });
-  if (done) await refreshCard(done);
+  if (!done) return;
+  if (done.status === "draft" && !inBiosChannel(done)) await shareDraft(done);
+  else await refreshCard(done);
 }
 
+/** Approved: to the role's channel if it has one, then the ATS. */
 async function post(r: ScorecardRow) {
   const client = scorecardClient(r.client)!;
-  const res = await postToChannelDetailed(client.channel.id, { text: renderSlack(writeUpOf(r, client), client) }, env().SCORECARD_SLACK_USER_TOKEN);
+  const channel = scorecardRole(client, r.role)?.channel;
+  const res = channel ? await postToChannelDetailed(channel.id, { text: renderSlack(writeUpOf(r, client), client) }, env().SCORECARD_SLACK_USER_TOKEN) : ({ ok: true } as SlackPostResult);
   const from = { status: ["posting" as const], version: r.version };
   if (!res.ok) {
     const back = await claim(r.id, from, { status: "draft", error: res.uncertain ? UNSURE_POSTED : `Slack refused the post (${res.error}). Nothing was sent.` });
     if (back) await refreshCard(back);
     return;
   }
-  const posted = await claim(r.id, from, { status: "posted", posted_channel: res.channel, posted_ts: res.ts, posted_at: new Date().toISOString() });
+  const posted = await claim(r.id, from, { status: "posted", posted_channel: res.channel ?? null, posted_ts: res.ts ?? null, posted_at: new Date().toISOString() });
   if (!posted) return;
   await refreshCard(posted);
   await addAtsNote(posted);
 }
 
-/** Adds the write-up to the candidate's ATS profile. Never creates a candidate: that's the recruiter's call. */
+/** Saves the write-up to the candidate in the ATS. Never creates a candidate: that's the recruiter's call. */
 async function addAtsNote(r: ScorecardRow) {
   const client = scorecardClient(r.client)!;
   let patch: Partial<ScorecardRow>;
   try {
-    const found = r.ats_candidate_id ? {} : await findInAts(r);
+    const found = r.ats_candidate_id ? {} : await lookUp(r);
     const row = { ...r, ...found };
-    if (!row.ats_candidate_id) patch = { ats_error: "they aren't in Ashby yet. Add them, then retry." };
+    if (!row.ats_candidate_id) patch = { ats_error: `they aren't in ${client.ats.name} yet${client.ats.kind === "dover" ? " for this role" : ""}. Add them, then retry.` };
     else {
-      const note = await addNoteToCandidateId(client.ashbyKeyEnv, row.ats_candidate_id, renderHtml(writeUpOf(row, client)));
-      patch = note.ok ? { ...found, ats_note_id: note.noteId, ats_error: null } : { ...found, ats_error: note.reason.slice(0, 300) };
+      const saved = await saveToAts(client, row.ats_candidate_id, writeUpOf(row, client), { rating: row.rating, thoughts: row.thoughts });
+      patch = saved.ok ? { ...found, ats_note_id: saved.id, ats_note_url: saved.url, ats_error: null } : { ...found, ats_error: saved.reason.slice(0, 300) };
     }
   } catch (e) {
     patch = { ats_error: (e as Error).message.slice(0, 300) };
@@ -245,7 +269,7 @@ export function reminderHours(now: Date): boolean {
   return !["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= 7 && Number(parts.hour) < 19;
 }
 
-/** Hourly cron: offers calls the webhook missed, un-sticks cut-off work, and reminds about drafts nobody posted. */
+/** Hourly cron: offers calls the webhook missed, un-sticks cut-off work, and reminds about drafts nobody approved. */
 export async function sweepScorecards(now = new Date()) {
   if (!scorecardRecruiter()) return { off: true };
   const out = { offered: 0, unstuck: 0, reminded: 0 };
@@ -293,11 +317,19 @@ export async function sweepScorecards(now = new Date()) {
     out.unstuck++;
   }
 
+  // Drafts that never reached the bios channel. Not when Slack's answer was unclear: it may be there already.
+  const { data: unshared } = await table().select("*").eq("status", "draft").neq("slack_channel", BIOS_CHANNEL.id).lt("status_changed_at", ago(now, STUCK_MINUTES));
+  for (const r of (unshared ?? []) as ScorecardRow[]) {
+    if (r.error === UNSURE_POSTED) continue;
+    await shareDraft(r);
+    out.unstuck++;
+  }
+
   if (reminderHours(now)) {
     const { data: drafts } = await table().select("*").eq("status", "draft").lt("status_changed_at", ago(now, REMIND_MINUTES));
     for (const r of (drafts ?? []) as ScorecardRow[]) {
-      if (!r.slack_channel || !r.slack_ts || (r.last_reminded_at && Date.parse(r.last_reminded_at) > now.getTime() - (REMIND_MINUTES - 5) * MINUTE)) continue;
-      const res = await postToChannelDetailed(r.slack_channel, { text: `The bio for ${candidateName(r).replace(/[&<>]/g, "")} is ready and hasn't been posted.`, thread_ts: r.slack_ts, reply_broadcast: true });
+      if (!r.slack_ts || !inBiosChannel(r) || (r.last_reminded_at && Date.parse(r.last_reminded_at) > now.getTime() - (REMIND_MINUTES - 5) * MINUTE)) continue;
+      const res = await postToChannelDetailed(scorecardRecruiter(), { text: `The bio for ${candidateName(r).replace(/[&<>]/g, "")} is waiting for your review: ${draftUrl(r)}` });
       if (!res.ok) continue;
       await table().update({ last_reminded_at: now.toISOString() }).eq("id", r.id);
       out.reminded++;

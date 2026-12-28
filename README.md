@@ -426,25 +426,33 @@ as email threads next to LinkedIn chats.
 
 ### Post-call scorecards
 
-After a screening call, the recruiter gets a Slack DM from the bot, picks the client, adds
-their thoughts, and gets a drafted write-up to edit and post. Code: `src/lib/scorecards`.
+After a screening call, the recruiter gets a Slack DM from the bot, picks the client and adds
+their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and approve. Code:
+`src/lib/scorecards`.
 
 - **Trigger.** Fathom's webhook posts to `/api/webhooks/fathom` when a call has finished
   processing (signed with `FATHOM_WEBHOOK_SECRET`). The hourly sync offers calls from the
   last 6 hours that the webhook missed. Calls with nobody from outside are ignored.
-- **Form.** A button per client opens a form: candidate, role, verdict, thoughts, LinkedIn.
+- **Form.** A button per client opens a form: candidate, role, verdict, thoughts, LinkedIn,
+  and an overall rating for Procense.
 - **Writing.** Claude (`ANTHROPIC_API_KEY`) writes the sections from the transcript and the
   thoughts; code adds the title line, links to moments of the call, and mentions. It takes
   about a minute, after Slack has its answer.
-- **Review.** Edit changes the text, Redo reopens the form, Post asks to confirm. Only the
-  recruiter in `SCORECARD_SLACK_USER_ID` can use the card. Drafts nobody posted are brought
-  up every 3 hours on weekdays, 7am to 7pm Central.
-- **Post.** The write-up goes to the client's Slack channel, as the recruiter when
+- **Review.** The draft is posted in #candidate-bios by the bot, which must be in the channel.
+  Edit changes the text, Redo reopens the form, Approve asks to confirm. Only the recruiter in
+  `SCORECARD_SLACK_USER_ID` can use the buttons, but anyone in the channel can read the drafts of
+  every client. The recruiter gets a DM about unapproved drafts every 3 hours on weekdays, 7am to
+  7pm Central.
+- **Approve.** The write-up goes to the role's client channel, as the recruiter when
   `SCORECARD_SLACK_USER_TOKEN` is set (else as the bot, which must be in the channel), then
-  onto the candidate in Ashby as a note. Someone who isn't in Ashby is never created: the
-  card says so and offers a retry.
-- **Clients** (roles, verdicts, people, channel, ATS key) live in `src/lib/scorecards/clients.ts`.
-  Healthleap is the first.
+  to the client's ATS. Someone who isn't in the ATS is never created: the card says so and
+  offers a retry.
+  - Ashby (Healthleap): a note on the candidate.
+  - Dover (Procense): the recruiter screen scorecard on that role's job, through the Procense
+    workspace's Dover connection. It's saved as a draft, because submitting notifies the hiring
+    team and can move the candidate on. A scorecard that already has notes is left alone.
+- **Clients** (roles, verdicts, people, channels, ATS) live in `src/lib/scorecards/clients.ts`:
+  Healthleap and Procense so far.
 - **Switching it on.** Run the migration, set the variables above, and register the webhook
   with `npm run fathom:webhook register`, which prints its secret. The bot needs `chat:write`
   and the app's interactivity URL is `/api/webhooks/slack`, as for the Unibox alerts.

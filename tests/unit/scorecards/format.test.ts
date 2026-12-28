@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cardMessage, editModal, formModal, parseEdit, type ScorecardRow } from "@/lib/scorecards/blocks";
-import { SCORECARD_CLIENTS } from "@/lib/scorecards/clients";
-import { buildBody, cleanLine, normalizeLinkedInInput, renderHtml, renderSlack, splitText, type WriteUp } from "@/lib/scorecards/format";
+import { SCORECARD_CLIENTS, suggestionLine } from "@/lib/scorecards/clients";
+import { buildBody, cleanLine, normalizeLinkedInInput, renderHtml, renderSlack, scorecardAnswers, splitText, type WriteUp } from "@/lib/scorecards/format";
 import { signFathomPayload, verifyFathomSignature } from "@/lib/fathom/webhook-signature";
 import { timedTranscript } from "@/lib/scorecards/writer";
 
@@ -15,6 +15,7 @@ const w: WriteUp = {
   durationSeconds: 1210,
   shareUrl: "https://fathom.video/share/abc",
   atsUrl: "https://app.ashbyhq.com/c/1",
+  atsName: "Ashby",
   source: "Agency & Co",
   body: "*Background*\n• *Now:* Builds R&D tools [4:04]\n\n*Suggestion*\n• Send to @Mike. Ask @Nobody <!channel>",
 };
@@ -37,6 +38,15 @@ describe("write-up text", () => {
     expect(html).toContain("<b>Background</b><br>");
     expect(html).toContain("Send to Mike.");
     expect(html).not.toContain("<!channel>");
+  });
+
+  it("fits the write-up into a Dover scorecard's three boxes as plain text", () => {
+    const body = "*Background*\n• *Now:* Sells to plants [4:04]\n\n*Strongest signal*\n• Closed *big* deals\n\n*Concerns*\n• Short tenure\n\n*Suggestion*\n• Proceed to @Nirat.";
+    expect(scorecardAnswers({ ...w, candidateName: "Jane", body })).toEqual({
+      summary: "Jane: Full Stack Engineer (Send to Mike)\nRecruiter screen, Dec 18 (20 min): https://fathom.video/share/abc\n\nBackground\n- Now: Sells to plants (4:04)\n\nSuggestion\n- Proceed to Nirat.",
+      strengths: "- Closed big deals",
+      concerns: "- Short tenure",
+    });
   });
 
   it("drops em dashes and moments that aren't in the transcript", () => {
@@ -76,8 +86,20 @@ describe("write-up text", () => {
 
 const row = (over: Partial<ScorecardRow>): ScorecardRow => ({
   id: "5c9098ed-d7df-402f-85e0-f7a635c35c86", fathom_recording_id: 1, title: "Jane", occurred_at: w.occurredAt, duration_seconds: 1210, recorder_name: null, share_url: w.shareUrl,
-  candidate_name: "Jane Doe", candidate_email: null, status: "draft", client: "healthleap", role: "Full Stack Engineer", verdict: "pass", thoughts: "ok", linkedin_url: null, body: w.body, version: 2,
-  error: null, ats_candidate_id: null, ats_url: null, ats_match: null, ats_source: null, ats_note_id: null, ats_error: null, slack_channel: null, slack_ts: null, status_changed_at: w.occurredAt, last_reminded_at: null, ...over,
+  candidate_name: "Jane Doe", candidate_email: null, status: "draft", client: "healthleap", role: "Full Stack Engineer", verdict: "pass", rating: null, thoughts: "ok", linkedin_url: null, body: w.body, version: 2,
+  error: null, ats_candidate_id: null, ats_url: null, ats_match: null, ats_source: null, ats_note_id: null, ats_note_url: null, ats_error: null, slack_channel: null, slack_ts: null, status_changed_at: w.occurredAt, last_reminded_at: null, ...over,
+});
+
+describe("clients", () => {
+  it("only mention people they know, and complete every suggestion", () => {
+    for (const c of SCORECARD_CLIENTS)
+      for (const role of c.roles)
+        for (const v of c.verdicts) {
+          const line = suggestionLine(v, role);
+          expect(line).not.toMatch(/[{}]| {2}| \./);
+          for (const [, who] of line.matchAll(/@(\w+)/g)) expect(c.people).toHaveProperty(who);
+        }
+  });
 });
 
 describe("Slack limits", () => {

@@ -1,5 +1,5 @@
 -- Post-call scorecards: one row per Fathom recording offered to the recruiter in Slack. They pick
--- the client, add their thoughts, review the drafted write-up and post it (lib/scorecards).
+-- the client, add their thoughts, then review the drafted write-up and approve it (lib/scorecards).
 create table public.call_scorecards (
   id uuid primary key default gen_random_uuid(),
   fathom_recording_id bigint not null unique,
@@ -10,11 +10,13 @@ create table public.call_scorecards (
   share_url text not null,
   candidate_name text,
   candidate_email text,
-  -- offered: waiting for a client. writing: the draft is being written. posting: on its way to Slack.
+  -- offered: waiting for a client. writing: the draft is being written. posting: approved, on its way.
   status text not null default 'offered' check (status in ('offered', 'skipped', 'writing', 'draft', 'posting', 'posted', 'failed')),
   client text,
   role text,
   verdict text,
+  -- 1 to 4, for clients whose ATS scorecard asks for an overall rating.
+  rating smallint check (rating between 1 and 4),
   thoughts text,
   linkedin_url text,
   body text,
@@ -26,9 +28,11 @@ create table public.call_scorecards (
   -- How the candidate was found in the ATS (email, linkedin, name), and the source it lists.
   ats_match text,
   ats_source text,
+  -- The note (Ashby) or scorecard (Dover) the write-up was saved to.
   ats_note_id text,
+  ats_note_url text,
   ats_error text,
-  -- The recruiter's own card (a DM from the bot).
+  -- The recruiter's card: a DM from the bot, then the draft in the bios channel.
   slack_channel text,
   slack_ts text,
   posted_channel text,

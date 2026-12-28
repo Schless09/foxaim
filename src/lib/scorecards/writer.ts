@@ -10,7 +10,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { FathomTranscriptItem } from "@/lib/fathom/client";
 import { logger } from "@/lib/logger";
-import type { ScorecardClient, ScorecardVerdict } from "./clients";
+import { suggestionLine, type ScorecardClient, type ScorecardRole, type ScorecardVerdict } from "./clients";
 import { buildBody, secondsToTime, timeToSeconds } from "./format";
 
 const MODEL = "claude-opus-5-6";
@@ -40,13 +40,13 @@ Fields. Each list item is one bullet, one or two sentences, without a leading bu
 - strongest_signal: 3 to 5 bullets of concrete evidence. End each with the moment it comes from, copied exactly from the start of a transcript line, such as [4:04].
 - concerns: 1 to 4 bullets.
 - target_comp: what they said they want. Empty if it never came up.
-- work_auth: only if it was raised, else empty.
+- work_auth: only if it was raised, else empty, unless the client notes say otherwise.
 - why: 1 or 2 bullets on why this client interests them, in their terms. Empty if it never came up.
 - suggestion_reason: one or two sentences explaining the verdict, written to follow the suggestion line you are given. Do not repeat that line.`;
 
 export type WriteInput = {
   client: ScorecardClient;
-  role: string;
+  role: ScorecardRole;
   verdict: ScorecardVerdict;
   thoughts: string;
   candidateName: string;
@@ -70,7 +70,7 @@ export function timedTranscript(items: FathomTranscriptItem[]): { text: string; 
 export function userMessage(input: WriteInput, transcript: string): string {
   return [
     `Client: ${input.client.name}\n${input.client.context}`,
-    `Candidate: ${input.candidateName}\nRole: ${input.role}\nVerdict: ${input.verdict.label}\nSuggestion line: ${input.verdict.suggestion}`,
+    `Candidate: ${input.candidateName}\nRole: ${input.role.name}\nVerdict: ${input.verdict.label}\nSuggestion line: ${suggestionLine(input.verdict, input.role)}`,
     input.recorderName ? `The recruiter's side of the call may appear under the name "${input.recorderName}", the account that recorded it. That is never the candidate.` : null,
     `<recruiter_thoughts>\n${input.thoughts}\n</recruiter_thoughts>`,
     `<transcript>\n${transcript.replace(/<\/?transcript>/gi, "")}\n</transcript>`,
@@ -106,5 +106,5 @@ export async function writeScorecard(input: WriteInput): Promise<string> {
     throw new Error("Claude couldn't write the draft.");
   }
   if (!sections) throw new Error("Claude couldn't write the draft.");
-  return buildBody(sections, input.client, input.verdict.suggestion, moments);
+  return buildBody(sections, input.client, suggestionLine(input.verdict, input.role), moments);
 }

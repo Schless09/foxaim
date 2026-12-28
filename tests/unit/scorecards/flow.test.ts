@@ -1,4 +1,4 @@
-/** The whole flow through both webhook routes, with Slack, Fathom, Ashby and Claude faked at the network. */
+/** The whole flow through both webhook routes, with Slack, Fathom, Ashby, Dover and Claude faked at the edge. */
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signFathomPayload } from "@/lib/fathom/webhook-signature";
@@ -23,10 +23,26 @@ vi.mock("@anthropic-ai/sdk", () => {
   return { default: Anthropic };
 });
 
+type DoverQuestion = { id: string; label: string; type: string; answer: { text: string } | null };
+let dover: { calls: { tool: string; args: Record<string, unknown> }[]; candidates: Record<string, unknown>[]; interviews: { id: string; name: string }[]; questions: DoverQuestion[] };
+vi.mock("@/lib/dover/mcp", () => ({
+  withDover: async (_ws: string, fn: (call: unknown) => unknown) =>
+    fn(async (tool: string, args: Record<string, unknown>) => {
+      dover.calls.push({ tool, args });
+      if (tool === "find_candidate") return { candidates: dover.candidates.filter((c) => c.job_id === args.job_id && (args.email ? c.email === args.email : true)) };
+      if (tool === "get_candidate") return { candidate: { linkedin_data: { url: "https://www.linkedin.com/in/jane" } } };
+      if (tool === "list_candidate_interviews") return { interviews: dover.interviews };
+      const form = { id: "form-1", state: "pending", url: "https://app.dover.com/form-1", questions: dover.questions };
+      if (tool === "get_feedback_form" || tool === "save_feedback_form") return { feedback_form: form };
+      throw new Error(`unexpected ${tool}`);
+    }),
+}));
+
 const slackRoute = await import("@/app/api/webhooks/slack/route");
 const fathomRoute = await import("@/app/api/webhooks/fathom/route");
 const { sweepScorecards, reminderHours } = await import("@/lib/scorecards/flow");
 
+const BIOS = "C0D07USMLTZ";
 type Call = { url: string; body: Record<string, unknown>; auth: string };
 let calls: Call[] = [];
 let ashby: Record<string, unknown>[] = [];
@@ -76,7 +92,7 @@ const click = (action: string, over: Record<string, unknown> = {}, version = row
 const values = (over: Record<string, unknown> = {}) => ({
   name: { v: { value: "Jane Doe" } }, role: { v: { selected_option: { value: "Full Stack Engineer" } } }, verdict: { v: { selected_option: { value: "send_mike" } } }, thoughts: { v: { value: "Great on data pipelines" } }, linkedin: { v: { value: "" } }, ...over,
 });
-const submit = (vals = values(), version = row().version) => slack({ type: "view_submission", view: { callback_id: "scorecard_form", private_metadata: JSON.stringify({ v: `${row().id}:${version}`, client: "healthleap" }), state: { values: vals } } });
+const submit = (vals: Record<string, unknown> = values(), version = row().version, client = "healthleap") => slack({ type: "view_submission", view: { callback_id: "scorecard_form", private_metadata: JSON.stringify({ v: `${row().id}:${version}`, client }), state: { values: vals } } });
 
 beforeEach(() => {
   calls = [];
@@ -91,17 +107,26 @@ beforeEach(() => {
     const b = from(t);
     if (t !== "call_scorecards") return b;
     const insert = b.insert.bind(b);
-    b.insert = ((r: object) => insert({ status: "offered", version: 0, client: null, slack_ts: null, ats_note_id: null, ats_error: null, status_changed_at: new Date().toISOString(), ...r })) as never;
+    b.insert = ((r: object) => insert({ status: "offered", version: 0, client: null, slack_ts: null, ats_note_id: null, ats_error: null, rating: null, status_changed_at: new Date().toISOString(), ...r })) as never;
     return b;
   }) as never;
   slackPost = (b) => ({ ok: true, channel: b.channel === "UREC" ? "DREC" : b.channel, ts: `ts-${calls.length}` });
   ashby = [{ id: "11111111-1111-4111-8111-111111111111", name: "Jane Doe", primaryEmailAddress: { value: "jane@example.org" }, profileUrl: "https://app.ashbyhq.com/c/1", source: { title: "Referral" }, socialLinks: [{ url: "https://linkedin.com/in/jane" }] }];
+  dover = {
+    calls: [],
+    candidates: [
+      { id: "d-other", name: "Jane Doe", email: null, job_id: "daccd58d-3763-4f51-9cec-63ae2bd9fb05", url: "https://app.dover.com/other" },
+      { id: "d-swe", name: "Jane Doe", email: null, job_id: "0a99223c-091f-489d-96af-eb954027b1c0", url: "https://app.dover.com/swe" },
+    ],
+    interviews: [{ id: "i-sys", name: "System design" }, { id: "i-rec", name: "Recruiter screen (Andy)" }],
+    questions: ["Summary", "Strengths", "Areas for Improvement"].map((label) => ({ id: `q-${label}`, label, type: "text", answer: null })),
+  };
   parse.mockReset();
   parse.mockResolvedValue({ stop_reason: "end_turn", parsed_output: { background: ["Backend engineer"], strongest_signal: ["Rebuilt billing [4:04]", "Made up [9:09]"], concerns: ["Short tenure"], target_comp: ["$200K"], work_auth: [], why: [], suggestion_reason: "Real depth." } });
 });
 
 describe("post-call scorecards", () => {
-  it("goes from Fathom's ping to a post in the client's channel and a note in Ashby", async () => {
+  it("goes from Fathom's ping to a draft in the bios channel, then to the client and Ashby once approved", async () => {
     expect(await (await fathom()).json()).toEqual({ ok: true, duplicate: false });
     expect(to("chat.postMessage")[0].body.channel).toBe("UREC");
     expect(row()).toMatchObject({ slack_channel: "DREC", candidate_name: "Jane Doe", duration_seconds: 1200 });
@@ -115,11 +140,16 @@ describe("post-call scorecards", () => {
     const prompt = parse.mock.calls[0][0].messages[0].content as string;
     expect(prompt).toContain("Great on data pipelines");
     expect(prompt).toContain("[4:04] Jane Doe: I rebuilt the billing pipeline.");
-    expect(to("chat.postMessage")).toHaveLength(1); // nothing has reached the client yet
+    // The draft and its buttons are in the bios channel, the DM links there, and the client has nothing yet.
+    expect(to("chat.postMessage").map((c) => c.body.channel)).toEqual(["UREC", BIOS]);
+    expect(JSON.stringify(to("chat.postMessage")[1].body.blocks)).toContain("scorecard_post");
+    expect(to("chat.update").at(-1)!.body).toMatchObject({ channel: "DREC", text: expect.stringContaining(`archives/${BIOS}/p`) });
+    expect(row()).toMatchObject({ slack_channel: BIOS });
+    expect(to("createNote")).toHaveLength(0);
 
     ENV.SCORECARD_SLACK_USER_TOKEN = "xoxp-me";
     await click("post");
-    const post = to("chat.postMessage")[1];
+    const post = to("chat.postMessage")[2];
     expect(post.body.channel).toBe("C0C52TTNLJC");
     expect(post.auth).toBe("Bearer xoxp-me");
     expect(post.body.text).toContain("(<https://fathom.video/share/abc?timestamp=244|4:04>)");
@@ -127,8 +157,34 @@ describe("post-call scorecards", () => {
     expect(to("createNote")).toHaveLength(1);
     expect(row()).toMatchObject({ status: "posted", ats_note_id: "note-1", ats_error: null });
 
+    expect(to("chat.update").at(-1)!.body).toMatchObject({ channel: BIOS, text: "Approved: Jane Doe" });
+
     await click("post");
-    expect(to("chat.postMessage")).toHaveLength(2);
+    expect(to("chat.postMessage")).toHaveLength(3);
+  });
+
+  it("writes nothing until the form is sent", async () => {
+    await fathom();
+    await click("start_healthleap");
+    await sweepScorecards();
+    expect(parse).not.toHaveBeenCalled();
+    expect(row().status).toBe("offered");
+    expect(to("chat.postMessage").map((c) => c.body.channel)).toEqual(["UREC"]);
+  });
+
+  it("keeps the draft when the bios channel refuses it, and sends it once from the DM's button", async () => {
+    slackPost = (b) => (b.channel === BIOS ? { ok: false, error: "not_in_channel" } : { ok: true, channel: "DREC", ts: "1.1" });
+    await fathom();
+    await submit();
+    expect(row()).toMatchObject({ status: "draft", slack_channel: "DREC", error: expect.stringContaining("Invite the bot") });
+    expect(JSON.stringify(to("chat.update").at(-1)!.body)).toContain("scorecard_share");
+    await click("post");
+    expect(row().status).toBe("draft");
+    slackPost = (b) => ({ ok: true, channel: b.channel, ts: "2.2" });
+    await click("share");
+    expect(row()).toMatchObject({ slack_channel: BIOS, slack_ts: "2.2", error: null });
+    await click("share");
+    expect(to("chat.postMessage").filter((c) => c.body.channel === BIOS)).toHaveLength(2);
   });
 
   it("rejects unsigned pings, ignores repeats and internal calls, and does nothing when off", async () => {
@@ -161,7 +217,7 @@ describe("post-call scorecards", () => {
     await slack({ type: "view_submission", view: { callback_id: "scorecard_edit_form", private_metadata: JSON.stringify({ v: `${row().id}:${version}` }), state: { values: { body_0: { v: { value: "*Background*\n• Edited" } } } } } });
     expect(row()).toMatchObject({ body: "*Background*\n• Edited", version: version + 1 });
     await click("post", {}, version);
-    expect(to("chat.postMessage")).toHaveLength(1);
+    expect(to("chat.postMessage")).toHaveLength(2);
   });
 
   it("keeps the notes when writing fails, and tries again", async () => {
@@ -208,10 +264,65 @@ describe("post-call scorecards", () => {
     Object.assign(row(), { status: "writing", client: "healthleap", status_changed_at: "2026-12-18T19:00:00Z" });
     expect(await sweepScorecards(now)).toMatchObject({ unstuck: 1 });
     expect(row().status).toBe("failed");
-    Object.assign(row(), { status: "draft", body: "x", status_changed_at: "2026-12-18T16:00:00Z" });
+    Object.assign(row(), { status: "draft", body: "x", slack_channel: "DREC", status_changed_at: "2026-12-18T16:00:00Z" });
+    // Its draft never reached the bios channel, so that comes first.
+    expect(await sweepScorecards(now)).toMatchObject({ unstuck: 1 });
+    expect(row().slack_channel).toBe(BIOS);
+    row().status_changed_at = "2026-12-18T16:00:00Z";
     expect(await sweepScorecards(now)).toMatchObject({ reminded: 1 });
     expect(await sweepScorecards(now)).toMatchObject({ reminded: 0 });
     expect(reminderHours(new Date("2026-12-19T20:00:00Z"))).toBe(false);
     expect(reminderHours(new Date("2026-12-18T12:30:00Z"))).toBe(false);
+  });
+
+  describe("for Procense", () => {
+    const form = (over: Record<string, unknown> = {}) => values({ role: { v: { selected_option: { value: "Sr. Full Stack Engineer" } } }, verdict: { v: { selected_option: { value: "proceed" } } }, rating: { v: { selected_option: { value: "3" } } }, ...over });
+    const saves = () => dover.calls.filter((c) => c.tool === "save_feedback_form");
+
+    it("posts the bio and drafts the Dover scorecard on that role's job, without touching Ashby", async () => {
+      await fathom();
+      await click("start_procense");
+      expect(JSON.stringify(to("views.open")[0].body)).toContain("Overall rating");
+      expect(await submit(form({ rating: {} }), undefined, "procense")).toMatchObject({ errors: { rating: expect.any(String) } });
+      await submit(form(), undefined, "procense");
+      expect(row()).toMatchObject({ status: "draft", rating: 3, ats_candidate_id: "d-swe", ats_match: "name" });
+      expect(parse.mock.calls[0][0].messages[0].content).not.toContain("Healthleap");
+
+      await click("post");
+      const text = to("chat.postMessage")[2].body.text as string;
+      expect(to("chat.postMessage")[2].body.channel).toBe("C0CR3CABX60");
+      expect(text).toContain("Sr. Full Stack Engineer (Proceed, 3/4)*");
+      expect(text).toContain("<https://app.dover.com/swe|Dover profile>");
+      expect(text).toContain("Proceed to <@U0BEXDWF05A> for the hiring manager interview. Real depth.");
+      expect(saves()).toHaveLength(1);
+      expect(saves()[0].args).toMatchObject({ candidate_id: "d-swe", interview_id: "i-rec", overall_rating: "3", submit: false, rough_notes: "Great on data pipelines" });
+      expect(row()).toMatchObject({ status: "posted", ats_note_id: "form-1", ats_note_url: "https://app.dover.com/form-1" });
+      expect(to("ashbyhq")).toHaveLength(0);
+    });
+
+    it("leaves a scorecard alone that already has notes, and doesn't save its own twice", async () => {
+      dover.questions[0].answer = { text: "My own notes" };
+      await fathom();
+      await submit(form(), undefined, "procense");
+      await click("post");
+      expect(row()).toMatchObject({ status: "posted", ats_error: expect.stringContaining("already has notes") });
+      dover.questions[0].answer = { text: "Recruiter screen: https://fathom.video/share/abc" };
+      await click("retry_ats");
+      expect(row()).toMatchObject({ ats_note_id: "form-1", ats_error: null });
+      expect(saves()).toHaveLength(0);
+    });
+
+    it("says what to fix when Dover has no recruiter screen, or two people with the name", async () => {
+      dover.interviews = [];
+      await fathom();
+      await submit(form(), undefined, "procense");
+      await click("post");
+      expect(row().ats_error).toContain("no recruiter screen");
+      dover.candidates.push({ ...dover.candidates[1], id: "d-twin" });
+      await fathom({ ...MEETING, recording_id: 78 });
+      db.tables.call_scorecards.reverse();
+      await submit(form(), undefined, "procense");
+      expect(row()).toMatchObject({ status: "draft", ats_candidate_id: null });
+    });
   });
 });

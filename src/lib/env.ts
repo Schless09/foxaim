@@ -81,7 +81,7 @@ const schema = z.object({
    * each Fathom call; unset turns the feature off. Needs SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET.
    */
   SCORECARD_SLACK_USER_ID: z.string().optional(),
-  /** That recruiter's own Slack token (xoxp-, chat:write), so write-ups are posted as them. Without it, the bot posts. */
+  /** That recruiter's own Slack token (xoxp-, chat:write), so approved write-ups are posted as them. Without it, the bot posts. */
   SCORECARD_SLACK_USER_TOKEN: z.string().optional(),
   /** Signing secret (whsec_...) Fathom returned when the webhook was created. */
   FATHOM_WEBHOOK_SECRET: z.string().optional(),

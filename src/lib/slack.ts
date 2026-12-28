@@ -7,7 +7,7 @@ import "server-only";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 
-export type SlackMessage = { text: string; blocks?: unknown[]; thread_ts?: string; reply_broadcast?: boolean };
+export type SlackMessage = { text: string; blocks?: unknown[]; };
 /** `uncertain`: no clear answer came back, so the message may or may not be in Slack. */
 export type SlackPostResult = { ok: boolean; error?: string; channel?: string; ts?: string; uncertain?: boolean };
 

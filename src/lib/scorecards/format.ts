@@ -24,6 +24,7 @@ export type WriteUp = {
   durationSeconds: number | null;
   shareUrl: string;
   atsUrl: string | null;
+  atsName: string;
   /** Where the candidate came from, as the ATS lists it. */
   source: string | null;
   body: string;
@@ -94,7 +95,7 @@ export function renderSlack(w: WriteUp, client: ScorecardClient): string {
   const body = escSlack(w.body)
     .replace(TIME, (_, t: string) => `(${slackLink(momentUrl(w.shareUrl, t), t)})`)
     .replace(/@([A-Z][a-z]+)\b/g, (all, who: string) => (Object.hasOwn(client.people, who) ? `<@${client.people[who]}>` : all));
-  const links = [slackLink(w.shareUrl, "Fathom recording"), w.atsUrl ? slackLink(w.atsUrl, "Ashby profile") : null].filter(Boolean).join(" | ");
+  const links = [slackLink(w.shareUrl, "Fathom recording"), w.atsUrl ? slackLink(w.atsUrl, `${w.atsName} profile`) : null].filter(Boolean).join(" | ");
   return `*${name}${escSlack(h.title)}*\n${h.screen}${links}${w.source ? `\nSource: ${escSlack(w.source)}` : ""}\n\n${body}`;
 }
 
@@ -107,6 +108,28 @@ export function renderHtml(w: WriteUp): string {
     .replace(/\*([^*\n]+)\*/g, "<b>$1</b>")
     .replace(/\n/g, "<br>");
   return `<b>${name}${escHtml(h.title)}</b><br>${h.screen}${htmlLink(w.shareUrl, "Fathom recording")}<br><br>${body}`;
+}
+
+/** The write-up as plain text in the three boxes of a Dover scorecard. */
+export function scorecardAnswers(w: WriteUp): { summary: string; strengths: string; concerns: string } {
+  const h = headerParts(w);
+  const parts = new Map<string, string>([["", ""]]);
+  let heading = "";
+  for (const line of w.body.split("\n")) {
+    const m = /^\*([^*]+)\*$/.exec(line.trim());
+    if (m) parts.set((heading = m[1].trim()), "");
+    else parts.set(heading, `${parts.get(heading)}${line}\n`);
+  }
+  const plain = (s: string) => s.replace(TIME, "($1)").replace(/@([A-Z][a-z]+)\b/g, "$1").replace(/\*([^*\n]+)\*/g, "$1").replace(/^• /gm, "- ").trim();
+  const take = (name: string) => {
+    const text = plain(parts.get(name) ?? "");
+    parts.delete(name);
+    return text;
+  };
+  const strengths = take("Strongest signal");
+  const concerns = take("Concerns");
+  const rest = [...parts].map(([name, text]) => [name, plain(text)].filter(Boolean).join("\n")).filter(Boolean);
+  return { summary: [`${w.candidateName}${h.title}\n${h.screen}${w.shareUrl}`, ...rest].join("\n\n"), strengths, concerns };
 }
 
 /** Cuts text at line ends into pieces of at most `max` characters (Slack's limits). Joining them with a newline gives the text back, unless one line is longer than `max`. */
