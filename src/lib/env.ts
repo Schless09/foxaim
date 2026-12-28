@@ -83,7 +83,7 @@ const schema = z.object({
   SCORECARD_SLACK_USER_ID: z.string().optional(),
   /** That recruiter's own Slack token (xoxp-, chat:write), so approved write-ups are posted as them. Without it, the bot posts. */
   SCORECARD_SLACK_USER_TOKEN: z.string().optional(),
-  /** Signing secret (whsec_...) Fathom returned when the webhook was created. */
+  /** Signing secret (whsec_...) of a Fathom webhook registered by hand. Unset: FoxAim registers its own (lib/fathom/webhook.ts). */
   FATHOM_WEBHOOK_SECRET: z.string().optional(),
   // Aimfox API keys are read by name from the hand-off step (any *AIMFOX_API_KEY variable), see lib/handoffs.
   /**

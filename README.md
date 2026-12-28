@@ -431,7 +431,8 @@ their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and
 `src/lib/scorecards`.
 
 - **Trigger.** Fathom's webhook posts to `/api/webhooks/fathom` when a call has finished
-  processing (signed with `FATHOM_WEBHOOK_SECRET`). The hourly sync offers calls from the
+  processing. The hourly sync registers that webhook once, with the Fathom key FoxAim already
+  has, and keeps its signing secret encrypted (`fathom_webhook`). It also offers calls from the
   last 6 hours that the webhook missed. Calls with nobody from outside are ignored.
 - **Form.** A button per client opens a form: candidate, role (typed in for Recruitcha), verdict, thoughts, LinkedIn,
   and an overall rating for Procense. N/A is for calls that aren't for any client: no form, no
@@ -457,8 +458,9 @@ their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and
     approved write-up stays in #candidate-bios.
 - **Clients** (roles, verdicts, people, channels, ATS) live in `src/lib/scorecards/clients.ts`:
   Healthleap, Procense and Recruitcha.
-- **Switching it on.** Run the migration, set the variables above, and register the webhook
-  with `npm run fathom:webhook register`, which prints its secret. The bot needs `chat:write`
+- **Switching it on.** Run the migrations and set the variables above. The next hourly sync
+  registers the Fathom webhook. To register it by hand instead, run
+  `npm run fathom:webhook register` and set `FATHOM_WEBHOOK_SECRET` first. The bot needs `chat:write`
   and the app's interactivity URL is `/api/webhooks/slack`, as for the Unibox alerts.
 
 ## Unipile v2 integration notes and limitations

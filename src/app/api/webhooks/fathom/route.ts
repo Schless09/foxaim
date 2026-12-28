@@ -1,6 +1,6 @@
 import { NextResponse, after } from "next/server";
-import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
+import { fathomWebhookSecret } from "@/lib/fathom/webhook";
 import { verifyFathomSignature } from "@/lib/fathom/webhook-signature";
 import type { FathomMeeting } from "@/lib/fathom/client";
 import { callFromMeeting, saveCall, scorecardRecruiter, sendCard } from "@/lib/scorecards/flow";
@@ -8,10 +8,16 @@ import { callFromMeeting, saveCall, scorecardRecruiter, sendCard } from "@/lib/s
 /**
  * Fathom webhook receiver: a call finished processing. The call is saved once (Fathom retries
  * reuse the recording), then the recruiter gets a scorecard card in Slack after the response.
- * Register it with scripts/fathom-webhook.mjs. The hourly sweep covers missed deliveries.
+ * The hourly sweep registers the webhook (lib/fathom/webhook.ts) and covers missed deliveries.
  */
 export async function POST(request: Request) {
-  const secret = env().FATHOM_WEBHOOK_SECRET;
+  let secret: string | null;
+  try {
+    secret = await fathomWebhookSecret();
+  } catch (err) {
+    logger.error("fathom.webhook.secret_unreadable", { error: (err as Error).message });
+    return NextResponse.json({ error: "temporarily unavailable" }, { status: 503 }); // Fathom retries
+  }
   if (!secret) {
     logger.error("fathom.webhook.no_secret_configured");
     return NextResponse.json({ error: "not configured" }, { status: 503 });

@@ -17,6 +17,7 @@ const UNIQUE: Record<string, string[][]> = {
   prospect_tags: [["prospect_id", "tag_id"]],
   sending_jobs: [["idempotency_key"]],
   call_scorecards: [["fathom_recording_id"]],
+  fathom_webhook: [["singleton"]],
 };
 
 /** SQL ILIKE with % wildcards (case-insensitive). */

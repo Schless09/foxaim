@@ -10,6 +10,7 @@ import "server-only";
  */
 import { env } from "@/lib/env";
 import { FathomClient, pickInterviewee, type FathomMeeting } from "@/lib/fathom/client";
+import { ensureFathomWebhook } from "@/lib/fathom/webhook";
 import { logger } from "@/lib/logger";
 import { openSlackModal, postToChannelDetailed, respondToSlack, updateSlackMessage, type SlackPostResult } from "@/lib/slack";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -269,10 +270,11 @@ export function reminderHours(now: Date): boolean {
   return !["Sat", "Sun"].includes(parts.weekday) && Number(parts.hour) >= 7 && Number(parts.hour) < 19;
 }
 
-/** Hourly cron: offers calls the webhook missed, un-sticks cut-off work, and reminds about drafts nobody approved. */
+/** Hourly cron: registers the Fathom webhook if there is none, offers calls the webhook missed, un-sticks cut-off work, and reminds about drafts nobody approved. */
 export async function sweepScorecards(now = new Date()) {
   if (!scorecardRecruiter()) return { off: true };
   const out = { offered: 0, unstuck: 0, reminded: 0 };
+  await ensureFathomWebhook(now).catch((e) => logger.error("fathom.webhook.register_failed", { error: (e as Error).message }));
 
   const { data: calls } = await createAdminClient()
     .from("mpc_interviews")

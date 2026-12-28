@@ -30,4 +30,12 @@ describe.skipIf(!dbEnabled)("call_scorecards", () => {
       c.release();
     }
   });
+
+  it("holds one Fathom webhook at most, closed to signed-in users", async () => {
+    await pool.query("insert into fathom_webhook default values");
+    await expect(pool.query("insert into fathom_webhook default values")).rejects.toThrow(/unique/);
+    await expect(pool.query("insert into fathom_webhook (singleton) values (false)")).rejects.toThrow(/check/);
+    const user = await createUser(pool, "b@x.com");
+    await expect(asUser(pool, user, (c) => c.query("select * from fathom_webhook"))).rejects.toThrow(/permission denied/);
+  });
 });
