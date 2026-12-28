@@ -172,6 +172,19 @@ describe("post-call scorecards", () => {
     expect(to("chat.postMessage").map((c) => c.body.channel)).toEqual(["UREC"]);
   });
 
+  it("offers N/A for calls that aren't for a client: no form, no bio, and it can be undone", async () => {
+    await fathom();
+    expect(JSON.stringify(to("chat.postMessage")[0].body.blocks)).toContain('"N/A"');
+    await click("skip");
+    expect(row().status).toBe("skipped");
+    expect(await sweepScorecards()).toMatchObject({ offered: 0, reminded: 0 });
+    expect(to("views.open")).toHaveLength(0);
+    expect(parse).not.toHaveBeenCalled();
+    expect(to("chat.postMessage")).toHaveLength(1);
+    await click("start_healthleap");
+    expect(to("views.open")).toHaveLength(1);
+  });
+
   it("keeps the draft when the bios channel refuses it, and sends it once from the DM's button", async () => {
     slackPost = (b) => (b.channel === BIOS ? { ok: false, error: "not_in_channel" } : { ok: true, channel: "DREC", ts: "1.1" });
     await fathom();

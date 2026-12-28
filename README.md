@@ -434,7 +434,8 @@ their thoughts. Only then is a write-up drafted, in #candidate-bios, to edit and
   processing (signed with `FATHOM_WEBHOOK_SECRET`). The hourly sync offers calls from the
   last 6 hours that the webhook missed. Calls with nobody from outside are ignored.
 - **Form.** A button per client opens a form: candidate, role, verdict, thoughts, LinkedIn,
-  and an overall rating for Procense.
+  and an overall rating for Procense. N/A is for calls that aren't for any client: no form, no
+  bio, and the card can still be used if that was a mistake.
 - **Writing.** Claude (`ANTHROPIC_API_KEY`) writes the sections from the transcript and the
   thoughts; code adds the title line, links to moments of the call, and mentions. It takes
   about a minute, after Slack has its answer.

@@ -101,10 +101,10 @@ export function cardMessage(r: ScorecardRow): { text: string; blocks: unknown[] 
   const head = section(`*${esc(name)}*\n<${r.share_url}|Fathom recording>, ${when} CT${minutes}`);
 
   if (r.status === "offered") {
-    return { text: `Call finished: ${name}. Who is it for?`, blocks: [head, section("Who is this candidate for?"), { type: "actions", elements: [...starts(), btn("Skip this call", "skip")] }] };
+    return { text: `Call finished: ${name}. Who is it for?`, blocks: [head, section("Who is this candidate for?"), { type: "actions", elements: [...starts(), btn("N/A", "skip")] }] };
   }
   if (r.status === "skipped") {
-    return { text: `Skipped: ${name}`, blocks: [head, context("Skipped. Changed your mind?"), { type: "actions", elements: starts("Write up for ") }] };
+    return { text: `No bio: ${name}`, blocks: [head, context("No bio for this call. Changed your mind?"), { type: "actions", elements: starts("Write up for ") }] };
   }
   if (r.status === "writing") return { text: `Writing the bio for ${name}`, blocks: [head, context(`Writing the ${client?.name ?? ""} bio. The draft will be in <#${BIOS_CHANNEL.id}> in about a minute.`)] };
   if (r.status === "failed" || !client) {
