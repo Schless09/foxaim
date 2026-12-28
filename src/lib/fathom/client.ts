@@ -1,7 +1,7 @@
 import "server-only";
 /**
- * Minimal Fathom API client (https://developers.fathom.ai). Read-only: lists recorded calls
- * with their transcripts. Limits: 60 calls a minute, and 30 a minute for requests that carry
+ * Minimal Fathom API client (https://developers.fathom.ai). Lists recorded calls with their
+ * transcripts, and registers the webhook for new ones. Limits: 60 calls a minute, and 30 a minute for requests that carry
  * transcripts (sometimes as low as 5), so callers page slowly and stop on 429.
  */
 import { env } from "@/lib/env";
@@ -67,21 +67,37 @@ export class FathomClient {
     return json.transcript ?? [];
   }
 
+  /** Sends each finished recording of the key's owner to `url`. The secret is only ever returned here. */
+  async createWebhook(url: string): Promise<{ id: string; secret: string }> {
+    const res = await this.send("POST", "/webhooks", { destination_url: url, triggered_for: ["my_recordings"], include_transcript: true });
+    return (await res.json()) as { id: string; secret: string };
+  }
+
+  async deleteWebhook(id: string): Promise<void> {
+    await this.send("DELETE", `/webhooks/${encodeURIComponent(id)}`);
+  }
+
   private async get<T>(path: string, query = ""): Promise<T> {
+    return (await (await this.send("GET", `${path}${query}`)).json()) as T;
+  }
+
+  private async send(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<Response> {
     let res: Response;
     try {
-      res = await this.fetcher(`${BASE}${path}${query}`, {
-        headers: { "x-api-key": this.apiKey, accept: "application/json" },
+      res = await this.fetcher(`${BASE}${path}`, {
+        method,
+        headers: { "x-api-key": this.apiKey, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (e) {
       throw new FathomError(`Fathom unreachable: ${(e as Error).message}`, null, true);
     }
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new FathomError(`Fathom GET ${path} failed (${res.status})${body ? `: ${body.slice(0, 200)}` : ""}`, res.status, res.status === 429 || res.status >= 500);
+      const text = await res.text().catch(() => "");
+      throw new FathomError(`Fathom ${method} ${path.split("?")[0]} failed (${res.status})${text ? `: ${text.slice(0, 200)}` : ""}`, res.status, res.status === 429 || res.status >= 500);
     }
-    return (await res.json()) as T;
+    return res;
   }
 }
 
