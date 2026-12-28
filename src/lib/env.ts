@@ -76,6 +76,15 @@ const schema = z.object({
   SLACK_UNIBOX_CHANNEL: z.string().min(1).default("#unibox"),
   SLACK_UNIBOX_WEBHOOK_URL: z.string().url().optional(),
   SLACK_SIGNING_SECRET: z.string().optional(), // Slack app → Basic Information; enables Approve/Dismiss buttons in Slack
+  /**
+   * Post-call scorecards (lib/scorecards). The Slack user ID of the recruiter who gets a card after
+   * each Fathom call; unset turns the feature off. Needs SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET.
+   */
+  SCORECARD_SLACK_USER_ID: z.string().optional(),
+  /** That recruiter's own Slack token (xoxp-, chat:write), so write-ups are posted as them. Without it, the bot posts. */
+  SCORECARD_SLACK_USER_TOKEN: z.string().optional(),
+  /** Signing secret (whsec_...) Fathom returned when the webhook was created. */
+  FATHOM_WEBHOOK_SECRET: z.string().optional(),
   // Aimfox API keys are read by name from the hand-off step (any *AIMFOX_API_KEY variable), see lib/handoffs.
   /**
    * Instantly: API keys are read by name (any INSTANTLY*_API_KEY variable), see lib/instantly.

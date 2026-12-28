@@ -424,6 +424,31 @@ as email threads next to LinkedIn chats.
   far; every later reply and answer becomes its own note. People who never reply
   interested stay out of Dover unless someone clicks "Add to Dover" in the Unibox.
 
+### Post-call scorecards
+
+After a screening call, the recruiter gets a Slack DM from the bot, picks the client, adds
+their thoughts, and gets a drafted write-up to edit and post. Code: `src/lib/scorecards`.
+
+- **Trigger.** Fathom's webhook posts to `/api/webhooks/fathom` when a call has finished
+  processing (signed with `FATHOM_WEBHOOK_SECRET`). The hourly sync offers calls from the
+  last 6 hours that the webhook missed. Calls with nobody from outside are ignored.
+- **Form.** A button per client opens a form: candidate, role, verdict, thoughts, LinkedIn.
+- **Writing.** Claude (`ANTHROPIC_API_KEY`) writes the sections from the transcript and the
+  thoughts; code adds the title line, links to moments of the call, and mentions. It takes
+  about a minute, after Slack has its answer.
+- **Review.** Edit changes the text, Redo reopens the form, Post asks to confirm. Only the
+  recruiter in `SCORECARD_SLACK_USER_ID` can use the card. Drafts nobody posted are brought
+  up every 3 hours on weekdays, 7am to 7pm Central.
+- **Post.** The write-up goes to the client's Slack channel, as the recruiter when
+  `SCORECARD_SLACK_USER_TOKEN` is set (else as the bot, which must be in the channel), then
+  onto the candidate in Ashby as a note. Someone who isn't in Ashby is never created: the
+  card says so and offers a retry.
+- **Clients** (roles, verdicts, people, channel, ATS key) live in `src/lib/scorecards/clients.ts`.
+  Healthleap is the first.
+- **Switching it on.** Run the migration, set the variables above, and register the webhook
+  with `npm run fathom:webhook register`, which prints its secret. The bot needs `chat:write`
+  and the app's interactivity URL is `/api/webhooks/slack`, as for the Unibox alerts.
+
 ## Unipile v2 integration notes and limitations
 
 All endpoints were checked against https://developer.unipile.com/v2.0 (Dec 2026).

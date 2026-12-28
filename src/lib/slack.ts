@@ -7,7 +7,9 @@ import "server-only";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 
-export type SlackMessage = { text: string; blocks?: unknown[] };
+export type SlackMessage = { text: string; blocks?: unknown[]; thread_ts?: string; reply_broadcast?: boolean };
+/** `uncertain`: no clear answer came back, so the message may or may not be in Slack. */
+export type SlackPostResult = { ok: boolean; error?: string; channel?: string; ts?: string; uncertain?: boolean };
 
 export function slackConfigured(): boolean {
   const e = env();
@@ -22,16 +24,17 @@ export async function postToUniboxChannelDetailed(msg: SlackMessage): Promise<{ 
 /**
  * Posts to a channel (name or ID), or to SLACK_UNIBOX_CHANNEL when `channel` is
  * null. A named channel needs the bot token; the webhook fallback only reaches
- * its own channel.
+ * its own channel. `token` posts with another token, e.g. a person's own.
  */
-export async function postToChannelDetailed(channel: string | null, msg: SlackMessage): Promise<{ ok: boolean; error?: string; channel?: string; ts?: string }> {
+export async function postToChannelDetailed(channel: string | null, msg: SlackMessage, token?: string): Promise<SlackPostResult> {
   const e = env();
   const target = channel?.trim() || e.SLACK_UNIBOX_CHANNEL;
   try {
-    if (e.SLACK_BOT_TOKEN) {
+    const bearer = token || e.SLACK_BOT_TOKEN;
+    if (bearer) {
       const res = await fetch("https://slack.com/api/chat.postMessage", {
         method: "POST",
-        headers: { Authorization: `Bearer ${e.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
+        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ channel: target, unfurl_links: false, unfurl_media: false, ...msg }),
         signal: AbortSignal.timeout(10_000),
       });
@@ -39,7 +42,7 @@ export async function postToChannelDetailed(channel: string | null, msg: SlackMe
       if (!json?.ok) {
         // not_in_channel: invite the bot to the channel (/invite @bot). channel_not_found: use the channel ID.
         logger.warn("slack.post_failed", { status: res.status, error: json?.error ?? "unknown", channel: target });
-        return { ok: false, error: json?.error ?? `HTTP ${res.status}` };
+        return { ok: false, error: json?.error ?? `HTTP ${res.status}`, uncertain: !json?.error };
       }
       return { ok: true, channel: json.channel, ts: json.ts };
     }
@@ -50,7 +53,7 @@ export async function postToChannelDetailed(channel: string | null, msg: SlackMe
     }
   } catch (err) {
     logger.warn("slack.post_error", { error: (err as Error).message });
-    return { ok: false, error: (err as Error).message };
+    return { ok: false, error: (err as Error).message, uncertain: true };
   }
   return { ok: false, error: "Slack is not set up (SLACK_BOT_TOKEN or SLACK_UNIBOX_WEBHOOK_URL)" };
 }
