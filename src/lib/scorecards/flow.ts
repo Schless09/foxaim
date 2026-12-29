@@ -17,7 +17,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { findInAts, saveToAts } from "./ats";
 import { cardMessage, draftUrl, editModal, formModal, inBiosChannel, movedMessage, NOT_FOUND, parseEdit, parseForm, parseScorecardAction, parseScorecardValue, SCORECARD_FORM, writeUpOf, candidateName, type ScorecardRow, type SlackView } from "./blocks";
 import { BIOS_CHANNEL, scorecardClient, scorecardRole } from "./clients";
-import { renderSlack } from "./format";
+import { renderSlack, richTextBlock } from "./format";
 import { writeScorecard } from "./writer";
 
 const MINUTE = 60_000;
@@ -229,7 +229,8 @@ async function write(r: ScorecardRow) {
 async function post(r: ScorecardRow) {
   const client = scorecardClient(r.client)!;
   const channel = scorecardRole(client, r.role)?.channel;
-  const res = channel ? await postToChannelDetailed(channel.id, { text: renderSlack(writeUpOf(r, client), client) }, env().SCORECARD_SLACK_USER_TOKEN) : ({ ok: true } as SlackPostResult);
+  const text = renderSlack(writeUpOf(r, client), client);
+  const res = channel ? await postToChannelDetailed(channel.id, { text, blocks: [richTextBlock(text)] }, env().SCORECARD_SLACK_USER_TOKEN) : ({ ok: true } as SlackPostResult);
   const from = { status: ["posting" as const], version: r.version };
   if (!res.ok) {
     const back = await claim(r.id, from, { status: "draft", error: res.uncertain ? UNSURE_POSTED : `Slack refused the post (${res.error}). Nothing was sent.` });

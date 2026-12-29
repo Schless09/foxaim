@@ -173,6 +173,7 @@ describe("post-call scorecards", () => {
     expect(post.auth).toBe("Bearer xoxp-me");
     expect(post.body.text).toContain("(<https://fathom.video/share/abc?timestamp=244|4:04>)");
     expect(post.body.text).toContain("Send to <@U0BG0URP4H0> for system design. Real depth.");
+    expect(post.body.blocks).toMatchObject([{ type: "rich_text" }]);
     expect(to("createNote")).toHaveLength(1);
     expect(row()).toMatchObject({ status: "posted", ats_note_id: "note-1", ats_error: null });
 
