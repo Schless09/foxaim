@@ -99,6 +99,56 @@ export function renderSlack(w: WriteUp, client: ScorecardClient): string {
   return `*${name}${escSlack(h.title)}*\n${h.screen}${links}${w.source ? `\nSource: ${escSlack(w.source)}` : ""}\n\n${body}`;
 }
 
+type RichText = Record<string, unknown>;
+const unescSlack = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const RICH = /<@(\w+)>|<([^|<>\s]+)\|([^<>]*)>|(?<![\w*])\*(?=[^\s*])([^*\n]*[^\s*])\*(?![\w*])|https?:\/\/[^\s<>*|]*[^\s<>*|.,;:!?)]/g;
+
+function richInline(text: string, bold = false): RichText[] {
+  const style = bold ? { style: { bold: true } } : {};
+  const out: RichText[] = [];
+  const add = (t: string) => t && out.push({ type: "text", text: unescSlack(t), ...style });
+  let at = 0;
+  for (const m of text.matchAll(RICH)) {
+    add(text.slice(at, m.index));
+    at = m.index + m[0].length;
+    if (m[1]) out.push({ type: "user", user_id: m[1], ...style });
+    else if (m[2]) out.push({ type: "link", url: unescSlack(m[2]), text: unescSlack(m[3]), ...style });
+    else if (m[4]) out.push(...richInline(m[4], true));
+    else out.push({ type: "link", url: unescSlack(m[0]), ...style });
+  }
+  add(text.slice(at));
+  return out;
+}
+
+/** renderSlack's text as a rich text block. Its bullets are real Slack lists, which indent and wrap like typed ones; "\u2022" in plain text doesn't. */
+export function richTextBlock(text: string): { type: "rich_text"; elements: RichText[] } {
+  const elements: RichText[] = [];
+  let lines: string[] = [];
+  let bullets = null as { indent: number; items: RichText[] } | null;
+  const endLines = (beforeList: boolean) => {
+    const inline = richInline(lines.join("\n") + (beforeList && lines.length ? "\n" : ""));
+    if (inline.length) elements.push({ type: "rich_text_section", elements: inline });
+    lines = [];
+  };
+  for (const line of text.split("\n")) {
+    const m = /^(\s*)[\u2022\u25e6]\s+(.*\S)/.exec(line);
+    if (!m) {
+      bullets = null;
+      lines.push(line);
+      continue;
+    }
+    if (!bullets) endLines(true);
+    const indent = m[1] ? 1 : 0;
+    if (bullets?.indent !== indent) {
+      bullets = { indent, items: [] };
+      elements.push({ type: "rich_text_list", style: "bullet", indent, elements: bullets.items });
+    }
+    bullets.items.push({ type: "rich_text_section", elements: richInline(m[2]) });
+  }
+  endLines(false);
+  return { type: "rich_text", elements };
+}
+
 export function renderHtml(w: WriteUp): string {
   const h = headerParts(w);
   const name = h.profile ? htmlLink(h.profile, w.candidateName) : escHtml(w.candidateName);

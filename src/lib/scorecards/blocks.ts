@@ -4,7 +4,7 @@
  * carry only the id and the draft's version.
  */
 import { BIOS_CHANNEL, SCORECARD_CLIENTS, scorecardClient, scorecardRole, type ScorecardClient } from "./clients";
-import { normalizeLinkedInInput, renderSlack, splitText, type WriteUp } from "./format";
+import { normalizeLinkedInInput, renderSlack, richTextBlock, splitText, type WriteUp } from "./format";
 
 export type ScorecardRow = {
   id: string;
@@ -114,9 +114,7 @@ export function cardMessage(r: ScorecardRow): { text: string; blocks: unknown[] 
     return { text: `The bio for ${name} didn't get written`, blocks: [head, section(`*The bio didn't get written.* ${esc(r.error ?? "")} Your notes are saved.`), { type: "actions", elements: [client ? btn("Try again", "redo", "primary") : null, btn("Skip this call", "skip")].filter(Boolean) }] };
   }
 
-  const body = splitText(renderSlack(writeUpOf(r, client), client), 2900)
-    .filter((t) => t.trim())
-    .map(section);
+  const body = [richTextBlock(renderSlack(writeUpOf(r, client), client))];
   const atsName = client.ats.name;
   const approvedChannel = scorecardRole(client, r.role)?.channel;
   if (r.status === "posting") return { text: `Posting the bio for ${name}`, blocks: [...body, context("Approved. Posting it now.")] };

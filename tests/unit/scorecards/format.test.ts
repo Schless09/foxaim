@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cardMessage, editModal, formModal, parseEdit, type ScorecardRow } from "@/lib/scorecards/blocks";
 import { SCORECARD_CLIENTS, suggestionLine } from "@/lib/scorecards/clients";
-import { buildBody, cleanLine, normalizeLinkedInInput, renderHtml, renderSlack, scorecardAnswers, splitText, type WriteUp } from "@/lib/scorecards/format";
+import { buildBody, cleanLine, normalizeLinkedInInput, renderHtml, renderSlack, richTextBlock, scorecardAnswers, splitText, type WriteUp } from "@/lib/scorecards/format";
 import { signFathomPayload, verifyFathomSignature } from "@/lib/fathom/webhook-signature";
 import { timedTranscript } from "@/lib/scorecards/writer";
 
@@ -29,6 +29,47 @@ describe("write-up text", () => {
         "*Background*\n• *Now:* Builds R&amp;D tools (<https://fathom.video/share/abc?timestamp=244|4:04>)\n\n" +
         "*Suggestion*\n• Send to <@U0BG0URP4H0>. Ask @Nobody &lt;!channel&gt;",
     );
+  });
+
+  it("turns the Slack post into rich text with real bullet lists", () => {
+    const bold = { style: { bold: true } };
+    expect(richTextBlock(renderSlack({ ...w, source: null }, client)).elements).toEqual([
+      {
+        type: "rich_text_section",
+        elements: [
+          { type: "link", url: "https://www.linkedin.com/in/jane", text: "Jane <Doe>", ...bold },
+          { type: "text", text: ": Full Stack Engineer (Send to Mike)", ...bold },
+          { type: "text", text: "\nRecruiter screen, Dec 18 (20 min): " },
+          { type: "link", url: "https://fathom.video/share/abc", text: "Fathom recording" },
+          { type: "text", text: " | " },
+          { type: "link", url: "https://app.ashbyhq.com/c/1", text: "Ashby profile" },
+          { type: "text", text: "\n\n" },
+          { type: "text", text: "Background", ...bold },
+          { type: "text", text: "\n" },
+        ],
+      },
+      {
+        type: "rich_text_list",
+        style: "bullet",
+        indent: 0,
+        elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "Now:", ...bold }, { type: "text", text: " Builds R&D tools (" }, { type: "link", url: "https://fathom.video/share/abc?timestamp=244", text: "4:04" }, { type: "text", text: ")" }] }],
+      },
+      { type: "rich_text_section", elements: [{ type: "text", text: "\n" }, { type: "text", text: "Suggestion", ...bold }, { type: "text", text: "\n" }] },
+      {
+        type: "rich_text_list",
+        style: "bullet",
+        indent: 0,
+        elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "Send to " }, { type: "user", user_id: "U0BG0URP4H0" }, { type: "text", text: ". Ask @Nobody <!channel>" }] }],
+      },
+    ]);
+  });
+
+  it("nests indented bullets, links bare URLs and keeps stray asterisks", () => {
+    expect(richTextBlock("\u2022 One\n  \u25e6 Two\n\u2022 5 * 3 * 2, see https://x.co/a.").elements).toEqual([
+      { type: "rich_text_list", style: "bullet", indent: 0, elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "One" }] }] },
+      { type: "rich_text_list", style: "bullet", indent: 1, elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "Two" }] }] },
+      { type: "rich_text_list", style: "bullet", indent: 0, elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "5 * 3 * 2, see " }, { type: "link", url: "https://x.co/a" }, { type: "text", text: "." }] }] },
+    ]);
   });
 
   it("renders the same text as HTML for the ATS, without Slack mentions", () => {
