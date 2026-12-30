@@ -12,7 +12,8 @@ import { appUrl } from "@/lib/env";
 
 const DOVER = "https://app.dover.com";
 export const DOVER_MCP_URL = `${DOVER}/mcp`;
-const SCOPES = "candidates:read candidates:write jobs:read";
+/** The interviews scopes are for scorecards. Our client id is registered with these, so when they change, clear its row in oauth_client_registrations. */
+const SCOPES = "candidates:read candidates:write jobs:read interviews:read interviews:write";
 const TOKEN_PURPOSE = "dover.oauth.token";
 const VERIFIER_PURPOSE = "dover.oauth.verifier";
 

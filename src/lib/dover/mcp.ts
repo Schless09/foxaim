@@ -38,8 +38,9 @@ export async function withDover<R>(workspaceId: string, fn: (call: DoverCall) =>
     const r = await fn(call);
     await markDoverError(workspaceId, null);
     return r;
-  } catch (e) {
-    await markDoverError(workspaceId, (e as Error).message);
+  } catch (err) {
+    const e = (err as Error).message.includes("insufficient_scope") ? new Error("FoxAim's Dover connection is missing a permission. Reconnect Dover in Settings.") : (err as Error);
+    await markDoverError(workspaceId, e.message);
     throw e;
   } finally {
     await client.close().catch(() => undefined);
